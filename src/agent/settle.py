@@ -116,7 +116,7 @@ async def fetch_settlements(kalshi_client, limit: int = 200) -> List[Dict[str, A
         params = {"limit": min(limit, 200)}
         if cursor:
             params["cursor"] = cursor
-        resp = await kalshi_client._make_authenticated_request(
+        resp = await kalshi_client._cached_make_authenticated_request(
             "GET", "/trade-api/v2/portfolio/settlements", params=params)
         out.extend(resp.get("settlements", []))
         cursor = resp.get("cursor")

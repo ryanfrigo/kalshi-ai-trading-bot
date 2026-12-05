@@ -57,7 +57,7 @@ async def collect_day(c, day):
              "min_close_ts": int(lo.timestamp()), "max_close_ts": int(hi.timestamp())}
         if cur:
             p["cursor"] = cur
-        r = await c._make_authenticated_request("GET", "/trade-api/v2/markets", params=p)
+        r = await c._cached_make_authenticated_request("GET", "/trade-api/v2/markets", params=p)
         got = r.get("markets", [])
         for m in got:
             if m["ticker"].split("-")[0] == "KXMVECROSSCATEGORY":
@@ -113,7 +113,7 @@ async def pull_candles(c, m, sem):
             if cur:
                 p["cursor"] = cur
             try:
-                r = await c._make_authenticated_request(
+                r = await c._cached_make_authenticated_request(
                     "GET", f"/trade-api/v2/series/{m['series']}/markets/{m['ticker']}/candlesticks", params=p)
             except Exception as e:
                 fp.write_text(json.dumps({"ticker": m["ticker"], "error": str(e)[:200]}))
@@ -147,7 +147,7 @@ async def build_catmap(c, picks):
     async def one(ev):
         async with sem:
             try:
-                r = await c._make_authenticated_request("GET", f"/trade-api/v2/events/{ev}")
+                r = await c._cached_make_authenticated_request("GET", f"/trade-api/v2/events/{ev}")
                 e = r.get("event", r)
                 cats[ev] = {"category": e.get("category"), "title": (e.get("title") or "")[:80]}
             except Exception:
@@ -200,7 +200,7 @@ async def build_catmap_inc(c, picks):
     async def one(ev):
         async with sem:
             try:
-                r = await c._make_authenticated_request("GET", f"/trade-api/v2/events/{ev}")
+                r = await c._cached_make_authenticated_request("GET", f"/trade-api/v2/events/{ev}")
                 e = r.get("event", r)
                 cats[ev] = {"category": e.get("category"), "title": (e.get("title") or "")[:80]}
             except Exception:

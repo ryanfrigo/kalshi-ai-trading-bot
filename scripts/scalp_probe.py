@@ -17,7 +17,7 @@ async def main():
     while True:
         p = {"status": "settled", "limit": 200, "min_close_ts": lo, "max_close_ts": hi}
         if cur: p["cursor"] = cur
-        r = await c._make_authenticated_request("GET", "/trade-api/v2/events", params=p)
+        r = await c._cached_make_authenticated_request("GET", "/trade-api/v2/events", params=p)
         evs = r.get("events", [])
         n += len(evs)
         mve_events += sum(1 for e in evs if e.get("event_ticker","").startswith("KXMVECROSSCATEGORY"))
@@ -30,7 +30,7 @@ async def main():
     while True:
         p = {"status": "settled", "limit": 1000, "min_close_ts": lo, "max_close_ts": hi}
         if cur: p["cursor"] = cur
-        r = await c._make_authenticated_request("GET", "/trade-api/v2/markets", params=p)
+        r = await c._cached_make_authenticated_request("GET", "/trade-api/v2/markets", params=p)
         ms = r.get("markets", [])
         n += len(ms)
         for m in ms:

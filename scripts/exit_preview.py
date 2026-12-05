@@ -120,7 +120,7 @@ class ReadOnlyClient:
         cursor, seen = None, set()
         for _ in range(MAX_PAGES):
             params = {"limit": PAGE_LIMIT, **({"cursor": cursor} if cursor else {})}
-            resp = await self._inner._make_authenticated_request("GET", ORDERS_PATH, params=params)
+            resp = await self._inner._cached_make_authenticated_request("GET", ORDERS_PATH, params=params)
             page = resp.get("orders") if isinstance(resp, dict) else None
             if not isinstance(page, list):
                 raise ValueError("a page of GET /portfolio/orders has no 'orders' list")

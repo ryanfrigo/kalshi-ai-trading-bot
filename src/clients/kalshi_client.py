@@ -142,6 +142,7 @@ class KalshiClient(TradingLoggerMixin):
         self.private_key = None
         self.max_retries = max_retries
         self.backoff_factor = backoff_factor
+        self._response_cache: Dict[str, tuple[float, Dict[str, Any]]] = {}
         
         # Load private key
         self._load_private_key()
@@ -202,7 +203,99 @@ class KalshiClient(TradingLoggerMixin):
         except Exception as e:
             self.logger.error("Failed to sign request", error=str(e))
             raise KalshiAPIError(f"Failed to sign request: {e}")
+
+    @staticmethod
+    def _request_cache_key(
+        method: str,
+        endpoint: str,
+        params: Optional[Dict],
+        json_data: Optional[Dict],
+    ) -> str:
+        cache_identity = json.dumps(
+            {
+                "method": method.upper(),
+                "endpoint": endpoint,
+                "params": params,
+                "json_data": json_data,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+        return hashlib.sha256(cache_identity.encode("utf-8")).hexdigest()
+
+    def _get_cached_response(
+        self,
+        method: str,
+        endpoint: str,
+        params: Optional[Dict],
+        json_data: Optional[Dict],
+        cache_ttl: int,
+    ) -> Optional[Dict[str, Any]]:
+        if method.upper() != "GET" or cache_ttl <= 0:
+            return None
+
+        now = time.monotonic()
+        expired_keys = [
+            key for key, (expires_at, _) in self._response_cache.items()
+            if expires_at <= now
+        ]
+        for key in expired_keys:
+            del self._response_cache[key]
+
+        cache_key = self._request_cache_key(method, endpoint, params, json_data)
+        cached = self._response_cache.get(cache_key)
+        if cached is None:
+            return None
+
+        expires_at, cached_response = cached
+        if now < expires_at:
+            return json.loads(json.dumps(cached_response))
+        return None
+
+    def _store_cached_response(
+        self,
+        method: str,
+        endpoint: str,
+        params: Optional[Dict],
+        json_data: Optional[Dict],
+        response_data: Dict[str, Any],
+        cache_ttl: int,
+    ) -> None:
+        if method.upper() == "GET" and cache_ttl > 0:
+            cache_key = self._request_cache_key(method, endpoint, params, json_data)
+            self._response_cache[cache_key] = (
+                time.monotonic() + cache_ttl,
+                json.loads(json.dumps(response_data)),
+            )
     
+    async def _cached_make_authenticated_request(
+        self,
+        method: str,
+        endpoint: str,
+        params: Optional[Dict] = None,
+        json_data: Optional[Dict] = None,
+        require_auth: bool = True,
+        ambiguous_order_create: bool = False,
+        cache_ttl: int = 10,
+    ) -> Dict[str, Any]:
+        resp = self._get_cached_response(method, endpoint, params, json_data, cache_ttl)
+        if resp:
+            return resp
+
+        response_data = await self._make_authenticated_request(
+            method=method,
+            endpoint=endpoint,
+            params=params,
+            json_data=json_data,
+            require_auth=require_auth,
+            ambiguous_order_create=ambiguous_order_create,
+        )
+        self._store_cached_response(
+            method, endpoint, params, json_data, response_data, cache_ttl
+        )
+        return response_data
+
     async def _make_authenticated_request(
         self,
         method: str,
@@ -210,7 +303,7 @@ class KalshiClient(TradingLoggerMixin):
         params: Optional[Dict] = None,
         json_data: Optional[Dict] = None,
         require_auth: bool = True,
-        ambiguous_order_create: bool = False
+        ambiguous_order_create: bool = False,
     ) -> Dict[str, Any]:
         """
         Make authenticated request to Kalshi API with retry logic.
@@ -224,7 +317,6 @@ class KalshiClient(TradingLoggerMixin):
             ambiguous_order_create: Set only by place_order. The request creates
                 an order carrying json_data["client_order_id"]; after an unclear
                 failure it is looked up by that id, never resent.
-        
         Returns:
             API response data
         """
@@ -341,7 +433,7 @@ class KalshiClient(TradingLoggerMixin):
                     params["ticker"] = ticker
                 if cursor:
                     params["cursor"] = cursor
-                page = await self._make_authenticated_request(
+                page = await self._cached_make_authenticated_request(
                     "GET", "/trade-api/v2/portfolio/orders", params=params)
                 for o in page.get("orders") or []:
                     if o.get("client_order_id") == coid:
@@ -359,7 +451,7 @@ class KalshiClient(TradingLoggerMixin):
 
     async def get_balance(self) -> Dict[str, Any]:
         """Get account balance."""
-        return await self._make_authenticated_request("GET", "/trade-api/v2/portfolio/balance")
+        return await self._cached_make_authenticated_request("GET", "/trade-api/v2/portfolio/balance", cache_ttl=600)
     
     async def get_positions(self, ticker: Optional[str] = None,
                             limit: Optional[int] = None,
@@ -372,7 +464,7 @@ class KalshiClient(TradingLoggerMixin):
             params["limit"] = limit
         if cursor:
             params["cursor"] = cursor
-        return await self._make_authenticated_request("GET", "/trade-api/v2/portfolio/positions", params=params)
+        return await self._cached_make_authenticated_request("GET", "/trade-api/v2/portfolio/positions", params=params)
     
     async def get_fills(self, ticker: Optional[str] = None, limit: int = 100,
                         order_id: Optional[str] = None) -> Dict[str, Any]:
@@ -384,12 +476,12 @@ class KalshiClient(TradingLoggerMixin):
             params["ticker"] = ticker
         if order_id:
             params["order_id"] = order_id
-        return await self._make_authenticated_request("GET", "/trade-api/v2/portfolio/fills", params=params)
+        return await self._cached_make_authenticated_request("GET", "/trade-api/v2/portfolio/fills", params=params)
     
     async def get_order(self, order_id: str) -> Dict[str, Any]:
         """One order by id: status, fill_count_fp, prices (GET only).
         https://docs.kalshi.com/api-reference/orders/get-order"""
-        return await self._make_authenticated_request(
+        return await self._cached_make_authenticated_request(
             "GET", f"/trade-api/v2/portfolio/orders/{order_id}")
 
     async def get_historical_orders(self, ticker: str, limit: int = 1000,
@@ -399,7 +491,7 @@ class KalshiClient(TradingLoggerMixin):
         params = {"ticker": ticker, "limit": limit}
         if cursor:
             params["cursor"] = cursor
-        return await self._make_authenticated_request(
+        return await self._cached_make_authenticated_request(
             "GET", "/trade-api/v2/historical/orders", params=params)
 
     async def get_orders(self, ticker: Optional[str] = None, status: Optional[str] = None,
@@ -415,7 +507,7 @@ class KalshiClient(TradingLoggerMixin):
             params["limit"] = limit
         if cursor:
             params["cursor"] = cursor
-        return await self._make_authenticated_request("GET", "/trade-api/v2/portfolio/orders", params=params)
+        return await self._cached_make_authenticated_request("GET", "/trade-api/v2/portfolio/orders", params=params)
     
     async def get_markets(
         self,
@@ -453,13 +545,13 @@ class KalshiClient(TradingLoggerMixin):
         if tickers:
             params["tickers"] = ",".join(tickers)
         
-        return await self._make_authenticated_request(
+        return await self._cached_make_authenticated_request(
             "GET", "/trade-api/v2/markets", params=params, require_auth=True
         )
     
     async def get_market(self, ticker: str) -> Dict[str, Any]:
         """Get specific market data."""
-        return await self._make_authenticated_request(
+        return await self._cached_make_authenticated_request(
             "GET", f"/trade-api/v2/markets/{ticker}", require_auth=False
         )
     
@@ -475,7 +567,7 @@ class KalshiClient(TradingLoggerMixin):
             Orderbook data
         """
         params = {"depth": depth}
-        return await self._make_authenticated_request(
+        return await self._cached_make_authenticated_request(
             "GET", f"/trade-api/v2/markets/{ticker}/orderbook", params=params, require_auth=False
         )
     
@@ -504,7 +596,7 @@ class KalshiClient(TradingLoggerMixin):
         if end_ts:
             params["end_ts"] = end_ts
         
-        return await self._make_authenticated_request(
+        return await self._cached_make_authenticated_request(
             "GET", f"/trade-api/v2/markets/{ticker}/history", params=params, require_auth=False
         )
     
@@ -609,7 +701,7 @@ class KalshiClient(TradingLoggerMixin):
             )
         # ----------------------------------------------------------------------
 
-        resp = await self._make_authenticated_request(
+        resp = await self._cached_make_authenticated_request(
             "POST", "/trade-api/v2/portfolio/events/orders", json_data=payload,
             ambiguous_order_create=True,
         )
@@ -651,7 +743,7 @@ class KalshiClient(TradingLoggerMixin):
 
     async def cancel_order(self, order_id: str) -> Dict[str, Any]:
         """Cancel an order (v2; the v1 /portfolio/orders/{id} path returns HTTP 410)."""
-        return await self._make_authenticated_request(
+        return await self._cached_make_authenticated_request(
             "DELETE", f"/trade-api/v2/portfolio/events/orders/{order_id}"
         )
     
@@ -678,7 +770,7 @@ class KalshiClient(TradingLoggerMixin):
         if cursor:
             params["cursor"] = cursor
         
-        return await self._make_authenticated_request(
+        return await self._cached_make_authenticated_request(
             "GET", "/trade-api/v2/portfolio/trades", params=params
         )
     
@@ -693,4 +785,4 @@ class KalshiClient(TradingLoggerMixin):
     
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         """Async context manager exit."""
-        await self.close() 
+        await self.close()

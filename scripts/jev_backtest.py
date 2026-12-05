@@ -58,7 +58,7 @@ async def collect(as_of: datetime, lo: datetime, hi: datetime, max_markets: int)
         p = {"status": "settled", "limit": 200, "min_close_ts": int(lo.timestamp())}
         if cur:
             p["cursor"] = cur
-        r = await c._make_authenticated_request("GET", "/trade-api/v2/events", params=p)
+        r = await c._cached_make_authenticated_request("GET", "/trade-api/v2/events", params=p)
         events += r["events"]; cur = r.get("cursor")
         if not cur or not r["events"]:
             break
@@ -68,7 +68,7 @@ async def collect(as_of: datetime, lo: datetime, hi: datetime, max_markets: int)
         if len(rows) >= max_markets:
             break
         try:
-            d = await c._make_authenticated_request("GET", f"/trade-api/v2/events/{e['event_ticker']}",
+            d = await c._cached_make_authenticated_request("GET", f"/trade-api/v2/events/{e['event_ticker']}",
                                                     params={"with_nested_markets": "true"})
         except Exception:
             continue
@@ -76,7 +76,7 @@ async def collect(as_of: datetime, lo: datetime, hi: datetime, max_markets: int)
               if m.get("result") in ("yes", "no") and lo <= _ts(m["close_time"]) < hi]
         for m in ms[:6]:
             try:
-                cs = await c._make_authenticated_request(
+                cs = await c._cached_make_authenticated_request(
                     "GET", f"/trade-api/v2/series/{e['series_ticker']}/markets/{m['ticker']}/candlesticks",
                     params={"start_ts": int(as_of.timestamp()) - 6 * 3600, "end_ts": int(as_of.timestamp()),
                             "period_interval": 60})
