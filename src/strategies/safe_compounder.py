@@ -409,7 +409,7 @@ class SafeCompounder:
                 if cursor:
                     params["cursor"] = cursor
                 
-                resp = await self.client._make_authenticated_request(
+                resp = await self.client._cached_make_authenticated_request(
                     "GET", "/trade-api/v2/events", params=params
                 )
                 events = resp.get("events", [])

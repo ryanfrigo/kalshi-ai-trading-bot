@@ -64,7 +64,7 @@ async def scan(c: KalshiClient, max_markets: int) -> list:
         if len(out) >= max_markets:
             break
         try:
-            r = await c._make_authenticated_request(
+            r = await c._cached_make_authenticated_request(
                 "GET", "/trade-api/v2/markets",
                 params={"series_ticker": series, "status": "open", "limit": 1000},
                 require_auth=False)

@@ -83,7 +83,7 @@ async def fetch_events(client, max_pages=160):
         params = {"status": "open", "limit": 100, "with_nested_markets": "true"}
         if cursor:
             params["cursor"] = cursor
-        resp = await client._make_authenticated_request(
+        resp = await client._cached_make_authenticated_request(
             "GET", "/trade-api/v2/events", params=params
         )
         evs = resp.get("events", [])

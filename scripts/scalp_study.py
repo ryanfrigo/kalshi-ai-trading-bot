@@ -48,7 +48,7 @@ async def fetch_settled(c, days: int, limit: int, series: str | None = None):
             params["series_ticker"] = series
         if cursor:
             params["cursor"] = cursor
-        r = await c._make_authenticated_request("GET", "/trade-api/v2/markets",
+        r = await c._cached_make_authenticated_request("GET", "/trade-api/v2/markets",
                                                 params=params, require_auth=False)
         mks = r.get("markets", [])
         for m in mks:
@@ -75,7 +75,7 @@ async def candles_for(c, ticker: str, series: str, close_ts: int):
             pass
     start = close_ts - 60 * 3600
     try:
-        r = await c._make_authenticated_request(
+        r = await c._cached_make_authenticated_request(
             "GET", f"/trade-api/v2/series/{series}/markets/{ticker}/candlesticks",
             params={"start_ts": start, "end_ts": close_ts + 600, "period_interval": 60},
             require_auth=False)
