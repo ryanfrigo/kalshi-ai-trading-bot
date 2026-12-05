@@ -94,7 +94,7 @@ def _build_market(market_data: dict, existing_position_market_ids: set, logger):
         volume=volume,
         expiration_ts=int(
             datetime.fromisoformat(
-                market_data["expiration_time"].replace("Z", "+00:00")
+                (market_data.get("expiration_time") or market_data.get("expected_expiration_time")).replace("Z", "+00:00")
             ).timestamp()
         ),
         category=market_data.get("category") or "unknown",
@@ -216,7 +216,7 @@ async def run_ingestion(
                     if cursor:
                         params["cursor"] = cursor
                     
-                    resp = await kalshi_client._make_authenticated_request(
+                    resp = await kalshi_client._cached_make_authenticated_request(
                         "GET", "/trade-api/v2/events", params=params
                     )
                     events = resp.get("events", [])
