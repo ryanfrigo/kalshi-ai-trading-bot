@@ -175,6 +175,17 @@ async def test_expiration_z_suffix_parsed_as_utc(db):
     assert m.expiration_ts == 1767225600  # 2026-01-01T00:00:00Z
 
 
+async def test_current_rows_read_latest_expiration_time_not_expected(db):
+    # Kalshi removed market expiration_time on 2026-11-19; latest_expiration_time always held
+    # the same value. expected_expiration_time is an earlier, different time: never read it.
+    row = mk(latest_expiration_time="2026-01-01T00:00:00Z",
+             expected_expiration_time="2025-12-25T00:00:00Z")
+    del row["expiration_time"]
+    q, _ = await process([row], db)
+    (m,) = drain(q)
+    assert m.expiration_ts == 1767225600  # 2026-01-01T00:00:00Z
+
+
 # --------------------------------------------------------------------------- filters
 
 

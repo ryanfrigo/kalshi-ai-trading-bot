@@ -94,7 +94,10 @@ def _build_market(market_data: dict, existing_position_market_ids: set, logger):
         volume=volume,
         expiration_ts=int(
             datetime.fromisoformat(
-                market_data["expiration_time"].replace("Z", "+00:00")
+                # Kalshi removed expiration_time on 2026-11-19; latest_expiration_time
+                # carries the same value. expected_expiration_time is a different time.
+                (market_data.get("latest_expiration_time") or market_data["expiration_time"])
+                .replace("Z", "+00:00")
             ).timestamp()
         ),
         category=market_data.get("category") or "unknown",
