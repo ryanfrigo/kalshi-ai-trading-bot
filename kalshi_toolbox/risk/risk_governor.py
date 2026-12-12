@@ -188,6 +188,26 @@ def _valid_state(state: object) -> bool:
     return True
 
 
+DEFAULT_MAX_DAILY_LOSS_PCT = 5.0
+DEFAULT_MAX_DRAWDOWN_PCT = 15.0
+
+
+def configured_limits() -> tuple:
+    """(daily-loss %, drawdown %) from settings; the defaults if settings cannot be read."""
+    daily, drawdown = DEFAULT_MAX_DAILY_LOSS_PCT, DEFAULT_MAX_DRAWDOWN_PCT
+    try:
+        from kalshi_toolbox.config import settings as _cfg
+        daily = float(_cfg.settings.trading.max_daily_loss_pct)
+    except Exception:
+        pass
+    try:
+        from kalshi_toolbox.config import settings as _cfg
+        drawdown = float(_cfg.max_drawdown) * 100.0
+    except Exception:
+        pass
+    return daily, drawdown
+
+
 class RiskGovernor:
     """Stateful wrapper: persists baseline/peak, fetches equity, evaluates limits."""
 
@@ -196,16 +216,18 @@ class RiskGovernor:
         kalshi_client=None,
         state_path: Optional[str] = None,
         halt_flag_path: Optional[str] = None,
-        max_daily_loss_pct: float = 10.0,
-        max_drawdown_pct: float = 15.0,
+        max_daily_loss_pct: Optional[float] = None,
+        max_drawdown_pct: Optional[float] = None,
         clock: Optional[Callable[[], datetime]] = None,
     ):
         # Resolved at call time (not bound at def time) so the defaults can be redirected.
         self.kalshi_client = kalshi_client
         self.state_path = Path(state_path) if state_path is not None else resolve_state_path()
         self.halt_flag_path = Path(halt_flag_path) if halt_flag_path is not None else resolve_halt_flag_path()
-        self.max_daily_loss_pct = max_daily_loss_pct
-        self.max_drawdown_pct = max_drawdown_pct
+        # One source for every caller: settings, unless a limit is passed explicitly.
+        cfg_daily, cfg_drawdown = configured_limits()
+        self.max_daily_loss_pct = cfg_daily if max_daily_loss_pct is None else max_daily_loss_pct
+        self.max_drawdown_pct = cfg_drawdown if max_drawdown_pct is None else max_drawdown_pct
         self._clock = clock or (lambda: datetime.now(timezone.utc))
 
     def _today(self) -> str:

@@ -350,3 +350,29 @@ def test_a_temp_file_already_gone_still_raises_the_real_write_error(tmp_path, mo
     monkeypatch.setattr(os, "replace", boom)
     with pytest.raises(OSError, match="simulated crash"):
         gov.save_state({"date": "2026-06-18", "sod_equity_cents": 1, "peak_equity_cents": 1})
+
+
+def test_default_limits_come_from_settings_for_every_caller():
+    from kalshi_toolbox.config import settings as cfg
+    from kalshi_toolbox.risk.risk_governor import RiskGovernor, configured_limits
+
+    gov = RiskGovernor()
+    assert (gov.max_daily_loss_pct, gov.max_drawdown_pct) == (5.0, 15.0)
+    assert configured_limits() == (cfg.settings.trading.max_daily_loss_pct, cfg.max_drawdown * 100.0)
+
+
+def test_settings_change_moves_the_default_limits(monkeypatch):
+    from kalshi_toolbox.config import settings as cfg
+    from kalshi_toolbox.risk.risk_governor import RiskGovernor
+
+    monkeypatch.setattr(cfg, "max_drawdown", 0.12)
+    monkeypatch.setattr(cfg.settings.trading, "max_daily_loss_pct", 3.0)
+    gov = RiskGovernor()
+    assert (gov.max_daily_loss_pct, gov.max_drawdown_pct) == (3.0, 12.0)
+
+
+def test_explicit_limits_still_override_settings():
+    from kalshi_toolbox.risk.risk_governor import RiskGovernor
+
+    gov = RiskGovernor(max_daily_loss_pct=10.0, max_drawdown_pct=25.0)
+    assert (gov.max_daily_loss_pct, gov.max_drawdown_pct) == (10.0, 25.0)

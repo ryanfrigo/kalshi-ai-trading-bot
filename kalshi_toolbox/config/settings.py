@@ -165,7 +165,7 @@ max_opportunities_per_batch: int = 50   # Limit opportunities to prevent optimiz
 # Portfolio-level risk constraints: conservative defaults.
 max_volatility: float = 0.40            # 40% volatility max
 max_correlation: float = 0.70           # 70% correlation max
-max_drawdown: float = 0.20              # 20% peak-to-trough limit
+max_drawdown: float = 0.15              # 15% peak-to-trough limit (risk governor)
 max_family_exposure: float = 0.15       # 15% correlated-family cap
 max_sector_exposure: float = 0.30       # 30% sector concentration
 
