@@ -1,14 +1,14 @@
-# Kalshi AI trading bot toolbox
+# Kalshi AI trading bot
 
 [![CI](https://github.com/ryanfrigo/kalshi-ai-trading-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/ryanfrigo/kalshi-ai-trading-bot/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A Python toolbox for building strategies and agents on [Kalshi](https://kalshi.com): an async API client, a WebSocket stream, a risk governor with a kill switch, guarded order placement, paper trading, edge measurement, a CLI and an MCP server.
+A trading bot for [Kalshi](https://kalshi.com) that runs out of the box, and the tools to build your own.
 
-It ships no strategy that I claim makes money. The three example strategies are there to show how the parts fit, and you should expect to replace them.
+The bot ships with 2 run modes, an LLM directional strategy and a maths-only NO-side strategy, and both start in paper or dry-run mode. Underneath it is a toolbox: an async API client, a WebSocket stream, a risk governor with a kill switch, guarded order placement, paper trading, edge measurement, a CLI and an MCP server. A custom bot is one file on top of those parts; [`examples/06_custom_bot.py`](examples/06_custom_bot.py) is 105 lines.
 
-This repo started as a turnkey bot. That was the wrong shape; the parts turned out to be worth more than the bot, so the parts are now the product.
+I don't claim any shipped strategy makes money. Run them to see a full bot work, then put your own rule in.
 
 ## What's in the box
 
@@ -25,7 +25,7 @@ This repo started as a turnkey bot. That was the wrong shape; the parts turned o
 | Market scan and corpus | Walk every open market; save a daily price snapshot for later backtests | `kalshi_toolbox/data/scan.py`, `data/corpus.py` |
 | MCP server | 11 tools for Claude or any MCP client; the 2 that trade are dry-run until confirmed | `kalshi_toolbox/mcp_server.py` |
 | Agent skill | A written trading process for Claude Code | `.claude/skills/kalshi-trade/` |
-| Example strategies | LLM directional, NO-side "safe compounder", market making | `kalshi_toolbox/strategies/`, `kalshi_toolbox/bot.py` |
+| Shipped bot | LLM directional, NO-side "safe compounder", market making | `kalshi_toolbox/strategies/`, `kalshi_toolbox/bot.py` |
 
 The test suite has about 3,700 tests and runs in under a minute with no credentials.
 
@@ -43,12 +43,37 @@ python cli.py health        # checks keys, API connection and the local database
 
 Get the API key and private key from [Kalshi account settings](https://kalshi.com/account/settings). `OPENROUTER_API_KEY` is only needed for the LLM example strategy and `cli.py verify`.
 
-Then read a market and your account. Nothing here places an order:
+Then run the bot. Nothing here places an order:
 
 ```bash
-python examples/01_read_markets.py
-python examples/02_account_brief.py
+python cli.py run                      # LLM directional strategy, paper mode
+python cli.py run --safe-compounder    # NO-side maths-only strategy, dry run
+python examples/02_account_brief.py    # your balance, positions and governor state
 ```
+
+## Build your own bot
+
+Start from [`examples/06_custom_bot.py`](examples/06_custom_bot.py). It is a whole bot: a loop, a governor check each cycle, one `decide` function, and guarded orders.
+
+```bash
+python examples/06_custom_bot.py SOME-TICKER=0.10 --once    # one cycle, dry run
+python examples/06_custom_bot.py SOME-TICKER=0.10 --live    # real orders, every 300 seconds
+```
+
+`decide` gets a ticker, the live book and your probability, and returns an order or `None`:
+
+```python
+def decide(ticker, book, my_prob_yes):
+    edge = (1 - my_prob_yes) - book["no_ask"] - taker_fee(COUNT, book["no_ask"]) / COUNT
+    if edge >= MIN_EDGE:
+        return {"side": "no", "price": book["no_ask"], "est_prob": 1 - my_prob_yes,
+                "rationale": f"net edge {edge:+.3f}"}
+    return None
+```
+
+Replace that function with your model. The rest of the file already handles the parts that lose money when you forget them: the kill switch, position caps, fees, and a journal entry for every live order so `cli.py edge` can score you later.
+
+Three steps I'd take with a new rule: log it on paper first (`examples/05_paper_strategy.py`), run the bot dry for a few days, then go live at 1 contract.
 
 ## Use it from Python
 
@@ -74,7 +99,7 @@ async def main():
 asyncio.run(main())
 ```
 
-Five runnable scripts live in [`examples/`](examples/):
+Six runnable scripts live in [`examples/`](examples/):
 
 | Script | Shows |
 |---|---|
@@ -83,6 +108,7 @@ Five runnable scripts live in [`examples/`](examples/):
 | `03_guarded_order.py` | One gated limit order; dry run unless `--live` |
 | `04_stream_ticker.py` | Live ticker and trade messages over WebSocket |
 | `05_paper_strategy.py` | A strategy skeleton: your probability against the book, net of fees, logged on paper |
+| `06_custom_bot.py` | A complete custom bot: loop, governor check, your `decide` rule, guarded orders |
 
 ## Use it from the command line
 
@@ -100,7 +126,7 @@ Five runnable scripts live in [`examples/`](examples/):
 | `verify` | Research-then-skeptic check on one candidate (uses an LLM) |
 | `report` | Write a private markdown report to `data/runtime/report.md` |
 | `scores`, `history` | Category scores and closed trades from the local database |
-| `run`, `daily` | Run an example strategy in a loop, or once for a scheduler |
+| `run`, `daily` | Run a shipped bot in a loop, or once for a scheduler |
 
 `python cli.py policy --demo` works on a fresh clone with no keys.
 
@@ -143,17 +169,18 @@ python cli.py improve    # re-derive the Edge Policy from the settled record
 
 There is no backtester yet. `python -m kalshi_toolbox.data.corpus` saves one price snapshot of every open market per day under `data/corpus/`, which is the data a backtest would need.
 
-## Example strategies
+## The bots that ship
 
 ```bash
-python cli.py run                      # LLM directional example, paper mode
-python cli.py run --safe-compounder    # NO-side maths-only example, dry run
+python cli.py run                      # LLM directional, paper mode
+python cli.py run --safe-compounder    # NO-side maths-only, dry run
+python cli.py run --live               # real orders: read the risk section first
 python cli.py daily                    # one governed cycle, for cron or launchd
 ```
 
-The LLM example makes one OpenRouter call per decision, with a fallback model if the call fails. Paper signals can also be logged without the bot: `python -m kalshi_toolbox.paper.runner --stats`.
+The LLM strategy makes one OpenRouter call per decision, with a fallback model if the call fails. Paper signals can also be logged without the bot: `python -m kalshi_toolbox.paper.runner --stats`.
 
-These are examples. I make no claim about their returns, and a paper result says nothing certain about live fills.
+These are starting points. I make no claim about their returns, and a paper result says nothing certain about live fills.
 
 ## Project layout
 
