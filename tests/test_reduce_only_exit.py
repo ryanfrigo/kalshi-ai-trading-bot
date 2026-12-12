@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from src.clients.kalshi_client import KalshiAPIError, KalshiClient
-from src.risk.risk_governor import GovernorDecision
+from kalshi_toolbox.clients.kalshi_client import KalshiAPIError, KalshiClient
+from kalshi_toolbox.risk.risk_governor import GovernorDecision
 
 TICKER = "KXTEST-26OCT30"
 
@@ -49,7 +49,7 @@ def _place(client, action="sell", side="yes", count=5, type_="limit"):
 
 
 def _gov(decision=None, exc=None):
-    return patch("src.risk.risk_governor.RiskGovernor.check",
+    return patch("kalshi_toolbox.risk.risk_governor.RiskGovernor.check",
                  new=AsyncMock(return_value=decision, side_effect=exc))
 
 
@@ -237,7 +237,7 @@ def test_empty_or_unknown_halt_reasons_blocked(reasons):
 
 @pytest.mark.parametrize("type_", ["limit", "market"])
 def test_non_halted_sell_body_equals_default_payload(type_):
-    from src.clients.kalshi_client import build_order_v2_payload
+    from kalshi_toolbox.clients.kalshi_client import build_order_v2_payload
     client = _client(_pos("10.00"))
     with _gov(GovernorDecision(halted=False, reasons=[], current_equity_cents=10_000,
                                sod_equity_cents=10_000, peak_equity_cents=10_000)):

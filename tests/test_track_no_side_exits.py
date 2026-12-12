@@ -1,4 +1,4 @@
-"""NO-side exit direction in should_exit_position (src/jobs/track.py).
+"""NO-side exit direction in should_exit_position (kalshi_toolbox/jobs/track.py).
 
 For a NO position, entry_price and the current price passed in are the price of the NO
 contract (decide.py stores no_price; run_tracking passes the NO bid), so a NO position
@@ -8,8 +8,8 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from src.jobs.track import should_exit_position
-from src.utils.database import Position
+from kalshi_toolbox.jobs.track import should_exit_position
+from kalshi_toolbox.utils.database import Position
 
 pytestmark = pytest.mark.asyncio
 
@@ -130,7 +130,7 @@ async def test_yes_stored_levels_are_trusted_not_recomputed():
 
 
 async def test_calculator_levels_yes_unchanged_and_no_matches_yes():
-    from src.utils.stop_loss_calculator import StopLossCalculator as C
+    from kalshi_toolbox.utils.stop_loss_calculator import StopLossCalculator as C
     yes = C.calculate_stop_loss_levels(0.40, "YES", confidence=0.7)
     assert (yes["stop_loss_price"], yes["take_profit_price"]) == (0.37, 0.48)
     assert C.calculate_stop_loss_levels(0.40, "NO", confidence=0.7) == yes

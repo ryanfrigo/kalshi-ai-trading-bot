@@ -11,18 +11,18 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.clients.kalshi_client import KalshiClient
-from src.risk.risk_governor import GovernorDecision, RiskGovernor
-from src.strategies.safe_compounder import SafeCompounder
+from kalshi_toolbox.clients.kalshi_client import KalshiClient
+from kalshi_toolbox.risk.risk_governor import GovernorDecision, RiskGovernor
+from kalshi_toolbox.strategies.safe_compounder import SafeCompounder
 
-import cli
+from kalshi_toolbox import cli
 
 
 @pytest.fixture(autouse=True)
 def _no_sleep(monkeypatch):
     async def _instant(*a, **k):
         return None
-    monkeypatch.setattr("src.strategies.safe_compounder.asyncio.sleep", _instant)
+    monkeypatch.setattr("kalshi_toolbox.strategies.safe_compounder.asyncio.sleep", _instant)
 
 
 def _iso(hours):
@@ -184,7 +184,7 @@ def test_no_yes_bids_means_no_no_ask_so_the_market_is_skipped(caplog):
     async def no_bids_only(ticker, depth=10):
         return {"orderbook_fp": {"yes_dollars": [], "no_dollars": [["0.80", "100"]]}}
     c.client.get_orderbook = no_bids_only
-    caplog.set_level("INFO", logger="src.strategies.safe_compounder")
+    caplog.set_level("INFO", logger="kalshi_toolbox.strategies.safe_compounder")
     opps = asyncio.run(c._check_orderbook_and_price(c._find_no_candidates([_market()])))
     assert opps == []
     assert "no NO ask: no YES bids" in caplog.text
@@ -412,7 +412,7 @@ def _live_stack(tmp_path, equity=100_000, halt=False):
         kwargs.update(state_path=str(tmp_path / "state.json"), halt_flag_path=str(tmp_path / "HALT"))
         return real(**kwargs)
 
-    return client, patch("src.risk.risk_governor.RiskGovernor", side_effect=factory)
+    return client, patch("kalshi_toolbox.risk.risk_governor.RiskGovernor", side_effect=factory)
 
 
 def test_run_live_end_to_end_posts_exactly_one_capped_no_buy(tmp_path):
@@ -459,11 +459,11 @@ def _daily(live, halted):
     compounder = MagicMock()
     compounder.run = AsyncMock(return_value={})
     made = MagicMock(return_value=compounder)
-    with patch("src.risk.risk_governor.RiskGovernor", Gov), \
-         patch("src.clients.kalshi_client.KalshiClient", return_value=client), \
-         patch("src.strategies.safe_compounder.SafeCompounder", made), \
-         patch("src.data.collector.snapshot_account", AsyncMock(return_value={"equity_cents": 100_000})), \
-         patch("src.utils.logging_setup.setup_logging"):
+    with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor", Gov), \
+         patch("kalshi_toolbox.clients.kalshi_client.KalshiClient", return_value=client), \
+         patch("kalshi_toolbox.strategies.safe_compounder.SafeCompounder", made), \
+         patch("kalshi_toolbox.data.collector.snapshot_account", AsyncMock(return_value={"equity_cents": 100_000})), \
+         patch("kalshi_toolbox.utils.logging_setup.setup_logging"):
         cli.cmd_daily(argparse.Namespace(live=live, log_level="INFO"))
     return made.call_args.kwargs["dry_run"]
 
@@ -525,7 +525,7 @@ class TClient:
 
 
 def _guarded(tmp_path, client, gov=None, **kw):
-    from src.agent.toolbelt import place_guarded_order
+    from kalshi_toolbox.agent.toolbelt import place_guarded_order
     args = dict(ticker="KXT", side="no", count=10, price=0.90, est_prob=0.95, governor=gov or _Gov(),
                 dry=False, journal_path=str(tmp_path / "j.jsonl"), policy_path=str(tmp_path / "none.json"))
     args.update(kw)

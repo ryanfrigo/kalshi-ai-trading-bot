@@ -1,7 +1,7 @@
 """Characterization tests for position-sizing math.
 
 These tests pin the EXACT numeric behavior of every Kelly implementation
-before and after consolidation into src/utils/position_sizing.py. If a
+before and after consolidation into kalshi_toolbox/utils/position_sizing.py. If a
 refactor changes any number here, that refactor changed trading behavior
 and must be reviewed — these are not aspirational tests, they are a
 contract.
@@ -13,14 +13,14 @@ import numpy as np
 import pytest
 from unittest.mock import Mock
 
-from src.strategies.safe_compounder import kelly_fraction
-from src.strategies.portfolio_optimization import (
+from kalshi_toolbox.strategies.safe_compounder import kelly_fraction
+from kalshi_toolbox.strategies.portfolio_optimization import (
     AdvancedPortfolioOptimizer,
     MarketOpportunity,
     _calculate_simple_kelly,
 )
-from src.utils import position_sizing
-from src.utils.position_sizing import binary_market_payout_odds
+from kalshi_toolbox.utils import position_sizing
+from kalshi_toolbox.utils.position_sizing import binary_market_payout_odds
 
 NAN = float("nan")
 INF = float("inf")

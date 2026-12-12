@@ -5,7 +5,7 @@ import pytest
 from datetime import datetime
 from typing import List
 
-from src.utils.database import DatabaseManager, Market
+from kalshi_toolbox.utils.database import DatabaseManager, Market
 
 # Mark all tests in this file as async
 pytestmark = pytest.mark.asyncio

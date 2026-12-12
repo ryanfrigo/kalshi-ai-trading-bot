@@ -11,7 +11,7 @@ category inherited from the parent event; markets without a ticker skipped;
 missing price/volume fields degrade to 0.0 via ``_f`` rather than raising;
 empty input yields no rows.
 """
-from scripts.capture_corpus import snapshot_rows
+from kalshi_toolbox.data.corpus import snapshot_rows
 
 TS = "2026-07-04T12:00:00+00:00"
 

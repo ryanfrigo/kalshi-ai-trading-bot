@@ -5,7 +5,7 @@ When markets settle, outcomes attach. summarize_journal then measures my realize
 win-rate, P&L, and calibration per category — so 'profitable' is provable, not
 asserted.
 """
-from src.agent.journal import make_decision_record, summarize_journal
+from kalshi_toolbox.agent.journal import make_decision_record, summarize_journal
 
 
 def test_make_decision_record_core_fields():

@@ -6,11 +6,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.clients.llm_types import DailyUsageTracker
-from src.clients.openrouter_client import OpenRouterClient
-from src.clients.xai_client import XAIClient
-from src.config.settings import settings
-from src.jobs.decide import make_decision_for_market
+from kalshi_toolbox.clients.llm_types import DailyUsageTracker
+from kalshi_toolbox.clients.openrouter_client import OpenRouterClient
+from kalshi_toolbox.clients.xai_client import XAIClient
+from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.jobs.decide import make_decision_for_market
 
 TODAY = datetime.now().strftime("%Y-%m-%d")
 YESTERDAY = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
@@ -161,7 +161,7 @@ async def test_limit_lowered_below_todays_spend_refuses_and_persists(client, mon
     _store(client, total_cost=30.0)  # flag unset: $30 was under the old $50 limit
     assert await client._check_daily_limits() is False
     assert client.daily_tracker.last_exhausted_time is not None
-    saved = _stored(client)  # src/jobs/evaluate.py reads this file for trading_paused
+    saved = _stored(client)  # kalshi_toolbox/jobs/evaluate.py reads this file for trading_paused
     assert saved.is_exhausted is True
     assert saved.total_cost == 30.0
     assert saved.daily_limit == 20.0

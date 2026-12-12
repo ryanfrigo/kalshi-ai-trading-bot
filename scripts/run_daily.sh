@@ -31,26 +31,13 @@ LOG="logs/daily_runs/daily_${TS}.log"
 
 echo "[run_daily] $(date) mode=$MODE -> $LOG"
 
-# Data capture first — no orders involved, safe in both modes. These keep the
-# evidence base growing even on days the trading loop does nothing:
-#   * full-universe price snapshot (the entry-price corpus for backtests)
-#   * AAA fuel-gauge print series (data/aaa/aaa_daily.csv, idempotent per day)
-#   * AAA ladder pricing snapshot vs the live book (forward-scored by
-#     scripts/aaa_pricer.py score once the print lands)
-PYTHONPATH="$REPO" "$PYBIN" scripts/capture_corpus.py >>"$LOG" 2>&1 || true
-PYTHONPATH="$REPO" "$PYBIN" scripts/aaa_data.py today >>"$LOG" 2>&1 || true
-# AAA state dailies for the KXAAAGASD<ST> ladders (21 states, idempotent per day)
-PYTHONPATH="$REPO" "$PYBIN" scripts/aaa_data.py states >>"$LOG" 2>&1 || true
-PYTHONPATH="$REPO" "$PYBIN" scripts/aaa_futures.py fetch >>"$LOG" 2>&1 || true
-# Ornn GPU compute price index (KXA100MS-family resolution source)
-PYTHONPATH="$REPO" "$PYBIN" scripts/ornn_data.py fetch >>"$LOG" 2>&1 || true
-PYTHONPATH="$REPO" "$PYBIN" scripts/ornn_data.py ladder >>"$LOG" 2>&1 || true
-# OpenRouter text-share-by-author chart (KX*SHARE resolution source; browser dump)
-PYTHONPATH="$REPO" "$PYBIN" scripts/orshare_data.py snapshot >>"$LOG" 2>&1 || true
-# score any pricing snapshots whose print has landed (model vs book, Brier)
-PYTHONPATH="$REPO" "$PYBIN" scripts/aaa_pricer.py score >>"$LOG" 2>&1 || true
-# score the Jev forward-pricing log against settled markets (model vs Jev vs book)
-PYTHONPATH="$REPO" "$PYBIN" scripts/jev_score.py >>"$LOG" 2>&1 || true
+# Data capture first: no orders involved, safe in both modes. It saves one price
+# snapshot of every open market per UTC day under data/corpus/ (idempotent per
+# day), so the evidence base grows even on days the trading loop does nothing.
+# A failure here is logged and does not stop the run.
+if ! PYTHONPATH="$REPO" "$PYBIN" -m kalshi_toolbox.data.corpus >>"$LOG" 2>&1; then
+  echo "[run_daily] STEP FAILED: corpus capture" >>"$LOG"
+fi
 
 echo "[run_daily] $(date) mode=$MODE -> $LOG (trading loop next)"
 PYTHONPATH="$REPO" "$PYBIN" cli.py daily $FLAG >>"$LOG" 2>&1

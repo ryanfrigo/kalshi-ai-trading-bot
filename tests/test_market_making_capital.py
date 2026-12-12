@@ -4,8 +4,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from src.strategies import market_making
-from src.strategies.market_making import (
+from kalshi_toolbox.strategies import market_making
+from kalshi_toolbox.strategies.market_making import (
     MARKET_MAKING_CAPITAL_CAP,
     AdvancedMarketMaker,
 )
@@ -62,7 +62,7 @@ def test_sizes_never_exceed_cap(maker, yes_edge, no_edge, confidence):
 def _update_check(maker, market, order_price_cents):
     import asyncio
     from unittest.mock import AsyncMock
-    from src.strategies.market_making import LimitOrder
+    from kalshi_toolbox.strategies.market_making import LimitOrder
     maker.kalshi_client.get_market = AsyncMock(return_value=market)
     order = LimitOrder(market_id="T", side="YES", price=order_price_cents, quantity=1, status="placed")
     return asyncio.run(maker._should_update_order(order))

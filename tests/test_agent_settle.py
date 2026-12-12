@@ -3,7 +3,7 @@
 pnl = revenue - cost - fees. Records where no contracts were held are skipped."""
 import pytest
 
-from src.agent.settle import settlement_pnl
+from kalshi_toolbox.agent.settle import settlement_pnl
 
 
 def test_no_won_profit():
@@ -46,7 +46,7 @@ def test_no_position_skipped():
 # ---------------------------------------------------------------------------
 # settlement -> journal-shaped record (feeds the Edge Policy from real outcomes)
 # ---------------------------------------------------------------------------
-from src.agent.settle import series_category, settlement_to_record
+from kalshi_toolbox.agent.settle import series_category, settlement_to_record
 
 
 def test_series_category_is_the_kalshi_series_prefix():
@@ -169,7 +169,7 @@ def test_held_side_is_larger_yes_count_when_both_sides_held():
     assert out["won"] is True
 
 
-from src.agent.settle import (fetch_settlements, load_settlements,
+from kalshi_toolbox.agent.settle import (fetch_settlements, load_settlements,
                               record_settlements, summarize_settlements)
 
 

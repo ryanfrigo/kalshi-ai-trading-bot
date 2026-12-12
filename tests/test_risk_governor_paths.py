@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-RISK_GOVERNOR = REPO / "src" / "risk" / "risk_governor.py"
+RISK_GOVERNOR = REPO / "kalshi_toolbox" / "risk" / "risk_governor.py"
 
 
 def _fresh_module():
@@ -64,7 +64,7 @@ import pytest
 
 
 def test_env_var_redirects_state_halt_and_audit(tmp_path, monkeypatch):
-    from src.risk import risk_governor as rg
+    from kalshi_toolbox.risk import risk_governor as rg
 
     d = tmp_path / "elsewhere"
     monkeypatch.setenv("KALSHI_RUNTIME_DIR", str(d))
@@ -101,8 +101,8 @@ def test_unset_env_keeps_repo_root_default(tmp_path, monkeypatch):
 def test_cli_report_reads_audit_from_anchor_when_cwd_elsewhere(tmp_path, monkeypatch, capsys):
     import argparse
 
-    import cli
-    from src.risk import risk_governor as rg
+    from kalshi_toolbox import cli
+    from kalshi_toolbox.risk import risk_governor as rg
 
     anchor = tmp_path / "anchor"
     anchor.mkdir()
@@ -118,25 +118,25 @@ def test_cli_report_reads_audit_from_anchor_when_cwd_elsewhere(tmp_path, monkeyp
     monkeypatch.chdir(cwd)  # no data/runtime here: a cwd-relative read finds nothing
 
     seen = {}
-    import src.agent.report as report
+    import kalshi_toolbox.agent.report as report
 
     def fake_render(**kw):
         seen.update(kw)
         return "md"
 
-    monkeypatch.setattr(report, "render_track_record", fake_render)
+    monkeypatch.setattr(report, "render_report", fake_render)
 
     async def fake_brief(client):
         return {"equity_cents": 1}
 
-    import src.agent.toolbelt as toolbelt
+    import kalshi_toolbox.agent.toolbelt as toolbelt
     monkeypatch.setattr(toolbelt, "account_brief", fake_brief)
 
     class FakeClient:
         async def close(self):
             pass
 
-    import src.clients.kalshi_client as kc
+    import kalshi_toolbox.clients.kalshi_client as kc
     monkeypatch.setattr(kc, "KalshiClient", FakeClient)
 
     cli.cmd_report(argparse.Namespace(stdout=True))
@@ -144,7 +144,7 @@ def test_cli_report_reads_audit_from_anchor_when_cwd_elsewhere(tmp_path, monkeyp
 
 
 def test_env_var_tilde_expands_under_home(monkeypatch):
-    from src.risk import risk_governor as rg
+    from kalshi_toolbox.risk import risk_governor as rg
 
     monkeypatch.setenv("KALSHI_RUNTIME_DIR", "~/x")
     assert rg.resolve_halt_flag_path() == Path.home() / "x" / "TRADING_HALTED"
@@ -152,7 +152,7 @@ def test_env_var_tilde_expands_under_home(monkeypatch):
 
 @pytest.mark.parametrize("name", ["resolve_state_path", "resolve_halt_flag_path", "resolve_audit_path"])
 def test_relative_env_var_raises(monkeypatch, name):
-    from src.risk import risk_governor as rg
+    from kalshi_toolbox.risk import risk_governor as rg
 
     monkeypatch.setenv("KALSHI_RUNTIME_DIR", "rel")
     with pytest.raises(ValueError, match="absolute"):
@@ -160,7 +160,7 @@ def test_relative_env_var_raises(monkeypatch, name):
 
 
 def test_governor_with_relative_env_var_raises(monkeypatch):
-    from src.risk import risk_governor as rg
+    from kalshi_toolbox.risk import risk_governor as rg
 
     monkeypatch.setenv("KALSHI_RUNTIME_DIR", "rel")
     with pytest.raises(ValueError):

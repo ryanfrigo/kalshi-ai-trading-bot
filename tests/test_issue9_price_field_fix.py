@@ -17,8 +17,8 @@ import os
 # Add parent directory to path for imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src.utils.database import Position
-from src.jobs.execute import execute_position
+from kalshi_toolbox.utils.database import Position
+from kalshi_toolbox.jobs.execute import execute_position
 from datetime import datetime
 
 

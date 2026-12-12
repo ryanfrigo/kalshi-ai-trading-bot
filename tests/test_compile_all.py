@@ -1,4 +1,4 @@
-"""Every Python file under src/ and scripts/ must byte-compile.
+"""Every Python file under kalshi_toolbox/ and scripts/ must byte-compile.
 
 Catches syntax and indentation errors that no import-based test reaches.
 """
@@ -15,14 +15,14 @@ EXCLUDED: dict[str, str] = {}
 
 PY_FILES = sorted(
     p
-    for top in ("src", "scripts")
+    for top in ("kalshi_toolbox", "scripts")
     for p in (ROOT / top).rglob("*.py")
     if str(p.relative_to(ROOT)) not in EXCLUDED
 )
 
 
 def test_found_python_files():
-    assert PY_FILES, "expected .py files under src/ and scripts/"
+    assert PY_FILES, "expected .py files under kalshi_toolbox/ and scripts/"
 
 
 @pytest.mark.parametrize("path", PY_FILES, ids=lambda p: str(p.relative_to(ROOT)))

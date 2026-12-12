@@ -1,4 +1,4 @@
-"""src/data/news_aggregator.py imports feedparser; the project must declare it."""
+"""kalshi_toolbox/data/news_aggregator.py imports feedparser; the project must declare it."""
 
 import tomllib
 from pathlib import Path

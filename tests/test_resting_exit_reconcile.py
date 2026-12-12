@@ -13,10 +13,10 @@ from unittest.mock import AsyncMock, patch
 import aiosqlite
 import pytest
 
-from src.clients.kalshi_client import KalshiAPIError
-from src.jobs.execute import (place_profit_taking_orders, place_sell_limit_order,
+from kalshi_toolbox.clients.kalshi_client import KalshiAPIError
+from kalshi_toolbox.jobs.execute import (place_profit_taking_orders, place_sell_limit_order,
                               reconcile_resting_exit)
-from src.utils.database import DatabaseManager, Position
+from kalshi_toolbox.utils.database import DatabaseManager, Position
 from tests.test_phantom_exit_callers import FakeKalshi, _logged
 
 
@@ -58,7 +58,7 @@ def _reconcile(tmp_path, get_order, **setup):
 
 
 def test_late_full_fill_closes_with_no_settlement_log(tmp_path):
-    from src.jobs.track import run_tracking
+    from kalshi_toolbox.jobs.track import run_tracking
     client = AsyncMock()
     client.get_order = AsyncMock(return_value=_order(10, "executed"))
     # the market has since settled YES: settlement must not log these contracts again
@@ -66,7 +66,7 @@ def test_late_full_fill_closes_with_no_settlement_log(tmp_path):
 
     async def go():
         db = await _db(tmp_path)
-        with patch("src.jobs.track.KalshiClient", return_value=client):
+        with patch("kalshi_toolbox.jobs.track.KalshiClient", return_value=client):
             await run_tracking(db_manager=db, live=True)
         return await _row(db), await db.get_all_trade_logs()
     row, logs = asyncio.run(go())
@@ -352,14 +352,14 @@ def test_anything_but_a_definitive_404_never_hits_historical(tmp_path, err):
 # ---- settlement must not book contracts an unreconciled exit may have sold ---------------
 
 def test_resolution_is_not_booked_while_an_exit_order_is_unreconciled(tmp_path):
-    from src.jobs.track import run_tracking
+    from kalshi_toolbox.jobs.track import run_tracking
     client = AsyncMock()
     client.get_order = AsyncMock(side_effect=RuntimeError("HTTP 503"))
     client.get_market = AsyncMock(return_value={"market": {"status": "finalized", "result": "yes"}})
 
     async def go():
         db = await _db(tmp_path)
-        with patch("src.jobs.track.KalshiClient", return_value=client):
+        with patch("kalshi_toolbox.jobs.track.KalshiClient", return_value=client):
             await run_tracking(db_manager=db, live=True)
             blocked = (await _row(db), await db.get_all_trade_logs())
             # exit actually sold 6 of 10 meanwhile; the read now works
@@ -377,7 +377,7 @@ def test_resolution_is_not_booked_while_an_exit_order_is_unreconciled(tmp_path):
 # --- exit order ids: missing id, read-failure reset, sub-cent fills ----------
 
 def _reconcile_fill(tmp_path, order):
-    from src.jobs.execute import reconcile_exit_fill
+    from kalshi_toolbox.jobs.execute import reconcile_exit_fill
 
     async def go():
         db = await _db(tmp_path, exit_order=None)
@@ -437,7 +437,7 @@ def test_a_partial_ioc_exit_under_a_halt_stores_no_resting_id(tmp_path):
 
 
 def test_one_crashing_reconcile_does_not_stop_the_others_or_the_exit_pass(tmp_path):
-    from src.jobs.track import run_tracking
+    from kalshi_toolbox.jobs.track import run_tracking
     seen = []
 
     async def reconcile(position, client, db):
@@ -456,10 +456,10 @@ def test_one_crashing_reconcile_does_not_stop_the_others_or_the_exit_pass(tmp_pa
                          timestamp=datetime.now(), rationale="r", live=True, status="open")
         other.id = await db.add_position(other)
         await db.set_exit_order(other.id, "o2", 0.0)
-        with patch("src.jobs.track.KalshiClient", return_value=client), \
-             patch("src.jobs.execute.reconcile_resting_exit", reconcile), \
-             patch("src.jobs.execute.place_profit_taking_orders", profit), \
-             patch("src.jobs.execute.place_stop_loss_orders", stop):
+        with patch("kalshi_toolbox.jobs.track.KalshiClient", return_value=client), \
+             patch("kalshi_toolbox.jobs.execute.reconcile_resting_exit", reconcile), \
+             patch("kalshi_toolbox.jobs.execute.place_profit_taking_orders", profit), \
+             patch("kalshi_toolbox.jobs.execute.place_stop_loss_orders", stop):
             await run_tracking(db_manager=db, live=True)
     asyncio.run(go())
     assert sorted(seen) == ["RX-1", "RX-2"]
@@ -468,7 +468,7 @@ def test_one_crashing_reconcile_does_not_stop_the_others_or_the_exit_pass(tmp_pa
 
 
 def test_an_ioc_exit_that_filled_nothing_books_nothing(tmp_path):
-    from src.jobs.execute import reconcile_exit_fill
+    from kalshi_toolbox.jobs.execute import reconcile_exit_fill
 
     async def go():
         db = await _db(tmp_path, exit_order=None)

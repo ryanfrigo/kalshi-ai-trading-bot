@@ -9,8 +9,8 @@ import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from src.clients import kalshi_client as kc
-from src.clients.kalshi_client import KalshiClient
+from kalshi_toolbox.clients import kalshi_client as kc
+from kalshi_toolbox.clients.kalshi_client import KalshiClient
 
 DUMMY_KEY_ID = "test-dummy-key-id"  # secret-scan:allow
 PSS = padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.DIGEST_LENGTH)

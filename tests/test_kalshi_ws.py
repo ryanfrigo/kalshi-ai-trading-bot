@@ -1,4 +1,4 @@
-"""Behaviour tests for src/clients/kalshi_ws.py over a fake websocket transport.
+"""Behaviour tests for kalshi_toolbox/clients/kalshi_ws.py over a fake websocket transport.
 
 No network, no real credentials: a throwaway RSA key is generated per test and
 ``websockets.connect`` is replaced with a fake that hands out scripted sockets.
@@ -13,8 +13,8 @@ import websockets.exceptions
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from src.clients import kalshi_ws
-from src.clients.kalshi_ws import (
+from kalshi_toolbox.clients import kalshi_ws
+from kalshi_toolbox.clients.kalshi_ws import (
     CHANNEL_FILL,
     CHANNEL_ORDERBOOK_DELTA,
     CHANNEL_TICKER,
@@ -23,7 +23,7 @@ from src.clients.kalshi_ws import (
     ConnectionState,
     KalshiWebSocket,
 )
-from src.events.event_bus import (
+from kalshi_toolbox.events.event_bus import (
     EVENT_FILL_RECEIVED,
     EVENT_ORDERBOOK_UPDATE,
     EVENT_PRICE_UPDATE,

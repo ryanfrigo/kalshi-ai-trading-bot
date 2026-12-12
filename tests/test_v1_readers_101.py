@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from src.utils.market_prices import held_side_mid, signed_position
+from kalshi_toolbox.utils.market_prices import held_side_mid, signed_position
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -52,39 +52,14 @@ def _assert_fixture_semantics() -> None:
     assert no_mid != 0.5 and yes_mid != 0.5  # not the legacy default
 
 
-def test_trading_dashboard_v2_reads():
-    _assert_fixture_semantics()
-    _assert_v2_read("scripts/trading_dashboard.py")
-
-
-def test_quick_performance_analysis_v2_reads():
-    _assert_fixture_semantics()
-    _assert_v2_read("scripts/quick_performance_analysis.py")
-
-
 def test_portfolio_health_check_v2_reads():
     _assert_fixture_semantics()
     _assert_v2_read("scripts/portfolio_health_check.py")
 
 
-def test_automated_performance_analyzer_v2_reads():
-    _assert_fixture_semantics()
-    _assert_v2_read("src/jobs/automated_performance_analyzer.py")
-
-
-def test_performance_analysis_v2_reads():
-    _assert_fixture_semantics()
-    _assert_v2_read("scripts/performance_analysis.py")
-
-
 def test_sync_positions_v2_reads():
     _assert_fixture_semantics()
     _assert_v2_read("scripts/sync_positions.py")
-
-
-def test_performance_analyzer_v2_reads():
-    _assert_fixture_semantics()
-    _assert_v2_read("src/jobs/performance_analyzer.py")
 
 
 def test_get_positions_script_v2_reads():

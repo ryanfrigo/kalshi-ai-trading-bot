@@ -1,4 +1,4 @@
-from src.strategies.category_scorer import KNOWN_DATA, CategoryScorer, is_seeded_row
+from kalshi_toolbox.strategies.category_scorer import KNOWN_DATA, CategoryScorer, is_seeded_row
 
 
 def _row(cat, wins, total, pnl, score=50.0):

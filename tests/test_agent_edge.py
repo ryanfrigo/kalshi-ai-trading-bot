@@ -9,7 +9,7 @@ honest verdict gating (refuses to claim edge at n<10 and on non-forward data).
 """
 import math
 
-from src.agent.edge import (
+from kalshi_toolbox.agent.edge import (
     brier_score,
     log_loss,
     edge_vs_book,
@@ -335,7 +335,7 @@ def test_edge_report_empty_journal_is_insufficient():
 
 def test_parse_ts_treats_junk_as_unknown_and_naive_as_utc():
     from datetime import datetime, timezone
-    from src.agent.edge import _parse_ts
+    from kalshi_toolbox.agent.edge import _parse_ts
     assert _parse_ts("not a date") is None
     assert _parse_ts("2026-10-01T12:00:00") == datetime(2026, 10, 1, 12, tzinfo=timezone.utc)
     assert _parse_ts("2026-10-01T12:00:00Z") == _parse_ts("2026-10-01T12:00:00+00:00")

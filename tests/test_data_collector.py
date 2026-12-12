@@ -1,5 +1,5 @@
 """Tests for the local backtest data collector (snapshots, never committed)."""
-from src.data.collector import build_snapshot
+from kalshi_toolbox.data.collector import build_snapshot
 
 
 def test_build_snapshot_core_fields():

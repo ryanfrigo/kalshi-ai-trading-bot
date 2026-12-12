@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 import aiosqlite
 import pytest
 
-from src.utils.database import DatabaseManager, LLMQuery, Market, Position, TradeLog
+from kalshi_toolbox.utils.database import DatabaseManager, LLMQuery, Market, Position, TradeLog
 
 
 def _pos(**kw) -> Position:

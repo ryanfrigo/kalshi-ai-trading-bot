@@ -1,4 +1,4 @@
-"""src/strategies/category_scorer.py: score math, tiers, unknown categories, persistence, corruption.
+"""kalshi_toolbox/strategies/category_scorer.py: score math, tiers, unknown categories, persistence, corruption.
 
 Every DB lives in tmp_path (the class default is the relative path "trading_system.db", so an
 autouse fixture chdirs into tmp_path as well). No network, no Kalshi client, no credentials;
@@ -6,8 +6,8 @@ the module never touches an order method and a source-scan test pins that.
 
 Who uses it (grep):
   * cli.py:1133 `cli.py scores`        -> display only
-  * src/mcp_server.py:215              -> read-only MCP tool
-  * src/strategies/portfolio_enforcer.py:59 builds a CategoryScorer, but nothing instantiates
+  * kalshi_toolbox/mcp_server.py:215              -> read-only MCP tool
+  * kalshi_toolbox/strategies/portfolio_enforcer.py:59 builds a CategoryScorer, but nothing instantiates
     PortfolioEnforcer (cli.py:81 only imports it).
   * NOT on `cli.py daily` (SafeCompounder) and NOT in jobs/decide.py. No gate reads it.
   * update_score() has no caller outside this module, so the stored scores are the hard-coded
@@ -22,8 +22,8 @@ from pathlib import Path
 
 import pytest
 
-from src.strategies import category_scorer as cs
-from src.strategies.category_scorer import (
+from kalshi_toolbox.strategies import category_scorer as cs
+from kalshi_toolbox.strategies.category_scorer import (
     ALLOCATION_TIERS,
     BLOCK_THRESHOLD,
     KNOWN_DATA,
@@ -137,7 +137,7 @@ def test_score_is_always_within_0_100_over_a_grid():
 
 
 @pytest.mark.xfail(strict=True, reason=(
-    "src/strategies/category_scorer.py:88,101,104 `max(0.0, min(1.0, nan))` returns 1.0: NaN roi/win-rate/"
+    "kalshi_toolbox/strategies/category_scorer.py:88,101,104 `max(0.0, min(1.0, nan))` returns 1.0: NaN roi/win-rate/"
     "trend each clamp to the TOP of their range, so _compute_score(nan, nan, 10, nan) = 87.2 "
     "(STRONG, 20% allocation) instead of failing closed."))
 def test_nan_inputs_do_not_score_high():
@@ -214,7 +214,7 @@ def test_ticker_prefix_wins_over_title():
 
 
 @pytest.mark.xfail(strict=True, reason=(
-    "src/strategies/category_scorer.py:430 bare startswith('KXSEC') (no delimiter) files any ticker "
+    "kalshi_toolbox/strategies/category_scorer.py:430 bare startswith('KXSEC') (no delimiter) files any ticker "
     "that merely starts KXSEC... as NCAAB, the one category the seed scores 62.8 / 10% allocation: "
     "infer_category('KXSECRETARY-28') == 'NCAAB'. A mislabel into the best-scored bucket loosens "
     "the gate (same for KXACC*, KXAAC*)."))
@@ -223,7 +223,7 @@ def test_prefix_match_does_not_pull_unrelated_tickers_into_ncaab():
 
 
 @pytest.mark.xfail(strict=True, reason=(
-    "src/strategies/category_scorer.py:474 substring 'RAIN' matches inside KXUKRAINE-CEASEFIRE, so a "
+    "kalshi_toolbox/strategies/category_scorer.py:474 substring 'RAIN' matches inside KXUKRAINE-CEASEFIRE, so a "
     "geopolitics market is scored as WEATHER (also KXSOLAR -> CRYPTO via 'SOL', KXHOUSEPRICE -> "
     "POLITICS via 'HOUSE')."))
 def test_substring_match_does_not_misfile_ukraine_as_weather():
@@ -368,7 +368,7 @@ async def test_non_numeric_stored_score_raises_rather_than_allowing(scorer, db_p
 
 
 @pytest.mark.xfail(strict=True, reason=(
-    "src/strategies/category_scorer.py:209 get_score() returns the stored value unvalidated: a "
+    "kalshi_toolbox/strategies/category_scorer.py:209 get_score() returns the stored value unvalidated: a "
     "corrupt score of 1e9 on ECON (seeded 21.8, blocked) reads as not-blocked with a 20% "
     "allocation. Scores are 0-100; anything outside should read as blocked."))
 async def test_out_of_range_stored_score_cannot_loosen_a_blocked_category(scorer, db_path):
@@ -378,7 +378,7 @@ async def test_out_of_range_stored_score_cannot_loosen_a_blocked_category(scorer
 
 
 @pytest.mark.xfail(strict=True, reason=(
-    "src/strategies/category_scorer.py:302 force_block() sets the `blocked` column, but "
+    "kalshi_toolbox/strategies/category_scorer.py:302 force_block() sets the `blocked` column, but "
     "is_blocked()/get_score()/get_max_allocation_pct() only read `score`: force_block('NCAAB') on a "
     "62.8-score category leaves is_blocked False and a 10% allocation."))
 async def test_force_block_actually_blocks(scorer):
@@ -388,7 +388,7 @@ async def test_force_block_actually_blocks(scorer):
 
 
 @pytest.mark.xfail(strict=True, reason=(
-    "src/strategies/category_scorer.py:286 update_score() recomputes `blocked` from the score, so "
+    "kalshi_toolbox/strategies/category_scorer.py:286 update_score() recomputes `blocked` from the score, so "
     "the next recorded trade silently clears a manual force_block flag."))
 async def test_manual_block_survives_the_next_trade(scorer, db_path):
     await scorer.force_block("NCAAB", "manual")
@@ -420,7 +420,7 @@ def test_format_table_wr_roi_and_alloc_columns(db_path):
 
 # ------------------------------------------------------------ safety guards (source scans)
 def test_module_has_no_order_or_client_surface():
-    text = (REPO / "src/strategies/category_scorer.py").read_text()
+    text = (REPO / "kalshi_toolbox/strategies/category_scorer.py").read_text()
     for needle in ("kalshi_client", "place_order", "cancel_order", "KalshiClient", ".env", "private_key"):
         assert needle not in text
 
@@ -429,7 +429,7 @@ def test_nothing_outside_the_module_records_trade_outcomes_or_builds_the_enforce
     """Pins that scores are seed-only and unenforced; wiring either in should fail this test and
     force a review of the gaps above."""
     callers, enforcers = [], []
-    for root in (REPO / "src", REPO / "cli.py", REPO / "beast_mode_bot.py"):
+    for root in (REPO / "kalshi_toolbox", REPO / "kalshi_toolbox" / "cli.py", REPO / "kalshi_toolbox" / "bot.py"):
         files = [root] if root.is_file() else list(root.rglob("*.py"))
         for p in files:
             if p.name in ("category_scorer.py", "portfolio_enforcer.py"):

@@ -2,7 +2,7 @@
 
 Pure-function tests with in-memory fixtures (no network, no live Kalshi, no IO).
 They cover:
-  - render_track_record: full render with every section populated; the offline
+  - render_report: full render with every section populated; the offline
     mode (no equity snapshot); the empty-history / no-policy fresh-clone case.
   - determinism: same inputs -> identical output (the function never reads the
     clock or the filesystem).
@@ -13,7 +13,7 @@ The inputs mirror the real shapes emitted by ``settle.summarize_settlements``,
 ``edge.edge_report`` and the persisted Edge Policy so the renderer stays a
 thin, honest consumer.
 """
-from src.agent.report import render_track_record
+from kalshi_toolbox.agent.report import render_report
 
 
 # ---------------------------------------------------------------------------
@@ -22,13 +22,13 @@ from src.agent.report import render_track_record
 
 def _settle_summary():
     return {
-        "n": 146,
-        "wins": 90,
-        "win_rate": 90 / 146,
-        "pnl": -726.18,
+        "n": 100,
+        "wins": 60,
+        "win_rate": 60 / 100,
+        "pnl": -70.00,
         "by_side": {
-            "yes": {"n": 63, "wins": 20, "pnl": -684.96},
-            "no": {"n": 83, "wins": 70, "pnl": -41.22},
+            "yes": {"n": 40, "wins": 15, "pnl": -90.00},
+            "no": {"n": 60, "wins": 45, "pnl": 20.00},
         },
     }
 
@@ -53,9 +53,9 @@ def _edge(verdict="NO EDGE PROVEN YET — keep the track record honest."):
 
 def _policy():
     return {
-        "meta": {"version": 1, "generated_date": "2026-07-02", "settled_n": 146},
+        "meta": {"version": 1, "generated_date": "2026-07-02", "settled_n": 100},
         "blocks": [
-            {"dimension": "category", "label": "KXCPI", "n": 6, "pnl": -66.57},
+            {"dimension": "category", "label": "KXCPI", "n": 6, "pnl": -12.50},
         ],
         "warnings": [],
         "haircuts": [
@@ -67,10 +67,10 @@ def _policy():
 
 def _equity():
     return {
-        "equity": 1822.77,
-        "cash": 1196.87,
-        "portfolio": 625.90,
-        "positions": [{"ticker": "KXALIENS-27"}, {"ticker": "OAIAGI-26"}],
+        "equity": 1500.00,
+        "cash": 900.00,
+        "portfolio": 600.00,
+        "positions": [{"ticker": "KXDEMO-A"}, {"ticker": "KXDEMO-B"}],
         "governor": {
             "halted": False,
             "drawdown_pct": 0.0,
@@ -88,7 +88,7 @@ def _render(**overrides):
         policy=_policy(),
     )
     kwargs.update(overrides)
-    return render_track_record(**kwargs)
+    return render_report(**kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -98,10 +98,10 @@ def _render(**overrides):
 def test_full_render_contains_every_section():
     md = _render()
     for heading in (
-        "# Live Track Record",
+        "# Account Record Report",
         "## Account",
-        "## The honest edge verdict (forward-only)",
-        "## Full account settlement history",
+        "## Edge verdict (forward-only)",
+        "## Account settlement history",
         "## Calibration (predicted vs. actual)",
         "## Edge Policy — what the record currently blocks",
     ):
@@ -110,9 +110,9 @@ def test_full_render_contains_every_section():
 
 def test_losses_render_with_their_sign():
     md = _render()
-    assert "-$726.18" in md          # net account P&L, not hidden
-    assert "-$684.96" in md          # the YES-side disaster, published
-    assert "-$66.57" in md           # the blocked category's loss
+    assert "-$70.00" in md           # net account P&L, not hidden
+    assert "-$90.00" in md           # the losing side
+    assert "-$12.50" in md           # the blocked category's loss
 
 
 def test_verdict_is_quoted_verbatim():
@@ -122,29 +122,29 @@ def test_verdict_is_quoted_verbatim():
 
 def test_account_snapshot_and_governor_render():
     md = _render()
-    assert "$1,822.77" in md
-    assert "$1,196.87" in md
+    assert "$1,500.00" in md
+    assert "$900.00" in md
     assert "| Governor halted | no |" in md
 
 
-def test_rebased_governor_still_publishes_all_time_drawdown():
+def test_rebased_governor_still_shows_all_time_drawdown():
     # After the governor peak is re-baselined, its drawdown restarts near 0 —
-    # the public page must still show the drawdown from the all-time peak.
+    # the report must still show the drawdown from the all-time peak.
     eq = _equity()
-    eq["rebase"] = {"date": "2026-09-25", "prior_peak_cents": 297525}
+    eq["rebase"] = {"date": "2026-09-25", "prior_peak_cents": 250000}
     md = _render(equity=eq)
-    assert "| Drawdown from all-time peak ($2,975.25) | 38.7% |" in md
+    assert "| Drawdown from all-time peak ($2,500.00) | 40.0% |" in md
     assert "| Drawdown since governor re-baseline (2026-09-25) | 0.0% |" in md
     assert "| Drawdown from peak |" not in md
 
 
-def test_account_section_flags_blended_operator_plus_strategy():
-    # The account equity blends the operator's manual trades with the strategy;
-    # the page must say so, so a manual-driven drawdown is never misread as the
-    # strategy failing. The strategy's real edge lives in the verdict section.
+def test_account_section_says_figures_are_whole_account():
+    # Account equity can include trades made outside the journal; the report
+    # must say so, so a drawdown from those is never misread as the journaled
+    # strategy failing. The journaled edge lives in the verdict section.
     md = _render()
-    assert "blended" in md.lower()
-    assert "manually" in md.lower()
+    assert "whole-account" in md.lower()
+    assert "by hand" in md.lower()
 
 
 def test_policy_block_and_haircut_render():
@@ -160,7 +160,7 @@ def test_policy_block_and_haircut_render():
 def test_offline_render_notes_missing_snapshot():
     md = _render(equity=None)
     assert "Live account snapshot unavailable" in md
-    assert "## The honest edge verdict (forward-only)" in md  # rest still renders
+    assert "## Edge verdict (forward-only)" in md  # rest still renders
 
 
 def test_missing_policy_points_at_improve():
@@ -194,12 +194,9 @@ def test_empty_history_renders_without_error():
 # Determinism
 # ---------------------------------------------------------------------------
 
-def test_header_keeps_reproducibility_note():
+def test_header_says_the_report_is_private_and_local():
     md = _render()
-    assert (
-        "These figures are the owner's live account, computed from local "
-        "settlements. Other people cannot reproduce them without the account."
-    ) in md
+    assert "A private report for your own Kalshi account, computed locally" in md
 
 
 def test_render_is_deterministic():
@@ -208,7 +205,7 @@ def test_render_is_deterministic():
 
 def _account_md(**snapshot):
     equity = {"equity": 12.5, "cash": 10.0, "positions": [{"ticker": "A"}, {"ticker": "B"}], **snapshot}
-    return render_track_record(
+    return render_report(
         date="2026-07-02", equity=equity, settle_summary=_settle_summary(), edge=_edge(), policy=None)
 
 
@@ -240,7 +237,7 @@ def test_a_failed_balance_read_publishes_no_figure():
     md = _account_md(equity=0.0, cash=0.0, positions=[], read_errors=["balance"])
     assert "| Equity | unavailable (read failed) |" in md
     assert "| Cash | unavailable (read failed) |" in md
-    assert "$0.00" not in md.split("## The honest edge verdict")[0]
+    assert "$0.00" not in md.split("## Edge verdict")[0]
     assert "| Open positions | 0 |" in md
 
 

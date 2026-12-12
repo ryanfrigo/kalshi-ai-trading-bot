@@ -48,7 +48,9 @@ positions), drop the manual halt file:
 mkdir -p "${KALSHI_RUNTIME_DIR:-data/runtime}" && echo "manual stop $(date)" > "${KALSHI_RUNTIME_DIR:-data/runtime}/TRADING_HALTED"
 ```
 
-Remove it to resume. The governor also auto-halts at -10% day / -15% drawdown.
+Remove it to resume. The governor also halts on its daily-loss and drawdown limits
+(10% on the day and 15% from the peak for `cli.py daily`; `place_order` also applies
+`max_daily_loss_pct` and `max_drawdown` from `kalshi_toolbox/config/settings.py`).
 
 ## Uninstall
 

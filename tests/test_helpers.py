@@ -4,8 +4,8 @@ Test helpers to reduce API calls and improve test efficiency.
 
 import asyncio
 from typing import List, Optional, Dict, Any
-from src.clients.kalshi_client import KalshiClient
-from src.utils.database import Market
+from kalshi_toolbox.clients.kalshi_client import KalshiClient
+from kalshi_toolbox.utils.database import Market
 import pytest
 
 # Cache for markets to avoid repeated API calls

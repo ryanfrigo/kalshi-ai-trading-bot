@@ -16,9 +16,9 @@ import httpx
 import openai
 import pytest
 
-from src.clients import openrouter_client as orc
-from src.clients.llm_types import DailyUsageTracker
-from src.clients.openrouter_client import (
+from kalshi_toolbox.clients import openrouter_client as orc
+from kalshi_toolbox.clients.llm_types import DailyUsageTracker
+from kalshi_toolbox.clients.openrouter_client import (
     DEFAULT_FALLBACK_ORDER, MODEL_PRICING, OpenRouterClient)
 
 DUMMY_KEY = "test-dummy-key"  # secret-scan:allow

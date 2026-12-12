@@ -7,9 +7,9 @@ are not directly tradeable on Kalshi.  The API returns yes_ask == no_ask == $1.0
 for these markets.  Placing an order against them yields HTTP 400 invalid_price.
 
 Fixes:
-  - src/utils/market_prices.py: new is_tradeable_market() helper
-  - src/jobs/execute.py: guards that skip non-tradeable / out-of-range prices
-  - src/jobs/ingest.py: uses is_tradeable_market() instead of inline check
+  - kalshi_toolbox/utils/market_prices.py: new is_tradeable_market() helper
+  - kalshi_toolbox/jobs/execute.py: guards that skip non-tradeable / out-of-range prices
+  - kalshi_toolbox/jobs/ingest.py: uses is_tradeable_market() instead of inline check
 """
 import asyncio
 import os
@@ -17,8 +17,8 @@ import pytest
 from datetime import datetime
 from unittest.mock import AsyncMock, Mock
 
-from src.utils.market_prices import is_tradeable_market, get_market_prices
-from src.utils.database import Position
+from kalshi_toolbox.utils.market_prices import is_tradeable_market, get_market_prices
+from kalshi_toolbox.utils.database import Position
 
 pytestmark = pytest.mark.asyncio
 
@@ -131,7 +131,7 @@ def _mock_clients(market_prices: dict):
 
 async def test_execute_skips_collection_ticker_yes_side():
     """execute_position returns False and does NOT place an order for a collection ticker."""
-    from src.jobs.execute import execute_position
+    from kalshi_toolbox.jobs.execute import execute_position
 
     collection_market = {
         "yes_bid_dollars": 0.0,
@@ -155,7 +155,7 @@ async def test_execute_skips_collection_ticker_yes_side():
 
 async def test_execute_skips_collection_ticker_no_side():
     """execute_position returns False for NO-side collection ticker too."""
-    from src.jobs.execute import execute_position
+    from kalshi_toolbox.jobs.execute import execute_position
 
     collection_market = {
         "yes_bid_dollars": 0.0,
@@ -179,7 +179,7 @@ async def test_execute_skips_collection_ticker_no_side():
 
 async def test_execute_skips_zero_price():
     """execute_position returns False when ask converts to 0¢."""
-    from src.jobs.execute import execute_position
+    from kalshi_toolbox.jobs.execute import execute_position
 
     zero_market = {
         "yes_bid_dollars": 0.0,
@@ -203,7 +203,7 @@ async def test_execute_skips_zero_price():
 
 async def test_execute_skips_100_cent_price():
     """execute_position returns False when ask converts to 100¢ for one side."""
-    from src.jobs.execute import execute_position
+    from kalshi_toolbox.jobs.execute import execute_position
 
     # YES ask is 0.995 which rounds to 100¢; NO ask is normal so is_tradeable passes.
     # The per-side cents guard should catch it.
@@ -229,7 +229,7 @@ async def test_execute_skips_100_cent_price():
 
 async def test_execute_allows_normal_market():
     """execute_position proceeds normally for a healthy 50/50 market."""
-    from src.jobs.execute import execute_position
+    from kalshi_toolbox.jobs.execute import execute_position
 
     normal_market = {
         "yes_bid_dollars": 0.48,

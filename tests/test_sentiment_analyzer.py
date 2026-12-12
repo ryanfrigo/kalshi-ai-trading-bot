@@ -1,8 +1,8 @@
-"""Behaviour tests for src/data/sentiment_analyzer.py.
+"""Behaviour tests for kalshi_toolbox/data/sentiment_analyzer.py.
 
 No network and no credentials: ``AsyncOpenAI`` is replaced by a fake client that
 returns canned chat completions (or raises / hangs), and the NewsAggregator is a
-stub. Cost is tracked on ``analyzer.total_cost``; src/jobs/decide.py persists it
+stub. Cost is tracked on ``analyzer.total_cost``; kalshi_toolbox/jobs/decide.py persists it
 via ``upsert_daily_cost`` (covered with a fake analyzer in
 test_spend_accounting.py), so here we pin the number decide.py will persist.
 
@@ -15,10 +15,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.config.settings import settings
-from src.data import sentiment_analyzer as sa
-from src.data.news_aggregator import NewsArticle
-from src.data.sentiment_analyzer import (
+from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.data import sentiment_analyzer as sa
+from kalshi_toolbox.data.news_aggregator import NewsArticle
+from kalshi_toolbox.data.sentiment_analyzer import (
     ArticleSentiment,
     MarketSentiment,
     SentimentAnalyzer,

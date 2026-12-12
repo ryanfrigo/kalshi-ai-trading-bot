@@ -3,7 +3,7 @@
 Position Sync Tool
 
 This script syncs your current Kalshi positions into the database
-so the dashboard shows accurate data.
+so local reports show accurate data.
 
 It reads every position and its market first, then replaces every local position
 row in one transaction. A failed read changes nothing. Entry prices become today's
@@ -24,11 +24,11 @@ from typing import List, Dict
 # Add parent directory to path for imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src.clients.kalshi_client import KalshiClient
-from src.strategies.safe_compounder import _fetch_all_pages
-from src.utils.database import DatabaseManager, Position, TradeLog
-from src.utils.logging_setup import get_trading_logger
-from src.utils.market_prices import get_market_prices, held_side_mid, signed_position
+from kalshi_toolbox.clients.kalshi_client import KalshiClient
+from kalshi_toolbox.strategies.safe_compounder import _fetch_all_pages
+from kalshi_toolbox.utils.database import DatabaseManager, Position, TradeLog
+from kalshi_toolbox.utils.logging_setup import get_trading_logger
+from kalshi_toolbox.utils.market_prices import get_market_prices, held_side_mid, signed_position
 
 logger = get_trading_logger(__name__)
 
@@ -137,7 +137,6 @@ async def sync_positions_to_database():
         print(f"\n✅ Sync complete!")
         print(f"📊 Active positions: {active_positions}")
         print(f"💰 Total position value: ${total_value:.2f}")
-        print(f"🚀 Dashboard should now show accurate data!")
         
         return True
         
@@ -222,7 +221,7 @@ async def main():
     print("🔄 Position Database Sync Tool")
     print("=" * 50)
     print("This will sync your current Kalshi positions into the database")
-    print("so the dashboard shows accurate trade counts and P&L data.")
+    print("so `cli.py status` and `cli.py history` show accurate counts and P&L.")
     print()
     
     # Run sync
@@ -231,8 +230,6 @@ async def main():
     if success:
         await verify_sync()
         print("\n🎉 Position sync complete!")
-        print("📊 Refresh your dashboard to see updated data")
-        print("🚀 Run: python launch_dashboard.py")
     else:
         print("\n❌ Sync failed, no database rows changed - check errors above")
 

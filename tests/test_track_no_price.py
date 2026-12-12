@@ -3,8 +3,8 @@ import pytest
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from src.jobs.track import run_tracking, should_exit_position
-from src.utils.database import Position
+from kalshi_toolbox.jobs.track import run_tracking, should_exit_position
+from kalshi_toolbox.utils.database import Position
 
 pytestmark = pytest.mark.asyncio
 
@@ -43,8 +43,8 @@ async def test_resolution_with_zero_bid_still_exits():
     {"status": "active", "yes_bid_dollars": 0.0, "no_bid_dollars": 0.0},
     {"status": "active"},
 ])
-@patch("src.jobs.execute.place_sell_limit_order", new_callable=AsyncMock)
-@patch("src.jobs.track.KalshiClient")
+@patch("kalshi_toolbox.jobs.execute.place_sell_limit_order", new_callable=AsyncMock)
+@patch("kalshi_toolbox.jobs.track.KalshiClient")
 async def test_run_tracking_empty_book_does_not_sell(mock_client, mock_sell, market):
     db = MagicMock()
     db.get_open_live_positions = AsyncMock(return_value=[_pos("YES")])
@@ -52,8 +52,8 @@ async def test_run_tracking_empty_book_does_not_sell(mock_client, mock_sell, mar
     db.update_position_status = AsyncMock()
     mock_client.return_value.get_market = AsyncMock(return_value={"market": market})
     mock_client.return_value.close = AsyncMock()
-    with patch("src.jobs.execute.place_profit_taking_orders", AsyncMock(return_value={"orders_placed": 0})), \
-         patch("src.jobs.execute.place_stop_loss_orders", AsyncMock(return_value={"orders_placed": 0})):
+    with patch("kalshi_toolbox.jobs.execute.place_profit_taking_orders", AsyncMock(return_value={"orders_placed": 0})), \
+         patch("kalshi_toolbox.jobs.execute.place_stop_loss_orders", AsyncMock(return_value={"orders_placed": 0})):
         await run_tracking(db, live=True)
     mock_sell.assert_not_called()
     db.add_trade_log.assert_not_called()
@@ -68,8 +68,8 @@ async def test_should_exit_raises_on_non_finite_price_instead_of_failing_open(cu
         await should_exit_position(_pos("YES", stop_loss_price=stop), cur, cur, "active")
 
 
-@patch("src.jobs.execute.place_sell_limit_order", new_callable=AsyncMock)
-@patch("src.jobs.track.KalshiClient")
+@patch("kalshi_toolbox.jobs.execute.place_sell_limit_order", new_callable=AsyncMock)
+@patch("kalshi_toolbox.jobs.track.KalshiClient")
 async def test_run_tracking_nan_entry_or_stop_skips_that_position_and_continues(mock_client, mock_sell):
     nan = float("nan")
     bad_entry = _pos("YES", stop_loss_price=None)
@@ -92,8 +92,8 @@ async def test_run_tracking_nan_entry_or_stop_skips_that_position_and_continues(
     mock_client.return_value.get_market = get_market
     mock_client.return_value.close = AsyncMock()
     mock_sell.return_value = False
-    with patch("src.jobs.execute.place_profit_taking_orders", AsyncMock(return_value={"orders_placed": 0})), \
-         patch("src.jobs.execute.place_stop_loss_orders", AsyncMock(return_value={"orders_placed": 0})):
+    with patch("kalshi_toolbox.jobs.execute.place_profit_taking_orders", AsyncMock(return_value={"orders_placed": 0})), \
+         patch("kalshi_toolbox.jobs.execute.place_stop_loss_orders", AsyncMock(return_value={"orders_placed": 0})):
         await run_tracking(db, live=False)
     assert seen == ["BAD-ENTRY", "BAD-STOP", "GOOD"]  # loop reached the last position
 
@@ -110,18 +110,18 @@ async def _track(mock_client, market, decision, live):
     mock_client.return_value.get_market = AsyncMock(return_value={"market": market})
     mock_client.return_value.close = AsyncMock()
     paper = MagicMock(return_value=True)
-    with patch("src.jobs.execute.place_profit_taking_orders", AsyncMock(return_value={"orders_placed": 0})), \
-         patch("src.jobs.execute.place_stop_loss_orders", AsyncMock(return_value={"orders_placed": 0})), \
-         patch("src.jobs.execute.log_paper_exit", paper), \
-         patch("src.jobs.track.should_exit_position", AsyncMock(return_value=decision)):
+    with patch("kalshi_toolbox.jobs.execute.place_profit_taking_orders", AsyncMock(return_value={"orders_placed": 0})), \
+         patch("kalshi_toolbox.jobs.execute.place_stop_loss_orders", AsyncMock(return_value={"orders_placed": 0})), \
+         patch("kalshi_toolbox.jobs.execute.log_paper_exit", paper), \
+         patch("kalshi_toolbox.jobs.track.should_exit_position", AsyncMock(return_value=decision)):
         await run_tracking(db, live=live)
     return db, paper
 
 
 @pytest.mark.parametrize("price", [0.0, -0.01])
 @pytest.mark.parametrize("reason", ["time_based", "stop_loss_triggered"])
-@patch("src.jobs.execute.place_sell_limit_order", new_callable=AsyncMock)
-@patch("src.jobs.track.KalshiClient")
+@patch("kalshi_toolbox.jobs.execute.place_sell_limit_order", new_callable=AsyncMock)
+@patch("kalshi_toolbox.jobs.track.KalshiClient")
 async def test_live_zero_price_non_resolution_exit_is_refused(mock_client, mock_sell, reason, price):
     db, paper = await _track(mock_client, LIVE_BOOK, (True, reason, price), live=True)
     mock_sell.assert_not_called()
@@ -130,16 +130,16 @@ async def test_live_zero_price_non_resolution_exit_is_refused(mock_client, mock_
     db.update_position_status.assert_not_called()
 
 
-@patch("src.jobs.execute.place_sell_limit_order", new_callable=AsyncMock)
-@patch("src.jobs.track.KalshiClient")
+@patch("kalshi_toolbox.jobs.execute.place_sell_limit_order", new_callable=AsyncMock)
+@patch("kalshi_toolbox.jobs.track.KalshiClient")
 async def test_paper_zero_price_exit_is_refused_too(mock_client, mock_sell):
     db, paper = await _track(mock_client, LIVE_BOOK, (True, "time_based", 0.0), live=False)
     paper.assert_not_called()
     mock_sell.assert_not_called()
 
 
-@patch("src.jobs.execute.place_sell_limit_order", new_callable=AsyncMock)
-@patch("src.jobs.track.KalshiClient")
+@patch("kalshi_toolbox.jobs.execute.place_sell_limit_order", new_callable=AsyncMock)
+@patch("kalshi_toolbox.jobs.track.KalshiClient")
 async def test_paper_priced_exit_is_logged_as_paper_only(mock_client, mock_sell):
     # control: the same path with a real price reaches the paper exit, so the guard above is what stops it
     db, paper = await _track(mock_client, LIVE_BOOK, (True, "time_based", 0.55), live=False)
@@ -149,8 +149,8 @@ async def test_paper_priced_exit_is_logged_as_paper_only(mock_client, mock_sell)
     db.update_position_status.assert_not_called()
 
 
-@patch("src.jobs.execute.place_sell_limit_order", new_callable=AsyncMock)
-@patch("src.jobs.track.KalshiClient")
+@patch("kalshi_toolbox.jobs.execute.place_sell_limit_order", new_callable=AsyncMock)
+@patch("kalshi_toolbox.jobs.track.KalshiClient")
 async def test_missing_market_data_skips_the_position(mock_client, mock_sell):
     exit_check = AsyncMock(return_value=(True, "time_based", 0.55))
     db = MagicMock()
@@ -159,17 +159,17 @@ async def test_missing_market_data_skips_the_position(mock_client, mock_sell):
     db.update_position_status = AsyncMock()
     mock_client.return_value.get_market = AsyncMock(return_value={"market": {}})
     mock_client.return_value.close = AsyncMock()
-    with patch("src.jobs.execute.place_profit_taking_orders", AsyncMock(return_value={"orders_placed": 0})), \
-         patch("src.jobs.execute.place_stop_loss_orders", AsyncMock(return_value={"orders_placed": 0})), \
-         patch("src.jobs.track.should_exit_position", exit_check):
+    with patch("kalshi_toolbox.jobs.execute.place_profit_taking_orders", AsyncMock(return_value={"orders_placed": 0})), \
+         patch("kalshi_toolbox.jobs.execute.place_stop_loss_orders", AsyncMock(return_value={"orders_placed": 0})), \
+         patch("kalshi_toolbox.jobs.track.should_exit_position", exit_check):
         await run_tracking(db, live=True)
     exit_check.assert_not_awaited()
     mock_sell.assert_not_called()
     db.update_position_status.assert_not_called()
 
 
-@patch("src.jobs.execute.place_sell_limit_order", new_callable=AsyncMock)
-@patch("src.jobs.track.KalshiClient")
+@patch("kalshi_toolbox.jobs.execute.place_sell_limit_order", new_callable=AsyncMock)
+@patch("kalshi_toolbox.jobs.track.KalshiClient")
 async def test_paper_exit_that_fails_leaves_the_position_open(mock_client, mock_sell):
     db = MagicMock()
     db.get_open_live_positions = AsyncMock(return_value=[_pos("YES")])
@@ -177,10 +177,10 @@ async def test_paper_exit_that_fails_leaves_the_position_open(mock_client, mock_
     db.update_position_status = AsyncMock()
     mock_client.return_value.get_market = AsyncMock(return_value={"market": LIVE_BOOK})
     mock_client.return_value.close = AsyncMock()
-    with patch("src.jobs.execute.place_profit_taking_orders", AsyncMock(return_value={"orders_placed": 0})), \
-         patch("src.jobs.execute.place_stop_loss_orders", AsyncMock(return_value={"orders_placed": 0})), \
-         patch("src.jobs.execute.log_paper_exit", MagicMock(return_value=False)) as paper, \
-         patch("src.jobs.track.should_exit_position", AsyncMock(return_value=(True, "time_based", 0.55))):
+    with patch("kalshi_toolbox.jobs.execute.place_profit_taking_orders", AsyncMock(return_value={"orders_placed": 0})), \
+         patch("kalshi_toolbox.jobs.execute.place_stop_loss_orders", AsyncMock(return_value={"orders_placed": 0})), \
+         patch("kalshi_toolbox.jobs.execute.log_paper_exit", MagicMock(return_value=False)) as paper, \
+         patch("kalshi_toolbox.jobs.track.should_exit_position", AsyncMock(return_value=(True, "time_based", 0.55))):
         await run_tracking(db, live=False)
     paper.assert_called_once()
     mock_sell.assert_not_called()
@@ -188,7 +188,7 @@ async def test_paper_exit_that_fails_leaves_the_position_open(mock_client, mock_
     db.update_position_status.assert_not_called()
 
 
-@patch("src.jobs.track.KalshiClient")
+@patch("kalshi_toolbox.jobs.track.KalshiClient")
 async def test_a_failed_db_read_still_closes_the_client(mock_client):
     db = MagicMock()
     db.get_open_live_positions = AsyncMock(side_effect=RuntimeError("db down"))

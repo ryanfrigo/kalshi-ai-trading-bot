@@ -8,10 +8,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.jobs.execute import place_stop_loss_orders
-from src.utils.database import Position
+from kalshi_toolbox.jobs.execute import place_stop_loss_orders
+from kalshi_toolbox.utils.database import Position
 
-EX = "src.jobs.execute"
+EX = "kalshi_toolbox.jobs.execute"
 
 
 def pos(ticker):

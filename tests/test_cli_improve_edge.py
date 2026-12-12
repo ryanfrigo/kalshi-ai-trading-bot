@@ -8,12 +8,12 @@ from pathlib import Path
 
 import pytest
 
-import cli
-import src.clients.kalshi_client as kc
-from src.agent.edge import edge_report
-from src.agent.journal import DEFAULT_JOURNAL_PATH, load_journal, write_journal
-from src.agent.policy import DEFAULT_POLICY_PATH, load_policy
-from src.agent.settle import DEFAULT_SETTLEMENTS_PATH, load_settlements, settlement_pnl
+from kalshi_toolbox import cli
+import kalshi_toolbox.clients.kalshi_client as kc
+from kalshi_toolbox.agent.edge import edge_report
+from kalshi_toolbox.agent.journal import DEFAULT_JOURNAL_PATH, load_journal, write_journal
+from kalshi_toolbox.agent.policy import DEFAULT_POLICY_PATH, load_policy
+from kalshi_toolbox.agent.settle import DEFAULT_SETTLEMENTS_PATH, load_settlements, settlement_pnl
 
 
 def _raw(ticker, result="yes", revenue=0):

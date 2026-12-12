@@ -1,7 +1,7 @@
 """account_brief over a fake client: paging, and a failed read is reported, never shown as nothing."""
 import pytest
 
-from src.agent.toolbelt import account_brief
+from kalshi_toolbox.agent.toolbelt import account_brief
 
 
 class FakeDecision:
@@ -207,7 +207,7 @@ async def test_the_governor_gets_the_same_balance_reply_as_the_brief():
 
 
 async def test_an_empty_balance_reply_cannot_slip_past_with_a_real_governor(tmp_path):
-    from src.risk.risk_governor import RiskGovernor
+    from kalshi_toolbox.risk.risk_governor import RiskGovernor
 
     state = tmp_path / "state.json"
     gov = RiskGovernor(state_path=str(state), halt_flag_path=str(tmp_path / "halt"))

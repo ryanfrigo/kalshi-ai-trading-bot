@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from cli import open_positions_from_v2  # noqa: E402
+from kalshi_toolbox.cli import open_positions_from_v2  # noqa: E402
 
 
 def test_v2_signed_string_no_position_is_kept_as_negative_float():
@@ -79,8 +79,8 @@ class _FakeKalshiClient:
 def _run_close_all(monkeypatch, rows, live=True):
     from argparse import Namespace
 
-    import cli
-    from src.clients import kalshi_client as kc
+    from kalshi_toolbox import cli
+    from kalshi_toolbox.clients import kalshi_client as kc
 
     _FakeKalshiClient.rows = rows
     _FakeKalshiClient.placed = []
@@ -116,7 +116,7 @@ def test_close_all_dry_run_places_no_orders(monkeypatch):
 
 
 def test_fractional_count_formats_in_v2_payload():
-    from src.clients.kalshi_client import build_order_v2_payload
+    from kalshi_toolbox.clients.kalshi_client import build_order_v2_payload
 
     payload = build_order_v2_payload(
         ticker="BIG-FRAC", client_order_id="c1", side="no", action="sell",

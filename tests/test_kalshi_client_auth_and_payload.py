@@ -10,7 +10,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from src.clients.kalshi_client import KalshiAPIError, KalshiClient, build_order_v2_payload
+from kalshi_toolbox.clients.kalshi_client import KalshiAPIError, KalshiClient, build_order_v2_payload
 
 DUMMY_KEY_ID = "test-dummy-key-id"  # secret-scan:allow
 PSS = padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.DIGEST_LENGTH)

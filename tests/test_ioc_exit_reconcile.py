@@ -10,8 +10,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.jobs.execute import place_sell_limit_order
-from src.utils.database import DatabaseManager, Position
+from kalshi_toolbox.jobs.execute import place_sell_limit_order
+from kalshi_toolbox.utils.database import DatabaseManager, Position
 
 
 def _run(tmp_path, response, quantity=10):
@@ -82,7 +82,7 @@ def test_place_order_flags_halt_exempt_response():
 
 def test_place_order_does_not_flag_normal_response():
     from tests.test_reduce_only_exit import _client, _gov, _place
-    from src.risk.risk_governor import GovernorDecision
+    from kalshi_toolbox.risk.risk_governor import GovernorDecision
     ok = GovernorDecision(halted=False, reasons=[], current_equity_cents=10_000,
                           sod_equity_cents=10_000, peak_equity_cents=10_000)
     client = _client()

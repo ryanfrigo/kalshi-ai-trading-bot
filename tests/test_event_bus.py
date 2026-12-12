@@ -1,7 +1,7 @@
 """EventBus: subscribe, filter, unsubscribe, and a subscriber that fails. No network."""
 import pytest
 
-from src.events.event_bus import EventBus, EventData
+from kalshi_toolbox.events.event_bus import EventBus, EventData
 
 
 @pytest.fixture

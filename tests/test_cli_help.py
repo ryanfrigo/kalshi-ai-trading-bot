@@ -1,7 +1,7 @@
 """Every `cli.py <cmd> --help` must render (a bare % in argparse text crashes it)."""
 import argparse
 
-import cli
+from kalshi_toolbox import cli
 
 
 def _all_parsers(parser, seen=None):

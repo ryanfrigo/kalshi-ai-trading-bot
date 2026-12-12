@@ -5,9 +5,9 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
-from src.clients.kalshi_client import (
+from kalshi_toolbox.clients.kalshi_client import (
     KalshiAPIError, KalshiClient, KalshiOrderOutcomeUnknown)
-from src.jobs.execute import reconcile_resting_exit
+from kalshi_toolbox.jobs.execute import reconcile_resting_exit
 from tests.test_resting_exit_reconcile import _db, _order, _row
 
 HIST_PATH = "/trade-api/v2/historical/orders"
@@ -23,7 +23,7 @@ def _client(handler):
 @pytest.fixture(autouse=True)
 def _patches():
     with patch.object(KalshiClient, "_sign_request", lambda self, *a: "sig"), \
-         patch("src.clients.kalshi_client.asyncio.sleep", AsyncMock()):
+         patch("kalshi_toolbox.clients.kalshi_client.asyncio.sleep", AsyncMock()):
         yield
 
 

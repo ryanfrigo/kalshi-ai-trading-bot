@@ -6,7 +6,7 @@ bid sides make mark-to-bid overstate losses on illiquid books (e.g. a book
 with no bids is marked 0) - the report flags those rows instead of crying wolf.
 
 The point is the CLUSTERS: positions that resolve on the same event share fate
-(e.g. the OpenRouter-share family all settles on the Monday 10am chart), so
+(e.g. every strike of one weekly series settles on the same print), so
 the family max-loss - not any single position's - is the real risk number the
 governor caps should be read against.
 
@@ -47,8 +47,8 @@ async def collect() -> list[dict]:
         sys.path.insert(0, str(REPO))
     from dotenv import load_dotenv
     load_dotenv(REPO / ".env")
-    from src.clients.kalshi_client import KalshiClient
-    from src.strategies.safe_compounder import _fetch_all_pages
+    from kalshi_toolbox.clients.kalshi_client import KalshiClient
+    from kalshi_toolbox.strategies.safe_compounder import _fetch_all_pages
     c = KalshiClient()
     try:
         rows = await _fetch_all_pages(c.get_positions, "market_positions")

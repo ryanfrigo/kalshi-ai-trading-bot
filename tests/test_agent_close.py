@@ -1,6 +1,6 @@
 """Tests for resolve_sell — the guard that closes never sell more than held,
 and always sell the side actually held (YES if position_fp>0 else NO)."""
-from src.agent.toolbelt import resolve_sell
+from kalshi_toolbox.agent.toolbelt import resolve_sell
 
 
 def test_sell_all_yes():

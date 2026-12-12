@@ -3,7 +3,7 @@ import asyncio
 import sqlite3
 from datetime import datetime
 
-from src.utils.database import DatabaseManager, Position, TradeLog
+from kalshi_toolbox.utils.database import DatabaseManager, Position, TradeLog
 
 
 def _columns(path, table):

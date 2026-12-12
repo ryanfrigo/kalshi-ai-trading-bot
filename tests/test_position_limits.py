@@ -13,9 +13,9 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from src.config.settings import settings
-from src.utils.database import Position
-from src.utils.position_limits import (
+from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.utils.database import Position
+from kalshi_toolbox.utils.position_limits import (
     PositionLimitsManager,
     check_can_add_position,
     enforce_limits_if_needed,

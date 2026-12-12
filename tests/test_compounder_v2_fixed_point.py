@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.strategies.safe_compounder import SafeCompounder, market_confidence_score
+from kalshi_toolbox.strategies.safe_compounder import SafeCompounder, market_confidence_score
 
 
 def test_confidence_keeps_fixed_point_sizes():
@@ -26,6 +26,6 @@ async def test_resting_order_reports_v2_fill_count_fp(monkeypatch):
     opp = {"ticker": "T-1", "our_price": 0.90, "true_no_prob": 0.97, "profit": 0.10,
            "edge": 0.05, "roi_pct": 11.1, "annualized_roi": 100, "title": "t",
            "lowest_no_ask": 0.91, "days_to_expiry": 2}
-    monkeypatch.setattr("src.strategies.safe_compounder.asyncio.sleep", AsyncMock())
+    monkeypatch.setattr("kalshi_toolbox.strategies.safe_compounder.asyncio.sleep", AsyncMock())
     stats = await sc._place_resting_orders([opp], portfolio=100_000, cash=100_000)
     assert stats["placed"] == 1 and stats["filled"] == 5

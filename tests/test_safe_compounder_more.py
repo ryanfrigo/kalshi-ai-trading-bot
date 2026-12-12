@@ -6,7 +6,7 @@ gate and kill switch, v2-vs-v1 field reads, rerun idempotency, market paging, ch
 
 Rules this file keeps: no network, no credentials, no real files (KALSHI_RUNTIME_DIR is a
 tmp dir), and no order ever reaches Kalshi: every client is a recording fake. Bugs are
-pinned with strict xfails whose reason starts with file:line; nothing in src/ is changed.
+pinned with strict xfails whose reason starts with file:line; nothing in kalshi_toolbox/ is changed.
 """
 import ast
 import asyncio
@@ -17,21 +17,21 @@ from datetime import datetime, timezone
 
 import pytest
 
-from src.clients.kalshi_client import KalshiClient
-from src.strategies import safe_compounder as sc
-from src.strategies.safe_compounder import (
+from kalshi_toolbox.clients.kalshi_client import KalshiClient
+from kalshi_toolbox.strategies import safe_compounder as sc
+from kalshi_toolbox.strategies.safe_compounder import (
     SafeCompounder, _fetch_all_pages, estimate_true_no_prob, market_confidence_score,
 )
 from tests.test_compounder_live_path import FakeClient, _compounder, _iso, _market, _opp
 
-SRC = "src/strategies/safe_compounder.py"
+SRC = "kalshi_toolbox/strategies/safe_compounder.py"
 
 
 @pytest.fixture(autouse=True)
 def _no_sleep(monkeypatch):
     async def _instant(*a, **k):
         return None
-    monkeypatch.setattr("src.strategies.safe_compounder.asyncio.sleep", _instant)
+    monkeypatch.setattr("kalshi_toolbox.strategies.safe_compounder.asyncio.sleep", _instant)
 
 
 def _run(coro):
@@ -340,7 +340,7 @@ def test_one_failed_orderbook_does_not_stop_the_other_markets():
 
 
 def test_progress_logging_paths_run_at_50_and_25_market_marks(caplog):
-    caplog.set_level(logging.INFO, logger="src.strategies.safe_compounder")
+    caplog.set_level(logging.INFO, logger="kalshi_toolbox.strategies.safe_compounder")
     rows = [_market(ticker=f"KXP{i}") for i in range(50)]
     c = _compounder(FakeClient())
     assert len(_run(c._check_orderbook_and_price(c._find_no_candidates(rows)))) == 50
@@ -739,7 +739,7 @@ def test_governor_cap_boundary_one_contract_costing_exactly_the_cap_is_posted(tm
 
 def test_governor_position_cap_below_the_compounder_cap_rejects_orders_cleanly(
         tmp_path, monkeypatch):
-    from src.config import settings as cfg
+    from kalshi_toolbox.config import settings as cfg
     monkeypatch.setattr(cfg.settings.trading, "max_position_size_pct", 5.0)
     client, _ = _stack(tmp_path, monkeypatch, cash=100_000, pv=0)
     c = SafeCompounder(client, dry_run=False, min_confidence=0.0)
@@ -750,7 +750,7 @@ def test_governor_position_cap_below_the_compounder_cap_rejects_orders_cleanly(
 
 def test_governor_infrastructure_error_fails_closed_for_the_compounder(tmp_path, monkeypatch):
     client, _ = _stack(tmp_path, monkeypatch)
-    monkeypatch.setattr("src.risk.risk_governor.RiskGovernor.check",
+    monkeypatch.setattr("kalshi_toolbox.risk.risk_governor.RiskGovernor.check",
                         lambda self: (_ for _ in ()).throw(RuntimeError("state unreadable")))
     stats = _run(SafeCompounder(client, dry_run=False, min_confidence=0.0)._place_resting_orders(
         [_opp("KXA")], portfolio=100_000, cash=100_000))
@@ -854,7 +854,7 @@ def test_few_event_markets_trigger_the_markets_fallback_and_merge_without_duplic
 
 def test_events_api_failure_falls_back_to_markets(caplog):
     client = Paged(events_error=(0, RuntimeError("events 500")), market_pages=[[{"ticker": "M1"}]])
-    caplog.set_level(logging.WARNING, logger="src.strategies.safe_compounder")
+    caplog.set_level(logging.WARNING, logger="kalshi_toolbox.strategies.safe_compounder")
     assert [m["ticker"] for m in _fetch(client)] == ["M1"]
     assert "falling back to /markets" in caplog.text
 
@@ -866,7 +866,7 @@ def test_events_failure_mid_paging_keeps_what_was_already_fetched():
 
 def test_markets_fallback_error_is_logged_and_ends_paging_with_partial_results(caplog):
     client = Paged(market_pages=[[{"ticker": "A"}], [{"ticker": "B"}]], markets_error_at=1)
-    caplog.set_level(logging.ERROR, logger="src.strategies.safe_compounder")
+    caplog.set_level(logging.ERROR, logger="kalshi_toolbox.strategies.safe_compounder")
     assert [m["ticker"] for m in _fetch(client)] == ["A"]
     assert "Error fetching markets page" in caplog.text
 

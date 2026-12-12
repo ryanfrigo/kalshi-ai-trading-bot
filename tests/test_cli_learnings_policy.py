@@ -8,13 +8,13 @@ from pathlib import Path
 
 import pytest
 
-import cli
-import src.clients.kalshi_client as kc
-from src.agent.journal import DEFAULT_JOURNAL_PATH, load_journal, write_journal
-from src.agent.learnings import (DEFAULT_LEARNINGS_PATH, calibration_table, edge_breakdown,
+from kalshi_toolbox import cli
+import kalshi_toolbox.clients.kalshi_client as kc
+from kalshi_toolbox.agent.journal import DEFAULT_JOURNAL_PATH, load_journal, write_journal
+from kalshi_toolbox.agent.learnings import (DEFAULT_LEARNINGS_PATH, calibration_table, edge_breakdown,
                                  load_learnings, reconcile_outcomes)
-from src.agent.policy import build_settled_records, derive_policy
-from src.agent.settle import DEFAULT_SETTLEMENTS_PATH, settlement_pnl
+from kalshi_toolbox.agent.policy import build_settled_records, derive_policy
+from kalshi_toolbox.agent.settle import DEFAULT_SETTLEMENTS_PATH, settlement_pnl
 
 
 def _raw(ticker, result="no", no="10", cost="9", revenue=1000, fee="0"):
@@ -149,7 +149,7 @@ def test_learnings_never_settles_a_void_or_pending_record(run, flags):
 
 def test_learnings_doesnt_rewrite_the_journal_when_nothing_settled(run, monkeypatch):
     write_journal([_buy("KXA-1")])
-    import src.agent.journal as journal
+    import kalshi_toolbox.agent.journal as journal
     monkeypatch.setattr(journal, "write_journal", lambda *a, **k: pytest.fail("no write expected"))
     run(FakeKalshi(), as_json=True)
 

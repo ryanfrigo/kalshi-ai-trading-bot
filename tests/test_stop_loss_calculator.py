@@ -1,4 +1,4 @@
-"""Tests for src/utils/stop_loss_calculator.py.
+"""Tests for kalshi_toolbox/utils/stop_loss_calculator.py.
 
 Pure math: no network, no files, no credentials. Assertions are the
 mathematically correct answers, not a pin of today's output. Known bug
@@ -11,7 +11,7 @@ retired deliberately.
 import math
 import pytest
 
-from src.utils.stop_loss_calculator import (
+from kalshi_toolbox.utils.stop_loss_calculator import (
     StopLossCalculator,
     calculate_stop_loss_levels,
 )
@@ -126,7 +126,7 @@ class TestStopLossLevelsVolatility:
     @pytest.mark.xfail(
         strict=True,
         reason=(
-            "src/utils/stop_loss_calculator.py:78 volatility adjustment has no "
+            "kalshi_toolbox/utils/stop_loss_calculator.py:78 volatility adjustment has no "
             "lower clamp, so vol just under 0.2 shrinks the stop below the "
             "documented MIN_STOP_LOSS_PCT of 5% (vol=0.01 -> 4.05%)"
         ),
@@ -141,7 +141,7 @@ class TestStopLossLevelsVolatility:
     @pytest.mark.xfail(
         strict=True,
         reason=(
-            "src/utils/stop_loss_calculator.py:63 an explicit market_volatility "
+            "kalshi_toolbox/utils/stop_loss_calculator.py:63 an explicit market_volatility "
             "of 0.0 is swallowed by `or 0.2` and priced as 0.2 (7% stop) instead "
             "of calmer-than-baseline, which the 5% minimum floors to 5%"
         ),
@@ -240,7 +240,7 @@ class TestStopLossLevelsHoldTime:
     @pytest.mark.xfail(
         strict=True,
         reason=(
-            "src/utils/stop_loss_calculator.py:64 an explicit time_to_expiry_days "
+            "kalshi_toolbox/utils/stop_loss_calculator.py:64 an explicit time_to_expiry_days "
             "of 0.0 is falsy and swallowed by `or 30.0`, so an about-to-expire "
             "position gets a 72h hold instead of the 6h floor"
         ),

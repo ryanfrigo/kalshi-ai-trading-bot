@@ -22,14 +22,14 @@ def test_load_dotenv_is_stubbed_in_a_plain_run(tmp_path, monkeypatch):
 
 def test_settings_still_calls_load_dotenv_at_import():
     # The guard exists because of this line. If it goes, the guard can go too.
-    assert "\nload_dotenv()\n" in (ROOT / "src/config/settings.py").read_text()
+    assert "\nload_dotenv()\n" in (ROOT / "kalshi_toolbox/config/settings.py").read_text()
 
 
-def test_guard_runs_before_any_src_import():
+def test_guard_runs_before_any_package_import():
     source = (ROOT / "tests/conftest.py").read_text()
     guard = source.index("dotenv.load_dotenv = ")
-    assert "from src" not in source[:guard]
-    assert "import src" not in source[:guard]
+    assert "from kalshi_toolbox" not in source[:guard]
+    assert "import kalshi_toolbox" not in source[:guard]
 
 
 @pytest.mark.parametrize("flag,loaded", [("", "no"), ("1", "yes")])

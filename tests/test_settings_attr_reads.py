@@ -1,16 +1,16 @@
 """Every plain `settings.trading.<name>` read must name a real TradingConfig field.
 
-A name that exists only at module level in src/config/settings.py is not an
+A name that exists only at module level in kalshi_toolbox/config/settings.py is not an
 attribute of settings.trading, so the read raises AttributeError at runtime.
 """
 import ast
 import dataclasses
 from pathlib import Path
 
-import src.config.settings as cfg
+import kalshi_toolbox.config.settings as cfg
 
 REPO = Path(__file__).resolve().parents[1]
-SCAN_ROOTS = [REPO / "src", REPO / "scripts", REPO / "cli.py"]
+SCAN_ROOTS = [REPO / "kalshi_toolbox", REPO / "scripts", REPO / "kalshi_toolbox" / "cli.py"]
 
 
 def _python_files():

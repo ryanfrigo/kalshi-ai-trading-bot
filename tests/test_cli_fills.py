@@ -7,9 +7,9 @@ import json
 
 import pytest
 
-import cli
-import src.clients.kalshi_client as kc
-from src.agent.journal import load_journal, write_journal
+from kalshi_toolbox import cli
+import kalshi_toolbox.clients.kalshi_client as kc
+from kalshi_toolbox.agent.journal import load_journal, write_journal
 
 
 def _order(oid="o1", status="canceled", filled="0.00"):

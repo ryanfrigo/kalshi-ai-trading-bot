@@ -4,8 +4,8 @@ import pytest
 from unittest.mock import patch, AsyncMock
 from datetime import datetime
 
-from src.jobs.track import run_tracking, should_exit_position
-from src.utils.database import DatabaseManager, Position
+from kalshi_toolbox.jobs.track import run_tracking, should_exit_position
+from kalshi_toolbox.utils.database import DatabaseManager, Position
 import aiosqlite
 
 TEST_DB = "track_test.db"
@@ -25,7 +25,7 @@ async def get_position_by_market_id_any_status(db_manager: DatabaseManager, mark
             return Position(**position_dict)
         return None
 
-@patch('src.jobs.track.KalshiClient')
+@patch('kalshi_toolbox.jobs.track.KalshiClient')
 async def test_run_tracking_closes_position(mock_kalshi_client):
     """
     Test that the tracking job correctly identifies a closed market,
@@ -95,8 +95,8 @@ async def test_run_tracking_closes_position(mock_kalshi_client):
             os.remove(db_path)
 
 
-@patch('src.jobs.execute.place_sell_limit_order', new_callable=AsyncMock)
-@patch('src.jobs.track.KalshiClient')
+@patch('kalshi_toolbox.jobs.execute.place_sell_limit_order', new_callable=AsyncMock)
+@patch('kalshi_toolbox.jobs.track.KalshiClient')
 async def test_non_resolution_exit_requires_successful_sell(
     mock_kalshi_client, mock_place_sell
 ):
@@ -166,8 +166,8 @@ async def test_non_resolution_exit_requires_successful_sell(
             os.remove(db_path)
 
 
-@patch('src.jobs.execute.place_sell_limit_order', new_callable=AsyncMock)
-@patch('src.jobs.track.KalshiClient')
+@patch('kalshi_toolbox.jobs.execute.place_sell_limit_order', new_callable=AsyncMock)
+@patch('kalshi_toolbox.jobs.track.KalshiClient')
 async def test_non_resolution_exit_closes_after_successful_sell(
     mock_kalshi_client, mock_place_sell
 ):
@@ -265,8 +265,8 @@ async def test_resolution_result_yes_settles_no_position_at_zero():
     assert exit_price == 0.0
 
 
-@patch('src.jobs.execute.place_sell_limit_order', new_callable=AsyncMock)
-@patch('src.jobs.track.KalshiClient')
+@patch('kalshi_toolbox.jobs.execute.place_sell_limit_order', new_callable=AsyncMock)
+@patch('kalshi_toolbox.jobs.track.KalshiClient')
 async def test_v2_dollar_bid_drives_take_profit_price(mock_kalshi_client, mock_place_sell):
     """
     v2 market payloads carry dollar bids (yes_bid_dollars). The take-profit check

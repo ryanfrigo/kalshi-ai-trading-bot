@@ -13,9 +13,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.config.settings import settings
-from src.strategies import market_making
-from src.strategies.market_making import (
+from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.strategies import market_making
+from kalshi_toolbox.strategies.market_making import (
     AdvancedMarketMaker,
     LimitOrder,
     run_market_making_strategy,

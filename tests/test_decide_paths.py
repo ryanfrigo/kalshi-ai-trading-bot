@@ -1,4 +1,4 @@
-"""src/jobs/decide.py make_decision_for_market: the buy path behind `cli.py run`.
+"""kalshi_toolbox/jobs/decide.py make_decision_for_market: the buy path behind `cli.py run`.
 
 Mocks only: DB, LLM client and Kalshi client are fakes, the position-limit and cash-reserve
 checks are patched, nothing touches the network. The Kalshi fake raises if place_order is
@@ -14,15 +14,15 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from src.config.settings import settings
-from src.jobs import decide
-from src.jobs.decide import (
+from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.jobs import decide
+from kalshi_toolbox.jobs.decide import (
     _calculate_dynamic_quantity, estimate_market_volatility, make_decision_for_market)
-from src.utils.database import Market, Position
+from kalshi_toolbox.utils.database import Market, Position
 
 T = settings.trading
-LIMITS = "src.utils.position_limits.check_can_add_position"
-CASH = "src.utils.cash_reserves.check_can_trade_with_cash_reserves"
+LIMITS = "kalshi_toolbox.utils.position_limits.check_can_add_position"
+CASH = "kalshi_toolbox.utils.cash_reserves.check_can_trade_with_cash_reserves"
 
 
 def _market(yes=0.60, no=0.40, volume=600, days=3.0, category="Politics", mid="KXT-1"):
@@ -77,7 +77,7 @@ def _run(market, decision, db=None, kalshi=None, limits=(True, "ok"), cash=(True
     with patch(LIMITS, AsyncMock(side_effect=limits if callable(limits) else None,
                                  return_value=None if callable(limits) else limits)), \
          patch(CASH, AsyncMock(return_value=cash)), \
-         patch("src.utils.position_limits.PositionLimitsManager", LimitsManager):
+         patch("kalshi_toolbox.utils.position_limits.PositionLimitsManager", LimitsManager):
         pos = asyncio.run(make_decision_for_market(market, db, xai, kalshi))
     kalshi.place_order.assert_not_awaited()
     kalshi.cancel_order.assert_not_awaited()
@@ -204,7 +204,7 @@ def test_position_count_at_max_is_reported_as_such():
             return await make_decision_for_market(_market(), db, _xai(_decision()), Kalshi())
         with patch(LIMITS, AsyncMock(return_value=(False, "n"))), \
              patch(CASH, AsyncMock(return_value=(True, "ok"))), \
-             patch("src.utils.position_limits.PositionLimitsManager", LimitsManager):
+             patch("kalshi_toolbox.utils.position_limits.PositionLimitsManager", LimitsManager):
             LimitsManager.open_positions = 10
             assert asyncio.run(go()) is None
     reasons = [c.args[4] for c in db.record_market_analysis.await_args_list if c.args[1] == "POSITION_LIMITS"]
@@ -344,7 +344,7 @@ def _run_search(market, decision, search, db=None):
     xai = SimpleNamespace(get_trading_decision=AsyncMock(return_value=decision), search=search)
     with patch(LIMITS, AsyncMock(return_value=(True, "ok"))), \
          patch(CASH, AsyncMock(return_value=(True, "ok"))), \
-         patch("src.utils.position_limits.PositionLimitsManager", LimitsManager):
+         patch("kalshi_toolbox.utils.position_limits.PositionLimitsManager", LimitsManager):
         pos = asyncio.run(make_decision_for_market(market, db, xai, kalshi))
     kalshi.place_order.assert_not_awaited()
     return pos, db, xai
@@ -401,7 +401,7 @@ def test_failed_search_costs_nothing_so_the_cap_does_not_trip(no_sentiment, monk
 
 
 # ---- sentiment pipeline branch: used first, its spend booked once, fallback on failure ----
-SENT = "src.data.sentiment_analyzer.SentimentAnalyzer"
+SENT = "kalshi_toolbox.data.sentiment_analyzer.SentimentAnalyzer"
 
 
 def _fake_sentiment(summary="sentiment: up", cost=0.0, raises=None):

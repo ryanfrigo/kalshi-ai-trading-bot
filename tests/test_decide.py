@@ -3,11 +3,11 @@ import os
 import pytest
 from datetime import datetime
 
-from src.jobs.decide import make_decision_for_market
-from src.utils.database import DatabaseManager
-from src.clients.xai_client import XAIClient
-from src.clients.kalshi_client import KalshiClient
-from src.config.settings import settings
+from kalshi_toolbox.jobs.decide import make_decision_for_market
+from kalshi_toolbox.utils.database import DatabaseManager
+from kalshi_toolbox.clients.xai_client import XAIClient
+from kalshi_toolbox.clients.kalshi_client import KalshiClient
+from kalshi_toolbox.config.settings import settings
 from tests.test_database import load_and_prepare_markets, TEST_DB, FIXTURE_PATH
 from tests.test_helpers import find_suitable_test_market
 

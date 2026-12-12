@@ -13,8 +13,8 @@ from datetime import datetime
 
 import pytest
 
-from src.jobs.execute import place_sell_limit_order, place_stop_loss_orders
-from src.utils.database import DatabaseManager, Position
+from kalshi_toolbox.jobs.execute import place_sell_limit_order, place_stop_loss_orders
+from kalshi_toolbox.utils.database import DatabaseManager, Position
 
 T = "SX-1"
 

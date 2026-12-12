@@ -1,4 +1,4 @@
-"""Pin the behaviour of src/paper/tracker.py (paper-trading signal ledger).
+"""Pin the behaviour of kalshi_toolbox/paper/tracker.py (paper-trading signal ledger).
 
 No network, no credentials, no Kalshi: the DB is a tmp SQLite file and the one
 settlement path that talks to an exchange (paper_trader.check_settlements) is driven
@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from src.paper import tracker
+from kalshi_toolbox.paper import tracker
 
 TRACKER_SRC = Path(tracker.__file__)
 
@@ -74,7 +74,7 @@ def test_win_and_loss_pnl_are_complements_of_one():
     assert row(a)["pnl"] - row(b)["pnl"] == pytest.approx(1.0)
 
 
-@pytest.mark.xfail(strict=True, reason="src/paper/tracker.py:151 pnl ignores Kalshi trading fees: "
+@pytest.mark.xfail(strict=True, reason="kalshi_toolbox/paper/tracker.py:151 pnl ignores Kalshi trading fees: "
                    "NO @0.60 win should net 0.40 - ceil(.07*.6*.4*100)/100 = 0.38, tracker books 0.40")
 def test_pnl_is_net_of_fees():
     i = sig("NO", 0.60)
@@ -82,7 +82,7 @@ def test_pnl_is_net_of_fees():
     assert row(i)["pnl"] == pytest.approx(0.38)
 
 
-@pytest.mark.xfail(strict=True, reason="src/paper/tracker.py:151 pnl ignores fees: "
+@pytest.mark.xfail(strict=True, reason="kalshi_toolbox/paper/tracker.py:151 pnl ignores fees: "
                    "a LOSS also pays the entry fee, YES @0.50 loss should be -0.50 - 0.02 = -0.52")
 def test_loss_includes_entry_fee():
     i = sig("YES", 0.50)
@@ -189,8 +189,8 @@ class FakeKalshi:
 
 @pytest.fixture
 def settle_run(monkeypatch):
-    import paper_trader
-    import src.clients.kalshi_client as kc
+    from kalshi_toolbox.paper import runner as paper_trader
+    import kalshi_toolbox.clients.kalshi_client as kc
     monkeypatch.setattr(kc, "KalshiClient", FakeKalshi)
     FakeKalshi.markets, FakeKalshi.calls = {}, []
 

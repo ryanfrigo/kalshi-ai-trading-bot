@@ -11,9 +11,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.clients.kalshi_client import KalshiClient
-from src.jobs.execute import _read_ticker_state, reconcile_stale_failed_rows
-from src.utils.database import DatabaseManager, Position
+from kalshi_toolbox.clients.kalshi_client import KalshiClient
+from kalshi_toolbox.jobs.execute import _read_ticker_state, reconcile_stale_failed_rows
+from kalshi_toolbox.utils.database import DatabaseManager, Position
 
 from tests.test_strategies_unified_immediate import make_system, FakeKalshi, legacy_market
 
@@ -81,7 +81,7 @@ def test_held_is_left_open_and_logged(db):
     pid = add_row(db, 11, side="YES")
     ex = Exchange(positions=[{"ticker": "MKT-1", "position_fp": "7.00"}])
     log = MagicMock()
-    with patch("src.jobs.execute.get_trading_logger", return_value=log):
+    with patch("kalshi_toolbox.jobs.execute.get_trading_logger", return_value=log):
         assert run(reconcile_stale_failed_rows(db, client(ex))) == 0
     assert status(db, pid) == ("open", 0)  # not voided, not adopted as live
     errs = [c.args[0] for c in log.error.call_args_list if "NOT RECONCILED" in c.args[0]]
@@ -93,7 +93,7 @@ def test_resting_order_is_left_open_and_logged(db):
     pid = add_row(db, 30, side="NO")
     ex = Exchange(orders=[{"ticker": "MKT-1", "outcome_side": "no", "remaining_count_fp": "4.00"}])
     log = MagicMock()
-    with patch("src.jobs.execute.get_trading_logger", return_value=log):
+    with patch("kalshi_toolbox.jobs.execute.get_trading_logger", return_value=log):
         run(reconcile_stale_failed_rows(db, client(ex)))
     assert status(db, pid) == ("open", 0)
     errs = [c.args[0] for c in log.error.call_args_list if "NOT RECONCILED" in c.args[0]]
@@ -162,8 +162,8 @@ def test_zero_non_get_requests_on_every_path(db):
 def test_unified_cycle_runs_the_pass_first(db):
     """The pass runs at the top of the cycle; the next step is stubbed to stop it there."""
     s = make_system(db, FakeKalshi(legacy_market(40, 60)))
-    with patch("src.jobs.execute.reconcile_stale_failed_rows", AsyncMock(return_value=0)) as m, \
-         patch("src.utils.position_limits.PositionLimitsManager",
+    with patch("kalshi_toolbox.jobs.execute.reconcile_stale_failed_rows", AsyncMock(return_value=0)) as m, \
+         patch("kalshi_toolbox.utils.position_limits.PositionLimitsManager",
                side_effect=RuntimeError("stop here")):
         run(s.execute_unified_trading_strategy())
     m.assert_awaited_once()

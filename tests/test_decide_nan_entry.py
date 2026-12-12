@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.jobs.decide import make_decision_for_market
-from src.utils.database import Market
+from kalshi_toolbox.jobs.decide import make_decision_for_market
+from kalshi_toolbox.utils.database import Market
 
 NAN = float("nan")
 INF = float("inf")
@@ -43,8 +43,8 @@ def _clients(side, confidence=0.99):
 
 @pytest.fixture(autouse=True)
 def gates_open():
-    with patch("src.utils.position_limits.check_can_add_position", AsyncMock(return_value=(True, "ok"))), \
-         patch("src.utils.cash_reserves.check_can_trade_with_cash_reserves", AsyncMock(return_value=(True, "ok"))):
+    with patch("kalshi_toolbox.utils.position_limits.check_can_add_position", AsyncMock(return_value=(True, "ok"))), \
+         patch("kalshi_toolbox.utils.cash_reserves.check_can_trade_with_cash_reserves", AsyncMock(return_value=(True, "ok"))):
         yield
 
 
@@ -66,7 +66,7 @@ async def test_forced_edge_approval_of_nan_entry_still_skips():
     function's outer except turns it into a skipped market (None), not a crash."""
     xai, kalshi = _clients("YES")
     db = _db()
-    with patch("src.utils.edge_filter.EdgeFilter.should_trade_market",
+    with patch("kalshi_toolbox.utils.edge_filter.EdgeFilter.should_trade_market",
                return_value=(True, "forced", None)):
         out = await make_decision_for_market(_market(NAN, 0.5, hours=500), db, xai, kalshi)
     assert out is None
