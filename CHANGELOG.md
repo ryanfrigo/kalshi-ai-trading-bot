@@ -11,7 +11,7 @@ The repo is now a toolbox. This release breaks imports and removes commands.
 - The CLI lives in `kalshi_toolbox/cli.py`. `python cli.py ...` still works from a checkout; `kalshi-bot ...` works after install.
 - The example bot runner is `kalshi_toolbox/bot.py` (`TradingBot`), the paper runner is `python -m kalshi_toolbox.paper.runner`, the market scan is `kalshi_toolbox/data/scan.py` and the corpus capture is `python -m kalshi_toolbox.data.corpus`.
 - `cli.py report` writes a private report to `data/runtime/report.md`. It no longer writes a page into `docs/`.
-- The category scorer ships with no starting rows; scores come only from trades you record.
+- The category scorer ships with no starting rows, so a new database scores only the trades you record. An existing `trading_system.db` keeps the rows it already has; delete them from `category_scores` if you want a clean start.
 - `KalshiWebSocket` reads the private key path from `KALSHI_PRIVATE_KEY_PATH`, as the REST client does.
 
 ### Added
@@ -23,7 +23,7 @@ The repo is now a toolbox. This release breaks imports and removes commands.
 - `cli.py run --beast`, `cli.py dashboard`, `cli.py backtest` (a placeholder) and `cli.py verify --jev`.
 - The Streamlit and terminal dashboards, the LLM performance analyzers and their scripts.
 - `experimental/` (multi-agent scaffolding and the quick-flip strategy).
-- Market-specific research scripts and their data (`scripts/aaa_*`, `ornn_*`, `orshare_*`, `weather_*`, `jev_*`, `scalp_*`) and the matching docs.
+- Market-specific research scripts and their data (`scripts/aaa_*`, `ornn_*`, `orshare_*`, `weather_*`, `scalp_*`) and the matching docs.
 - Published account results and status pages under `docs/`.
 
 ## [2.0.1] - 2026-06-12

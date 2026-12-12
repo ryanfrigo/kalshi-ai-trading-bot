@@ -166,7 +166,7 @@ class CategoryScorer:
         await self._seed_known_data()
 
     async def _seed_known_data(self) -> None:
-        """Seed initial scores from real trading history if tables are empty."""
+        """Insert the optional KNOWN_DATA starting rows if the table is empty."""
         async with aiosqlite.connect(self.db_path) as db:
             cursor = await db.execute("SELECT COUNT(*) FROM category_scores")
             row = await cursor.fetchone()

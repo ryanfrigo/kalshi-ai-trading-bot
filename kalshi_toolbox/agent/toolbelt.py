@@ -240,8 +240,8 @@ async def place_guarded_order(
     Guards (abort on first failure): governor not halted -> Edge Policy gate
     (block a category/method your settled record proves loses; haircut an
     overconfident est_prob) -> market active & tradeable -> price in 1..99c ->
-    size capped to position+cash limits >= 1. On success (live or dry) appends a
-    decision-journal record.
+    size capped to position+cash limits >= 1. A live order appends a
+    decision-journal record; a dry run does not.
 
     The Edge Policy gate closes the self-improvement loop: it consults the active
     policy (``data/runtime/edge_policy.json``, kept fresh by ``cli improve``).

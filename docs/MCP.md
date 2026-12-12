@@ -28,7 +28,7 @@ per-position cap.
 The `mcp` SDK is an **optional** dependency. Install it into your environment:
 
 ```bash
-pip install 'mcp>=1.2'
+pip install -e '.[mcp]'
 # or, from this repo:  pip install -e '.[mcp]'
 ```
 

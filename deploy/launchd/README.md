@@ -49,7 +49,8 @@ mkdir -p "${KALSHI_RUNTIME_DIR:-data/runtime}" && echo "manual stop $(date)" > "
 ```
 
 Remove it to resume. The governor also halts on its daily-loss and drawdown limits
-(`max_daily_loss_pct` and `max_drawdown` in `kalshi_toolbox/config/settings.py`).
+(10% on the day and 15% from the peak for `cli.py daily`; `place_order` also applies
+`max_daily_loss_pct` and `max_drawdown` from `kalshi_toolbox/config/settings.py`).
 
 ## Uninstall
 

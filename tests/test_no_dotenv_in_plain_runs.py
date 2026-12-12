@@ -25,10 +25,10 @@ def test_settings_still_calls_load_dotenv_at_import():
     assert "\nload_dotenv()\n" in (ROOT / "kalshi_toolbox/config/settings.py").read_text()
 
 
-def test_guard_runs_before_any_src_import():
+def test_guard_runs_before_any_package_import():
     source = (ROOT / "tests/conftest.py").read_text()
     guard = source.index("dotenv.load_dotenv = ")
-    assert "from src" not in source[:guard]
+    assert "from kalshi_toolbox" not in source[:guard]
     assert "import kalshi_toolbox" not in source[:guard]
 
 
