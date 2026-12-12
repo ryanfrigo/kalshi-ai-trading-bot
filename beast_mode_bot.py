@@ -247,8 +247,8 @@ class BeastModeBot:
                 else:
                     self.logger.info(f"📊 Cycle #{cycle_count} Complete - No new positions created")
                 
-                # Wait for next cycle (60 seconds)
-                await asyncio.sleep(60)
+                # Wait for next cycle (settings.trading.scan_interval_seconds)
+                await asyncio.sleep(settings.trading.scan_interval_seconds)
                 
             except Exception as e:
                 self.logger.error(f"Error in trading cycle #{cycle_count}: {e}")

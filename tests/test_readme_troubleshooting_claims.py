@@ -130,10 +130,10 @@ def test_lesson_4_no_per_category_cap_in_src():
 
 
 def test_lesson_5_trading_cycle_waits_60_seconds():
-    # The 60s is hard-coded in the run loop; settings.scan_interval_seconds (also 60)
-    # is read nowhere outside settings.py, so pin the loop, not the setting.
+    # The run loop sleeps settings.trading.scan_interval_seconds; pin its default.
     section = _section(LESSONS, "## Contributing")
     assert "The default scan interval is 60 seconds" in section
+    assert settings.trading.scan_interval_seconds == 60
     bot_source = (ROOT / "beast_mode_bot.py").read_text()
     loop = bot_source[bot_source.index("async def _run_trading_cycles("):bot_source.index("async def _check_daily_ai_limits(")]
-    assert "# Wait for next cycle (60 seconds)\n                await asyncio.sleep(60)" in loop
+    assert "await asyncio.sleep(settings.trading.scan_interval_seconds)" in loop
