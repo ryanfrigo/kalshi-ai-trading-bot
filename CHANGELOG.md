@@ -2,6 +2,11 @@
 
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.1] - 2026-12-12
+
+### Fixed
+- The risk governor has one pair of limits. `RiskGovernor()` now reads `max_daily_loss_pct` (5%) and `max_drawdown` (15%, was 20%) from settings, so the CLI, the MCP tools and `KalshiClient.place_order` agree. Before, the CLI and MCP checks used 10% and 15% while `place_order` used 5% and 20%; the effective limits (5% and 15%) are unchanged.
+
 ## [3.0.0] - 2026-12-12
 
 The repo is now a toolbox. This release breaks imports and removes commands.

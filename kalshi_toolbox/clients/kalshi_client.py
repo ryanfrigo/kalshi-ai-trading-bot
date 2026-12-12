@@ -587,13 +587,13 @@ class KalshiClient(TradingLoggerMixin):
         try:
             import asyncio as _asyncio
             from kalshi_toolbox.risk.risk_governor import RiskGovernor
-            drawdown_pct = 20.0
+            drawdown_pct = 15.0
             try:
                 from kalshi_toolbox.config import settings as _s
-                drawdown_pct = getattr(_s, "max_drawdown", 0.20) * 100.0
+                drawdown_pct = getattr(_s, "max_drawdown", 0.15) * 100.0
             except Exception as cfg_exc:
                 try:
-                    self.logger.warning("drawdown setting unreadable, using 20%% default: %s",
+                    self.logger.warning("drawdown setting unreadable, using 15%% default: %s",
                                         cfg_exc)
                 except Exception:
                     pass

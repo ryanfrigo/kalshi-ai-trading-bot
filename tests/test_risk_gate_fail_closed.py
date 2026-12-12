@@ -121,11 +121,11 @@ class _UnreadableConfig:
         raise RuntimeError("config broken")
 
 
-def test_an_unreadable_drawdown_setting_keeps_the_limit_at_20_percent():
+def test_an_unreadable_drawdown_setting_keeps_the_limit_at_15_percent():
     client = _client_with_mocked_request()
     with patch("kalshi_toolbox.config.settings", _UnreadableConfig()):
         kwargs = _place_recording_governor_args(client)
-    assert kwargs["max_drawdown_pct"] == 20.0
+    assert kwargs["max_drawdown_pct"] == 15.0
     client._make_authenticated_request.assert_called_once()
 
 
@@ -140,7 +140,7 @@ def test_a_broken_logger_cannot_lift_the_default_drawdown_limit():
     with patch("kalshi_toolbox.config.settings", _UnreadableConfig()), \
             patch.object(KalshiClient, "logger", _broken_logger(), create=True):
         kwargs = _place_recording_governor_args(client)
-    assert kwargs["max_drawdown_pct"] == 20.0
+    assert kwargs["max_drawdown_pct"] == 15.0
 
 
 def test_a_broken_logger_cannot_open_the_gate_when_the_governor_fails():

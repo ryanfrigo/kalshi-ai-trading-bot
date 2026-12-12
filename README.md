@@ -112,9 +112,7 @@ The MCP server exposes the same tools to Claude Desktop, Claude Code or any othe
 
 ## Risk controls
 
-The governor reads total equity (cash plus position value) from Kalshi and compares it with a stored start-of-day value and a stored peak. `KalshiClient.place_order` refuses new orders once equity is down `max_daily_loss_pct` (5% by default) on the day or `max_drawdown` (20%) from the peak. Both live in `kalshi_toolbox/config/settings.py`.
-
-There are two checks, and their numbers differ. `cli.py trade`, `cli.py daily`, `cli.py brief` and the MCP tools run their own governor check first, with the `RiskGovernor()` defaults: 10% on the day and 15% from the peak. An order has to pass both, so the tighter number wins each time (5% daily, 15% drawdown). I haven't unified them yet.
+The governor reads total equity (cash plus position value) from Kalshi and compares it with a stored start-of-day value and a stored peak. New orders are refused once equity is down `max_daily_loss_pct` (5% by default) on the day or `max_drawdown` (15%) from the peak. Both live in `kalshi_toolbox/config/settings.py`, and every caller reads them from there: `KalshiClient.place_order`, the CLI commands and the MCP tools. A dry run reports the same halt a live order would hit.
 
 The governor keeps its state and looks for the halt file under `data/runtime/` in the checkout. That only holds for a clone installed with `pip install -e .`; if you install the package any other way, set `KALSHI_RUNTIME_DIR` to a folder you control.
 

@@ -205,16 +205,14 @@ async def test_drawdown_halt_blocks_trade(ex, confirm):
     assert out["reason"] == "governor_halted" and ex.posts == []
 
 
-async def test_daily_loss_between_client_and_toolbelt_limits_is_blocked_by_client_gate(ex):
-    """The toolbelt's governor uses the RiskGovernor defaults (10% daily loss); the
-    client gate uses settings (5%). At -7% the toolbelt lets the order through and
-    KalshiClient.place_order refuses it: the client gate is the backstop."""
+@pytest.mark.parametrize("confirm", [False, True])
+async def test_daily_loss_past_the_settings_limit_halts_preview_and_order_alike(ex, confirm):
+    """The toolbelt's governor and the client gate both take their limits from
+    settings (5% daily loss). At -7% the preview already reports the halt, so a
+    dry run and a confirmed order give the same answer."""
     _governor_state(sod_cents=107_527)  # $1,000 is -7.0% from $1,075.27
-    dry = await server.trade(ticker="T-A", side="yes", count=1)
-    assert dry["ok"] is True  # the preview does not know
-    with pytest.raises(KalshiAPIError, match="RISK_HALT: DAILY_LOSS"):
-        await server.trade(ticker="T-A", side="yes", count=1, confirm=True)
-    assert ex.posts == []
+    out = await server.trade(ticker="T-A", side="yes", count=1, confirm=confirm)
+    assert out["reason"] == "governor_halted" and ex.posts == []
 
 
 async def test_corrupt_governor_state_blocks_trade(ex):
