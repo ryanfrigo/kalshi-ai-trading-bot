@@ -12,7 +12,7 @@ Every ``edge_pts`` is hand-verified in a comment with the formula
 """
 import asyncio
 
-from src.agent.verify import (
+from kalshi_toolbox.agent.verify import (
     RESEARCH_SCHEMA,
     SKEPTIC_SCHEMA,
     build_research_prompt,
@@ -271,7 +271,7 @@ def test_run_verify_passes_through_skeptic_pass():
 # ---------------------------------------------------------------------------
 
 def test_operator_llm_feeds_run_verify_end_to_end():
-    from src.agent.verify import make_operator_llm
+    from kalshi_toolbox.agent.verify import make_operator_llm
 
     payload = {"research": _research(), "skeptic": _skeptic()}
     llm = make_operator_llm(payload)
@@ -282,7 +282,7 @@ def test_operator_llm_feeds_run_verify_end_to_end():
 
 
 def test_operator_llm_dispatches_by_schema():
-    from src.agent.verify import make_operator_llm
+    from kalshi_toolbox.agent.verify import make_operator_llm
 
     llm = make_operator_llm({"research": _research(), "skeptic": _skeptic()})
     research = asyncio.run(llm("any prompt", RESEARCH_SCHEMA))
@@ -293,7 +293,7 @@ def test_operator_llm_dispatches_by_schema():
 
 def test_operator_llm_missing_section_raises():
     import pytest
-    from src.agent.verify import make_operator_llm
+    from kalshi_toolbox.agent.verify import make_operator_llm
 
     llm = make_operator_llm({"research": _research()})  # no skeptic section
     with pytest.raises(ValueError, match="skeptic"):
@@ -302,7 +302,7 @@ def test_operator_llm_missing_section_raises():
 
 def test_operator_llm_missing_required_key_raises():
     import pytest
-    from src.agent.verify import make_operator_llm
+    from kalshi_toolbox.agent.verify import make_operator_llm
 
     research = _research()
     del research["direction"]
@@ -313,7 +313,7 @@ def test_operator_llm_missing_required_key_raises():
 
 def test_operator_llm_unknown_schema_raises():
     import pytest
-    from src.agent.verify import make_operator_llm
+    from kalshi_toolbox.agent.verify import make_operator_llm
 
     llm = make_operator_llm({"research": _research(), "skeptic": _skeptic()})
     with pytest.raises(ValueError, match="unknown schema"):

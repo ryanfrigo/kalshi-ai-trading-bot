@@ -4,8 +4,8 @@ import pytest
 from unittest.mock import patch, AsyncMock
 from datetime import datetime
 
-from src.jobs.execute import execute_position
-from src.utils.database import DatabaseManager, Position
+from kalshi_toolbox.jobs.execute import execute_position
+from kalshi_toolbox.utils.database import DatabaseManager, Position
 from tests.test_database import TEST_DB
 
 # Mark all tests in this file as async
@@ -141,9 +141,9 @@ async def test_sell_limit_order_functionality():
     Test the sell limit order functionality with real Kalshi API.
     This test checks that we can place sell limit orders for existing positions.
     """
-    from src.jobs.execute import place_sell_limit_order
-    from src.utils.database import DatabaseManager, Position
-    from src.clients.kalshi_client import KalshiClient
+    from kalshi_toolbox.jobs.execute import place_sell_limit_order
+    from kalshi_toolbox.utils.database import DatabaseManager, Position
+    from kalshi_toolbox.clients.kalshi_client import KalshiClient
     from tests.test_helpers import find_suitable_test_market
     from datetime import datetime
     import os
@@ -204,9 +204,9 @@ async def test_profit_taking_orders():
     """
     Test profit-taking sell limit orders with real positions.
     """
-    from src.jobs.execute import place_profit_taking_orders
-    from src.utils.database import DatabaseManager
-    from src.clients.kalshi_client import KalshiClient
+    from kalshi_toolbox.jobs.execute import place_profit_taking_orders
+    from kalshi_toolbox.utils.database import DatabaseManager
+    from kalshi_toolbox.clients.kalshi_client import KalshiClient
     import os
     
     # Setup test database

@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from src.agent.journal import (
+from kalshi_toolbox.agent.journal import (
     load_journal,
     make_decision_record,
     mark_outcome_unknown,
@@ -17,8 +17,8 @@ from src.agent.journal import (
     summarize_journal,
     write_journal,
 )
-from src.agent.learnings import reconcile_outcomes
-from src.agent.pending import resolve_pending
+from kalshi_toolbox.agent.learnings import reconcile_outcomes
+from kalshi_toolbox.agent.pending import resolve_pending
 
 
 class FakeKalshi:

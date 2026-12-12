@@ -15,7 +15,7 @@ The inputs mirror the real shapes emitted by ``learnings.edge_breakdown`` and
 """
 import json
 
-from src.agent.policy import (
+from kalshi_toolbox.agent.policy import (
     derive_policy, apply_policy, diff_policy, build_settled_records, policy_is_well_formed,
 )
 
@@ -255,9 +255,9 @@ def test_build_settled_records_unions_journal_and_settlements():
 # ---------------------------------------------------------------------------
 
 def test_demo_fixture_shows_all_three_mechanisms():
-    from src.agent.settle import load_settlements
-    from src.agent.journal import load_journal
-    from src.agent.learnings import edge_breakdown, calibration_table
+    from kalshi_toolbox.agent.settle import load_settlements
+    from kalshi_toolbox.agent.journal import load_journal
+    from kalshi_toolbox.agent.learnings import edge_breakdown, calibration_table
 
     settlements = load_settlements("tests/fixtures/demo_settlements.jsonl")
     journal = load_journal("tests/fixtures/demo_journal.jsonl")

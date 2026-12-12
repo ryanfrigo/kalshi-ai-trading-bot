@@ -14,10 +14,10 @@ from unittest.mock import AsyncMock, patch
 import aiosqlite
 import pytest
 
-from src.clients.kalshi_client import KalshiAPIError, KalshiOrderOutcomeUnknown
-from src.jobs.execute import (PENDING_EXIT_PREFIX, place_sell_limit_order,
+from kalshi_toolbox.clients.kalshi_client import KalshiAPIError, KalshiOrderOutcomeUnknown
+from kalshi_toolbox.jobs.execute import (PENDING_EXIT_PREFIX, place_sell_limit_order,
                               reconcile_resting_exit)
-from src.utils.database import DatabaseManager, Position
+from kalshi_toolbox.utils.database import DatabaseManager, Position
 
 
 class Exchange:
@@ -109,12 +109,12 @@ def test_unknown_exit_is_stored_pending_and_blocks_a_second_exit(tmp_path):
 
 @pytest.mark.parametrize("pending", [True, False])
 def test_pending_exit_blocks_settlement_while_lookup_fails(tmp_path, pending):
-    from src.jobs.track import run_tracking
+    from kalshi_toolbox.jobs.track import run_tracking
     ex = Exchange(orders_fail=True)
 
     async def go():
         db = await _db(tmp_path, exit_order_id=PENDING_EXIT_PREFIX + "c-1" if pending else None)
-        with patch("src.jobs.track.KalshiClient", return_value=ex):
+        with patch("kalshi_toolbox.jobs.track.KalshiClient", return_value=ex):
             await run_tracking(db_manager=db, live=True)
         return await _row(db), await db.get_all_trade_logs()
     row, logs = asyncio.run(go())

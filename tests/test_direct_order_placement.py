@@ -17,10 +17,10 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 
-from src.clients.kalshi_client import KalshiClient
-from src.utils.database import DatabaseManager, Position
-from src.utils.logging_setup import setup_logging
-from src.jobs.execute import execute_position
+from kalshi_toolbox.clients.kalshi_client import KalshiClient
+from kalshi_toolbox.utils.database import DatabaseManager, Position
+from kalshi_toolbox.utils.logging_setup import setup_logging
+from kalshi_toolbox.jobs.execute import execute_position
 
 # live: PLACES REAL ORDERS on Kalshi (see tests/conftest.py)
 pytestmark = pytest.mark.live

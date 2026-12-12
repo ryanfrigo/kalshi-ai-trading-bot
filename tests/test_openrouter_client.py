@@ -4,7 +4,7 @@ import asyncio
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from src.clients.openrouter_client import OpenRouterClient, MODEL_PRICING
+from kalshi_toolbox.clients.openrouter_client import OpenRouterClient, MODEL_PRICING
 
 
 class TestOpenRouterClient:
@@ -29,7 +29,7 @@ class TestOpenRouterClient:
 
     def test_client_initialization(self):
         """Test client initializes with correct settings."""
-        with patch("src.clients.openrouter_client.settings") as mock_settings:
+        with patch("kalshi_toolbox.clients.openrouter_client.settings") as mock_settings:
             mock_settings.api.openrouter_api_key = "test-key"
             mock_settings.api.openrouter_base_url = "https://openrouter.ai/api/v1"
             mock_settings.trading.daily_ai_cost_limit = 50.0

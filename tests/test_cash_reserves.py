@@ -1,4 +1,4 @@
-"""Pin the behaviour of src/utils/cash_reserves.py, the pre-trade cash gate.
+"""Pin the behaviour of kalshi_toolbox/utils/cash_reserves.py, the pre-trade cash gate.
 
 No network, no credentials: the Kalshi client and DB are fakes. The fake client
 records every call so we can prove the gate never sells, cancels or orders.
@@ -10,8 +10,8 @@ import math
 
 import pytest
 
-from src.utils import cash_reserves as cr
-from src.utils.cash_reserves import (
+from kalshi_toolbox.utils import cash_reserves as cr
+from kalshi_toolbox.utils.cash_reserves import (
     CashReservesManager,
     check_can_trade_with_cash_reserves,
     get_max_trade_size_for_reserves,
@@ -100,7 +100,7 @@ def test_thresholds_are_the_documented_ones():
 def test_settings_has_no_cash_reserve_knob():
     """Reserve levels are hard-coded in the manager, not read from settings.
     If someone adds a settings field, the manager must be wired to it."""
-    from src.config.settings import settings
+    from kalshi_toolbox.config.settings import settings
     names = {n.lower() for n in dir(settings.trading)} | {n.lower() for n in dir(settings)}
     assert not [n for n in names if "reserve" in n]
 
@@ -588,7 +588,7 @@ def test_unified_system_halts_instead_of_keyerror_on_error_status():
     import asyncio
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock, patch
-    from src.strategies.unified_trading_system import UnifiedAdvancedTradingSystem
+    from kalshi_toolbox.strategies.unified_trading_system import UnifiedAdvancedTradingSystem
 
     db = MagicMock()
     db.get_eligible_markets = AsyncMock(return_value=[])
@@ -599,9 +599,9 @@ def test_unified_system_halts_instead_of_keyerror_on_error_status():
     cash.get_cash_status = AsyncMock(return_value={"status": "ERROR", "message": "boom"})
     cash.handle_cash_emergency = AsyncMock(return_value=SimpleNamespace(
         action_type="halt_trading", reason="r", positions_to_close=0))
-    with patch("src.jobs.execute.reconcile_stale_failed_rows", AsyncMock()), \
-         patch("src.utils.position_limits.PositionLimitsManager", return_value=limits), \
-         patch("src.utils.cash_reserves.CashReservesManager", return_value=cash):
+    with patch("kalshi_toolbox.jobs.execute.reconcile_stale_failed_rows", AsyncMock()), \
+         patch("kalshi_toolbox.utils.position_limits.PositionLimitsManager", return_value=limits), \
+         patch("kalshi_toolbox.utils.cash_reserves.CashReservesManager", return_value=cash):
         res = asyncio.run(sysm.execute_unified_trading_strategy())
     cash.handle_cash_emergency.assert_awaited_once()       # treated as an emergency
     db.get_eligible_markets.assert_not_awaited()           # and halted before scanning

@@ -1,4 +1,4 @@
-"""Behaviour tests for src/data/news_aggregator.py.
+"""Behaviour tests for kalshi_toolbox/data/news_aggregator.py.
 
 No network: ``httpx.get`` is replaced by a fake that serves canned RSS text (or
 raises) per feed URL. The real feedparser still parses the bytes, so parsing
@@ -10,9 +10,9 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from src.config.settings import settings
-from src.data import news_aggregator as na
-from src.data.news_aggregator import NewsAggregator, NewsArticle
+from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.data import news_aggregator as na
+from kalshi_toolbox.data.news_aggregator import NewsAggregator, NewsArticle
 
 
 

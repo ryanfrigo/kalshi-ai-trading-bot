@@ -1,4 +1,4 @@
-"""Pin the behaviour of src/jobs/ingest.py (market ingestion).
+"""Pin the behaviour of kalshi_toolbox/jobs/ingest.py (market ingestion).
 
 No network, no credentials, no orders: KalshiClient is replaced by a recording
 fake that serves canned pages and records every call. Any method other than the
@@ -16,9 +16,9 @@ from datetime import datetime
 import aiosqlite
 import pytest
 
-from src.config.settings import settings
-from src.jobs import ingest
-from src.utils.database import DatabaseManager
+from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.jobs import ingest
+from kalshi_toolbox.utils.database import DatabaseManager
 
 READ_ONLY = {"get_market", "get_markets", "_make_authenticated_request", "close"}
 EXPIRY = "2026-12-31T23:59:59Z"

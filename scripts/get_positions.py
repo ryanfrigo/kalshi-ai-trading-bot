@@ -3,10 +3,10 @@
 import asyncio
 import sys
 sys.path.append('.')
-from src.clients.kalshi_client import KalshiClient
-from src.strategies.safe_compounder import _fetch_all_pages
-from src.utils.database import DatabaseManager
-from src.utils.market_prices import signed_position
+from kalshi_toolbox.clients.kalshi_client import KalshiClient
+from kalshi_toolbox.strategies.safe_compounder import _fetch_all_pages
+from kalshi_toolbox.utils.database import DatabaseManager
+from kalshi_toolbox.utils.market_prices import signed_position
 
 async def get_positions():
     # Get Kalshi positions

@@ -3,13 +3,13 @@ import os
 import pytest
 from datetime import datetime
 
-from src.jobs.decide import make_decision_for_market
-from src.jobs.execute import execute_position
-from src.jobs.ingest import run_ingestion
-from src.utils.database import DatabaseManager, Market
-from src.clients.xai_client import XAIClient
-from src.clients.kalshi_client import KalshiClient
-from src.config.settings import settings
+from kalshi_toolbox.jobs.decide import make_decision_for_market
+from kalshi_toolbox.jobs.execute import execute_position
+from kalshi_toolbox.jobs.ingest import run_ingestion
+from kalshi_toolbox.utils.database import DatabaseManager, Market
+from kalshi_toolbox.clients.xai_client import XAIClient
+from kalshi_toolbox.clients.kalshi_client import KalshiClient
+from kalshi_toolbox.config.settings import settings
 from tests.test_helpers import find_suitable_test_market
 
 # live: uses the real Kalshi API and real LLM credits (see tests/conftest.py)

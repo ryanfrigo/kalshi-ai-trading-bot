@@ -6,11 +6,11 @@ from unittest.mock import AsyncMock, MagicMock
 import numpy as np
 import pytest
 
-from src.config.settings import settings
-from src.strategies.portfolio import optimizer as optimizer_module
-from src.strategies.portfolio import runner as runner_module
-from src.strategies.portfolio.models import MarketOpportunity
-from src.strategies.portfolio.optimizer import AdvancedPortfolioOptimizer
+from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.strategies.portfolio import optimizer as optimizer_module
+from kalshi_toolbox.strategies.portfolio import runner as runner_module
+from kalshi_toolbox.strategies.portfolio.models import MarketOpportunity
+from kalshi_toolbox.strategies.portfolio.optimizer import AdvancedPortfolioOptimizer
 
 EMPTY_METRICS = {
     "total_capital_used": 0.0,

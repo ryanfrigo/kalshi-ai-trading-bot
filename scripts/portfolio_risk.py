@@ -47,8 +47,8 @@ async def collect() -> list[dict]:
         sys.path.insert(0, str(REPO))
     from dotenv import load_dotenv
     load_dotenv(REPO / ".env")
-    from src.clients.kalshi_client import KalshiClient
-    from src.strategies.safe_compounder import _fetch_all_pages
+    from kalshi_toolbox.clients.kalshi_client import KalshiClient
+    from kalshi_toolbox.strategies.safe_compounder import _fetch_all_pages
     c = KalshiClient()
     try:
         rows = await _fetch_all_pages(c.get_positions, "market_positions")

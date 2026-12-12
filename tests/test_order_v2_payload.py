@@ -6,7 +6,7 @@ which quotes everything from the YES leg: side is bid/ask, price is the YES-leg
 price in dollars, count is a string. Getting the side/price inversion wrong
 means trading the OPPOSITE side with real money, so these are pinned hard.
 """
-from src.clients.kalshi_client import build_order_v2_payload
+from kalshi_toolbox.clients.kalshi_client import build_order_v2_payload
 
 
 def test_buy_yes_limit_is_bid_at_yes_price():
@@ -67,7 +67,7 @@ def test_cancel_order_uses_v2_events_endpoint():
     # cancel is DELETE /portfolio/events/orders/{id} (verified 2026-09-26).
     import asyncio
     from unittest.mock import AsyncMock
-    from src.clients.kalshi_client import KalshiClient
+    from kalshi_toolbox.clients.kalshi_client import KalshiClient
 
     client = KalshiClient.__new__(KalshiClient)
     client._make_authenticated_request = AsyncMock(return_value={"order_id": "abc", "reduced_by": "4.00"})

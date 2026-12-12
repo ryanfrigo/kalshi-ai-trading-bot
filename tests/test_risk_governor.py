@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from src.risk.risk_governor import RiskGovernor, equity_cents_from_balance, evaluate_risk, roll_state
+from kalshi_toolbox.risk.risk_governor import RiskGovernor, equity_cents_from_balance, evaluate_risk, roll_state
 
 
 # --- pure evaluate_risk -----------------------------------------------------
@@ -327,7 +327,7 @@ def test_a_partial_balance_never_loosens_the_daily_limit(tmp_path):
 
 
 def test_a_partial_balance_refuses_a_guarded_order(tmp_path):
-    from src.agent.toolbelt import place_guarded_order
+    from kalshi_toolbox.agent.toolbelt import place_guarded_order
 
     class Client(_BalanceClient):
         async def get_market(self, ticker):

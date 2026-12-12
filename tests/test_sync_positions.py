@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from scripts import sync_positions as sp
-from src.utils.database import DatabaseManager
+from kalshi_toolbox.utils.database import DatabaseManager
 
 
 def _row(ticker, fp="5.00"):
@@ -201,8 +201,8 @@ async def test_main_reports_failure(world):
 def test_the_script_exit_code_follows_the_sync(world, monkeypatch, reply, code):
     asyncio.run(_seed(world.db_path))
     world.pages = {None: reply}
-    monkeypatch.setattr("src.clients.kalshi_client.KalshiClient", world.fake_client)
-    monkeypatch.setattr("src.utils.database.DatabaseManager", world.fake_db)
+    monkeypatch.setattr("kalshi_toolbox.clients.kalshi_client.KalshiClient", world.fake_client)
+    monkeypatch.setattr("kalshi_toolbox.utils.database.DatabaseManager", world.fake_db)
     script = Path(sp.__file__)
     with pytest.raises(SystemExit) as e:
         runpy.run_path(str(script), run_name="__main__")

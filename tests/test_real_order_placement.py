@@ -16,8 +16,8 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 
-from src.clients.kalshi_client import KalshiClient
-from src.utils.logging_setup import setup_logging
+from kalshi_toolbox.clients.kalshi_client import KalshiClient
+from kalshi_toolbox.utils.logging_setup import setup_logging
 
 # live: PLACES AND CANCELS REAL ORDERS on Kalshi (see tests/conftest.py)
 pytestmark = pytest.mark.live
@@ -158,7 +158,7 @@ async def test_database_sync():
     logger = logging.getLogger("db_sync_test")
     logger.info("🔄 Testing database synchronization with Kalshi portfolio")
     
-    from src.utils.database import DatabaseManager
+    from kalshi_toolbox.utils.database import DatabaseManager
     
     kalshi_client = KalshiClient()
     db_manager = DatabaseManager()

@@ -7,7 +7,7 @@ won/pnl for both sides), calibration bucketing, the flag-rules (both rule types
 fire above the n threshold and stay silent below it), and the append-only
 learnings store's dedup.
 """
-from src.agent.learnings import (
+from kalshi_toolbox.agent.learnings import (
     reconcile_outcomes,
     calibration_table,
     edge_breakdown,
@@ -115,7 +115,7 @@ def test_reconcile_idempotent_skips_filled_keeps_existing_settled_time():
 
 
 def test_reconcile_enrichment_makes_legacy_trades_forward_classifiable():
-    from src.agent.edge import forward_only
+    from kalshi_toolbox.agent.edge import forward_only
     # a legacy journal record with a pre-settled outcome lacking timing
     filled = _journal("KX-DONE", "no", outcome={"won": True, "pnl": 0.8})
     filled["ts"] = "2026-06-19T00:00:00Z"

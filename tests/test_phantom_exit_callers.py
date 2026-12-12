@@ -16,9 +16,9 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from src.jobs.execute import (place_profit_taking_orders, place_sell_limit_order,
+from kalshi_toolbox.jobs.execute import (place_profit_taking_orders, place_sell_limit_order,
                               place_stop_loss_orders)
-from src.utils.database import DatabaseManager, Position
+from kalshi_toolbox.utils.database import DatabaseManager, Position
 
 CALLERS = {
     "profit": (place_profit_taking_orders, 60),
@@ -202,7 +202,7 @@ def test_no_holding_nets_only_orders_positioned_for_yes(tmp_path):
         {"ticker": "PH-1", "outcome_side": "no", "remaining_count_fp": "5.00"},   # buy-no
         _rest_sell("PH-1", "yes", 5)])                                    # sell-yes
     # The real held read: v2 reports 10 NO as a signed position_fp of -10.
-    from src.clients.kalshi_client import KalshiClient
+    from kalshi_toolbox.clients.kalshi_client import KalshiClient
 
     async def positions(ticker=None):
         return {"market_positions": [{"ticker": "PH-1", "position_fp": "-10.00"}]}
@@ -267,7 +267,7 @@ def test_partial_exit_rationale_names_the_real_reason(tmp_path, ioc, reason):
 # --- track.py close loop: no close on mere acceptance ---
 
 def _track(tmp_path, client, yes_bid=0.46):
-    from src.jobs.track import run_tracking
+    from kalshi_toolbox.jobs.track import run_tracking
     # default +15%: hits take_profit_price 0.45 but not run_tracking's 20%
     # profit-taking job, so the sell comes from the close loop under test.
     client.get_market = AsyncMock(return_value={"market": {
@@ -282,7 +282,7 @@ def _track(tmp_path, client, yes_bid=0.46):
                        timestamp=datetime.now(), rationale="r", live=True, status="open",
                        take_profit_price=0.45, stop_loss_price=0.30)
         await db.add_position(pos)
-        with patch("src.jobs.track.KalshiClient", return_value=client):
+        with patch("kalshi_toolbox.jobs.track.KalshiClient", return_value=client):
             await run_tracking(db_manager=db, live=True)
         return await db.get_position_by_market_id("PH-1"), await db.get_all_trade_logs()
     return asyncio.run(go())

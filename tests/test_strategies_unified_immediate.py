@@ -1,6 +1,6 @@
 """Coverage for the strategy modules behind the default ``cli.py run`` path.
 
-cli.py run -> BeastModeBot -> jobs.trade.run_trading_job ->
+cli.py run -> TradingBot -> jobs.trade.run_trading_job ->
 unified_trading_system (market making + directional) ->
 portfolio.immediate / _execute_portfolio_allocations -> jobs.execute.execute_position
 -> KalshiClient.place_order (risk-governor gate lives in the client).
@@ -19,18 +19,18 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.clients.kalshi_client import KalshiAPIError
-from src.config.settings import settings
-from src.jobs.execute import execute_position
-from src.strategies.market_making import AdvancedMarketMaker, LimitOrder
-from src.strategies.portfolio.immediate import (
+from kalshi_toolbox.clients.kalshi_client import KalshiAPIError
+from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.jobs.execute import execute_position
+from kalshi_toolbox.strategies.market_making import AdvancedMarketMaker, LimitOrder
+from kalshi_toolbox.strategies.portfolio.immediate import (
     _calculate_simple_kelly,
     _evaluate_immediate_trade,
     create_market_opportunities_from_markets,
 )
-from src.strategies.portfolio.models import MarketOpportunity, PortfolioAllocation
-from src.strategies.unified_trading_system import UnifiedAdvancedTradingSystem
-from src.utils.database import DatabaseManager, Position
+from kalshi_toolbox.strategies.portfolio.models import MarketOpportunity, PortfolioAllocation
+from kalshi_toolbox.strategies.unified_trading_system import UnifiedAdvancedTradingSystem
+from kalshi_toolbox.utils.database import DatabaseManager, Position
 
 
 # ---------------------------------------------------------------- helpers
@@ -127,11 +127,11 @@ class Captured:
 
     def __enter__(self):
         self._ps = [
-            patch("src.utils.position_limits.check_can_add_position",
+            patch("kalshi_toolbox.utils.position_limits.check_can_add_position",
                   AsyncMock(return_value=(True, "ok"))),
-            patch("src.utils.cash_reserves.check_can_trade_with_cash_reserves",
+            patch("kalshi_toolbox.utils.cash_reserves.check_can_trade_with_cash_reserves",
                   AsyncMock(return_value=(True, "ok"))),
-            patch("src.jobs.execute.execute_position", self.execute),
+            patch("kalshi_toolbox.jobs.execute.execute_position", self.execute),
         ]
         for p in self._ps:
             p.start()
@@ -167,13 +167,13 @@ def test_thin_or_unknown_volume_fails_the_liquidity_gate(db, volume):
 def test_volume_flows_from_market_to_opportunity_and_none_becomes_nan():
     import math
     import time
-    from src.utils.database import Market
+    from kalshi_toolbox.utils.database import Market
 
     def build(volume):
         m = Market(market_id="MKT-1", title="t", yes_price=0.4, no_price=0.6, volume=volume,
                    expiration_ts=int(time.time()) + 10 * 86400, category="x", status="open",
                    last_updated=datetime.now(), has_position=False)
-        with patch("src.strategies.portfolio.immediate._get_fast_ai_prediction",
+        with patch("kalshi_toolbox.strategies.portfolio.immediate._get_fast_ai_prediction",
                    new=AsyncMock(return_value=(0.60, 0.80))):
             return run(create_market_opportunities_from_markets(
                 [m], MagicMock(), FakeKalshi(legacy_market(40, 60)), None, 1000))
@@ -199,7 +199,7 @@ def test_opportunity_built_without_volume_is_nan_and_places_nothing(db):
 
 def test_optimizer_rebuild_keeps_source_volume():
     import math
-    from src.strategies.portfolio.optimizer import AdvancedPortfolioOptimizer
+    from kalshi_toolbox.strategies.portfolio.optimizer import AdvancedPortfolioOptimizer
 
     opt = object.__new__(AdvancedPortfolioOptimizer)
     opt.logger = MagicMock()
@@ -216,7 +216,7 @@ def test_optimizer_rebuild_keeps_source_volume():
 @pytest.mark.parametrize("bad", [float("inf"), float("-inf")])
 def test_coerce_volume_maps_infinities_to_nan(bad):
     import math
-    from src.strategies.portfolio.immediate import _coerce_volume
+    from kalshi_toolbox.strategies.portfolio.immediate import _coerce_volume
     assert math.isnan(_coerce_volume(bad))
     assert _coerce_volume("600") == 600.0
 
@@ -384,7 +384,7 @@ def test_allocation_failed_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db)
 
 
 def test_stale_pass_voids_failed_row_after_ten_minutes_when_exchange_flat(db):
-    from src.jobs.execute import reconcile_stale_failed_rows
+    from kalshi_toolbox.jobs.execute import reconcile_stale_failed_rows
     kalshi = FakeKalshi(legacy_market(40, 60))
     with Captured(execute_result=False):
         run(_evaluate_immediate_trade(make_opp(0.40, 0.60), db, kalshi, 1000))
@@ -429,7 +429,7 @@ class _Mkt:
 
 def test_discovery_reads_v2_dollar_prices_mid():
     kalshi = FakeKalshi(v2_market(0.88, 0.90, 0.08, 0.10))
-    with patch("src.strategies.portfolio.immediate._get_fast_ai_prediction",
+    with patch("kalshi_toolbox.strategies.portfolio.immediate._get_fast_ai_prediction",
                AsyncMock(return_value=(0.95, 0.9))):
         opps = run(create_market_opportunities_from_markets([_Mkt()], MagicMock(), kalshi))
     assert opps and opps[0].market_probability == pytest.approx(0.89, abs=0.02)
@@ -437,7 +437,7 @@ def test_discovery_reads_v2_dollar_prices_mid():
 
 def test_discovery_skips_market_without_quotes():
     kalshi = FakeKalshi({"market": {"status": "active", "yes_price": 40}})  # no bid/ask
-    with patch("src.strategies.portfolio.immediate._get_fast_ai_prediction",
+    with patch("kalshi_toolbox.strategies.portfolio.immediate._get_fast_ai_prediction",
                AsyncMock(return_value=(0.95, 0.9))):
         assert run(create_market_opportunities_from_markets([_Mkt()], MagicMock(), kalshi)) == []
 
@@ -452,7 +452,7 @@ def test_allocation_skips_market_without_ask(db):
 
 def test_discovery_reads_legacy_cent_prices():
     kalshi = FakeKalshi(legacy_market(40, 60))
-    with patch("src.strategies.portfolio.immediate._get_fast_ai_prediction",
+    with patch("kalshi_toolbox.strategies.portfolio.immediate._get_fast_ai_prediction",
                AsyncMock(return_value=(0.60, 0.9))):
         opps = run(create_market_opportunities_from_markets([_Mkt()], MagicMock(), kalshi))
     assert opps[0].market_probability == pytest.approx(0.40)
@@ -461,11 +461,11 @@ def test_discovery_reads_legacy_cent_prices():
 
 def test_discovery_skips_extreme_prices_and_failed_ai():
     kalshi = FakeKalshi(legacy_market(97, 3))
-    with patch("src.strategies.portfolio.immediate._get_fast_ai_prediction",
+    with patch("kalshi_toolbox.strategies.portfolio.immediate._get_fast_ai_prediction",
                AsyncMock(return_value=(0.5, 0.9))):
         assert run(create_market_opportunities_from_markets([_Mkt()], MagicMock(), kalshi)) == []
     kalshi = FakeKalshi(legacy_market(40, 60))
-    with patch("src.strategies.portfolio.immediate._get_fast_ai_prediction",
+    with patch("kalshi_toolbox.strategies.portfolio.immediate._get_fast_ai_prediction",
                AsyncMock(return_value=(None, None))):
         assert run(create_market_opportunities_from_markets([_Mkt()], MagicMock(), kalshi)) == []
 
@@ -489,7 +489,7 @@ def alloc(market_id="MKT-1", frac=0.10):
 
 def test_discovery_reads_v2_dollar_prices():
     kalshi = FakeKalshi(v2_market(0.88, 0.90, 0.08, 0.10))
-    with patch("src.strategies.portfolio.immediate._get_fast_ai_prediction",
+    with patch("kalshi_toolbox.strategies.portfolio.immediate._get_fast_ai_prediction",
                AsyncMock(return_value=(0.95, 0.9))):
         opps = run(create_market_opportunities_from_markets([_Mkt()], MagicMock(), kalshi))
     assert opps and opps[0].market_probability == pytest.approx(0.89)
@@ -666,9 +666,9 @@ def test_immediate_keeps_row_open_when_order_reached_exchange_then_raised(db, mo
     kalshi = FakeKalshi(legacy_market(40, 60))
     _accepted_then_4xx(kalshi)
     opp = make_opp(0.40, 0.60)
-    with patch("src.utils.position_limits.check_can_add_position",
+    with patch("kalshi_toolbox.utils.position_limits.check_can_add_position",
                AsyncMock(return_value=(True, "ok"))), \
-         patch("src.utils.cash_reserves.check_can_trade_with_cash_reserves",
+         patch("kalshi_toolbox.utils.cash_reserves.check_can_trade_with_cash_reserves",
                AsyncMock(return_value=(True, "ok"))):
         run(_evaluate_immediate_trade(opp, db, kalshi, 1000))
         run(_evaluate_immediate_trade(opp, db, kalshi, 1000))  # second run
@@ -682,9 +682,9 @@ def test_allocation_keeps_row_open_when_order_reached_exchange_then_raised(db, m
     kalshi = FakeKalshi(legacy_market(40, 60))
     _accepted_then_4xx(kalshi)
     s = make_system(db, kalshi)
-    with patch("src.utils.position_limits.check_can_add_position",
+    with patch("kalshi_toolbox.utils.position_limits.check_can_add_position",
                AsyncMock(return_value=(True, "ok"))), \
-         patch("src.utils.cash_reserves.check_can_trade_with_cash_reserves",
+         patch("kalshi_toolbox.utils.cash_reserves.check_can_trade_with_cash_reserves",
                AsyncMock(return_value=(True, "ok"))):
         run(s._execute_portfolio_allocations(alloc(), [make_opp(0.40, 0.60)]))
         run(s._execute_portfolio_allocations(alloc(), [make_opp(0.40, 0.60)]))
@@ -695,9 +695,9 @@ def test_allocation_keeps_row_open_when_order_reached_exchange_then_raised(db, m
 def test_allocation_limit_failure_counts_failed_not_created(db):
     s = make_system(db, FakeKalshi(legacy_market(40, 60)))
     with Captured() as cap, \
-            patch("src.utils.position_limits.check_can_add_position",
+            patch("kalshi_toolbox.utils.position_limits.check_can_add_position",
                   AsyncMock(return_value=(False, "over"))), \
-            patch("src.utils.position_limits.PositionLimitsManager") as plm:
+            patch("kalshi_toolbox.utils.position_limits.PositionLimitsManager") as plm:
         mgr = plm.return_value
         mgr._get_position_count = AsyncMock(return_value=99)
         mgr.max_positions = 10
@@ -718,8 +718,8 @@ def _emergency_patches(action):
         "emergency_status": True, "recommendations": "x"})
     cash.handle_cash_emergency = AsyncMock(
         return_value=SimpleNamespace(action_type=action, reason="r", positions_to_close=0))
-    return (patch("src.utils.position_limits.PositionLimitsManager", return_value=limits),
-            patch("src.utils.cash_reserves.CashReservesManager", return_value=cash))
+    return (patch("kalshi_toolbox.utils.position_limits.PositionLimitsManager", return_value=limits),
+            patch("kalshi_toolbox.utils.cash_reserves.CashReservesManager", return_value=cash))
 
 
 def test_cash_emergency_halt_stops_before_market_scan(db):
@@ -926,8 +926,8 @@ def test_mm_unified_small_account_places_nothing(db):
     "with a default for kalshi_client would instead treat the client object as "
     "live_mode=True, i.e. a truthy 'live' flag.)"))
 def test_fallback_legacy_trading_calls_execute_position_correctly():
-    from src.jobs import trade
-    from src.jobs.execute import execute_position as real
+    from kalshi_toolbox.jobs import trade
+    from kalshi_toolbox.jobs.execute import execute_position as real
 
     pos = Position(market_id="M", side="YES", entry_price=0.4, quantity=3,
                    timestamp=datetime.now())
@@ -1059,8 +1059,8 @@ def test_immediate_nan_ask_places_nothing_and_does_not_raise(db):
 def test_immediate_nan_prices_from_price_reader_place_nothing_and_stop_calc_rejects_nan(db):
     """NaN prices from the reader place nothing; the stop calc itself also rejects NaN."""
     kalshi = FakeKalshi(legacy_market(40, 60))
-    real = __import__("src.utils.stop_loss_calculator", fromlist=["x"]).StopLossCalculator
-    with Captured() as cap, patch("src.strategies.portfolio.immediate.get_market_prices",
+    real = __import__("kalshi_toolbox.utils.stop_loss_calculator", fromlist=["x"]).StopLossCalculator
+    with Captured() as cap, patch("kalshi_toolbox.strategies.portfolio.immediate.get_market_prices",
                                   return_value=(NAN, NAN, NAN, NAN)):
         run(_evaluate_immediate_trade(make_opp(0.40, 0.60), db, kalshi, 1000))
     cap.execute.assert_not_awaited()

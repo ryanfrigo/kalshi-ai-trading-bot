@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.strategies.portfolio.immediate import (
+from kalshi_toolbox.strategies.portfolio.immediate import (
     _calculate_simple_kelly,
     _coerce_volume,
     _evaluate_immediate_trade,
@@ -18,7 +18,7 @@ from src.strategies.portfolio.immediate import (
     create_market_opportunities_from_markets,
     holds_or_rests_opposite_side,
 )
-from src.strategies.unified_trading_system import (
+from kalshi_toolbox.strategies.unified_trading_system import (
     TradingSystemConfig,
     TradingSystemResults,
     UnifiedAdvancedTradingSystem,
@@ -37,8 +37,8 @@ from tests.test_strategies_unified_immediate import (  # noqa: F401  (fixtures)
     v2_market,
 )
 
-UTS = "src.strategies.unified_trading_system"
-IMM = "src.strategies.portfolio.immediate"
+UTS = "kalshi_toolbox.strategies.unified_trading_system"
+IMM = "kalshi_toolbox.strategies.portfolio.immediate"
 
 
 def immediate(db, kalshi, opp=None, capital=1000):
@@ -197,7 +197,7 @@ def test_allocation_without_a_matching_opportunity_trades_nothing(db):
 def test_allocation_shrinks_to_the_first_size_the_limits_allow(db):
     kalshi = FakeKalshi(v2_market(0.40, 0.50, 0.50, 0.60))
     limits = AsyncMock(side_effect=[(False, "big"), (False, "big"), (True, "ok")])
-    with Captured() as cap, patch("src.utils.position_limits.check_can_add_position", limits):
+    with Captured() as cap, patch("kalshi_toolbox.utils.position_limits.check_can_add_position", limits):
         allocate(db, kalshi, make_opp(0.40, 0.70))
     assert cap.position.quantity == 12  # $10 * 0.6 / $0.50
     assert limits.await_args_list[2].args[0] == pytest.approx(6.0)
@@ -208,8 +208,8 @@ def test_allocation_refuses_when_no_size_fits(db, count):
     kalshi = FakeKalshi(v2_market(0.40, 0.50, 0.50, 0.60))
     manager = MagicMock(max_positions=10, _get_position_count=AsyncMock(return_value=count))
     with Captured() as cap, \
-            patch("src.utils.position_limits.check_can_add_position", AsyncMock(return_value=(False, "no"))), \
-            patch("src.utils.position_limits.PositionLimitsManager", return_value=manager):
+            patch("kalshi_toolbox.utils.position_limits.check_can_add_position", AsyncMock(return_value=(False, "no"))), \
+            patch("kalshi_toolbox.utils.position_limits.PositionLimitsManager", return_value=manager):
         result = allocate(db, kalshi, make_opp(0.40, 0.70))
     assert cap.execute.await_count == 0
     assert result["failed_executions"] == 1
@@ -218,7 +218,7 @@ def test_allocation_refuses_when_no_size_fits(db, count):
 def test_allocation_refuses_when_cash_reserves_say_no(db):
     kalshi = FakeKalshi(v2_market(0.40, 0.50, 0.50, 0.60))
     with Captured() as cap, \
-            patch("src.utils.cash_reserves.check_can_trade_with_cash_reserves", AsyncMock(return_value=(False, "low"))):
+            patch("kalshi_toolbox.utils.cash_reserves.check_can_trade_with_cash_reserves", AsyncMock(return_value=(False, "low"))):
         result = allocate(db, kalshi, make_opp(0.40, 0.70))
     assert cap.execute.await_count == 0
     assert result["failed_executions"] == 1
@@ -300,7 +300,7 @@ def test_unreadable_balance_falls_back_to_the_capital_it_was_given(db):
 
 def test_immediate_shrinks_to_the_first_size_the_limits_allow(db):
     limits = AsyncMock(side_effect=[(False, "big"), (True, "ok")])
-    with Captured() as cap, patch("src.utils.position_limits.check_can_add_position", limits):
+    with Captured() as cap, patch("kalshi_toolbox.utils.position_limits.check_can_add_position", limits):
         immediate(db, FakeKalshi(legacy_market(40, 60)))
     assert cap.position.quantity == 58  # $30 * 0.8 / $0.41
 
@@ -309,15 +309,15 @@ def test_immediate_shrinks_to_the_first_size_the_limits_allow(db):
 def test_immediate_refuses_when_no_size_fits(db, count):
     manager = MagicMock(max_positions=10, _get_position_count=AsyncMock(return_value=count))
     with Captured() as cap, \
-            patch("src.utils.position_limits.check_can_add_position", AsyncMock(return_value=(False, "no"))), \
-            patch("src.utils.position_limits.PositionLimitsManager", return_value=manager):
+            patch("kalshi_toolbox.utils.position_limits.check_can_add_position", AsyncMock(return_value=(False, "no"))), \
+            patch("kalshi_toolbox.utils.position_limits.PositionLimitsManager", return_value=manager):
         immediate(db, FakeKalshi(legacy_market(40, 60)))
     assert cap.execute.await_count == 0
 
 
 def test_immediate_refuses_when_cash_reserves_say_no(db):
     with Captured() as cap, \
-            patch("src.utils.cash_reserves.check_can_trade_with_cash_reserves", AsyncMock(return_value=(False, "low"))):
+            patch("kalshi_toolbox.utils.cash_reserves.check_can_trade_with_cash_reserves", AsyncMock(return_value=(False, "low"))):
         immediate(db, FakeKalshi(legacy_market(40, 60)))
     assert cap.execute.await_count == 0
 
@@ -362,7 +362,7 @@ def test_failed_immediate_execution_leaves_the_row_open(db):
 
 def test_immediate_error_in_a_gate_trades_nothing(db):
     with Captured() as cap, \
-            patch("src.utils.position_limits.check_can_add_position", AsyncMock(side_effect=RuntimeError("boom"))):
+            patch("kalshi_toolbox.utils.position_limits.check_can_add_position", AsyncMock(side_effect=RuntimeError("boom"))):
         immediate(db, FakeKalshi(legacy_market(40, 60)))
     assert cap.execute.await_count == 0
 
@@ -569,9 +569,9 @@ class Cycle:
 
     def run(self, markets=("a-market",)):
         self.db.get_eligible_markets = AsyncMock(return_value=list(markets))
-        with patch("src.jobs.execute.reconcile_stale_failed_rows", AsyncMock()), \
-                patch("src.utils.position_limits.PositionLimitsManager", return_value=self.limits), \
-                patch("src.utils.cash_reserves.CashReservesManager", return_value=self.cash):
+        with patch("kalshi_toolbox.jobs.execute.reconcile_stale_failed_rows", AsyncMock()), \
+                patch("kalshi_toolbox.utils.position_limits.PositionLimitsManager", return_value=self.limits), \
+                patch("kalshi_toolbox.utils.cash_reserves.CashReservesManager", return_value=self.cash):
             return run(self.system.execute_unified_trading_strategy())
 
 

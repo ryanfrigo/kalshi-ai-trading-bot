@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
-from src.clients.kalshi_client import (
+from kalshi_toolbox.clients.kalshi_client import (
     KalshiAPIError, KalshiClient, KalshiOrderOutcomeUnknown)
 
 POST_PATH = "/trade-api/v2/portfolio/events/orders"
@@ -22,7 +22,7 @@ def _client(handler):
 @pytest.fixture(autouse=True)
 def _patches():
     with patch.object(KalshiClient, "_sign_request", lambda self, *a: "sig"), \
-         patch("src.clients.kalshi_client.asyncio.sleep", AsyncMock()):
+         patch("kalshi_toolbox.clients.kalshi_client.asyncio.sleep", AsyncMock()):
         yield
 
 
@@ -112,7 +112,7 @@ class _OkGovernor:
 async def test_place_order_end_to_end_recovers_after_timeout():
     h, log = _router([httpx.ReadTimeout("t")],
                      [{"order_id": "rec-7", "client_order_id": "coid-1"}])
-    with patch("src.risk.risk_governor.RiskGovernor", _OkGovernor):
+    with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor", _OkGovernor):
         resp = await _client(h).place_order(
             "T", "coid-1", side="no", action="buy", count=1, type_="limit", no_price=90)
     assert [m for m, _ in log].count("POST") == 1

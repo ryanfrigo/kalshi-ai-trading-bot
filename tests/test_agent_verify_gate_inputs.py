@@ -1,7 +1,7 @@
 """The verify gate refuses malformed LLM or operator input, so it can never read as BUY_NO."""
 import pytest
 
-from src.agent.verify import aggregate_verdict
+from kalshi_toolbox.agent.verify import aggregate_verdict
 
 CANDIDATE = {"ticker": "T", "question": "q", "no_ask": 0.90}
 RESEARCH = {

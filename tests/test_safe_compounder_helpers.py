@@ -4,7 +4,7 @@ A live run placed real orders but then crashed on `if fill_count > 0` because
 fill_count was the string "0.00" (str > int -> TypeError), mis-reporting placed
 orders as errors. _to_int_count coerces these safely.
 """
-from src.strategies.safe_compounder import _to_int_count
+from kalshi_toolbox.strategies.safe_compounder import _to_int_count
 
 
 def test_to_int_count_handles_v2_strings_and_ints():
@@ -22,7 +22,7 @@ def test_run_never_cancels_other_strategies_orders(tmp_path):
     # would have cancelled every resting order on the live account once
     # cancel_order worked. run() must never cancel orders it didn't place.
     import asyncio
-    from src.strategies.safe_compounder import SafeCompounder
+    from kalshi_toolbox.strategies.safe_compounder import SafeCompounder
 
     class _Client:
         cancelled = []

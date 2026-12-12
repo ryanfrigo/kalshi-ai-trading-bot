@@ -4,8 +4,8 @@ from argparse import Namespace
 
 import pytest
 
-import cli
-from src.clients import kalshi_client as kc
+from kalshi_toolbox import cli
+from kalshi_toolbox.clients import kalshi_client as kc
 
 V2_BOOK = {"orderbook_fp": {"yes_dollars": [["0.40", "9"], ["0.48", "5"]],
                             "no_dollars": [["0.50", "5"]]}}

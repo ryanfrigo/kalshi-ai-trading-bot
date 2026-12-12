@@ -18,10 +18,10 @@ from typing import Dict, List
 # Add parent directory to path for imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src.clients.kalshi_client import KalshiClient
-from src.strategies.safe_compounder import _fetch_all_pages
-from src.utils.database import DatabaseManager
-from src.utils.market_prices import held_side_mid, signed_position
+from kalshi_toolbox.clients.kalshi_client import KalshiClient
+from kalshi_toolbox.strategies.safe_compounder import _fetch_all_pages
+from kalshi_toolbox.utils.database import DatabaseManager
+from kalshi_toolbox.utils.market_prices import held_side_mid, signed_position
 
 
 async def get_portfolio_health() -> Dict:
@@ -193,7 +193,6 @@ async def main():
         if max_position and max_position['value'] > health['total_portfolio_value'] * 0.15:
             print(f"• Large position risk: {max_position['ticker']} is {(max_position['value']/health['total_portfolio_value']*100):.1f}% of portfolio")
         
-        print(f"\n🚀 Ready for dashboard! Run: python launch_dashboard.py")
         
     except Exception as e:
         print(f"❌ Error analyzing portfolio: {e}")

@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-import cli
+from kalshi_toolbox import cli
 
 
 RESEARCH = {
@@ -45,8 +45,8 @@ def _env(tmp_path, monkeypatch):
     FakeKalshi.market = {"market": {"title": "Will X happen", "yes_sub_title": "by June"}}
     FakeKalshi.market_error = None
     FakeKalshi.closed = 0
-    monkeypatch.setattr("src.clients.kalshi_client.KalshiClient", FakeKalshi)
-    monkeypatch.setattr("src.utils.logging_setup.setup_logging", lambda **k: None)
+    monkeypatch.setattr("kalshi_toolbox.clients.kalshi_client.KalshiClient", FakeKalshi)
+    monkeypatch.setattr("kalshi_toolbox.utils.logging_setup.setup_logging", lambda **k: None)
 
 
 def _llm(monkeypatch, replies):
@@ -66,13 +66,13 @@ def _llm(monkeypatch, replies):
         async def initialize(self):
             pass
 
-    monkeypatch.setattr("src.clients.openrouter_client.OpenRouterClient", FakeOR)
-    monkeypatch.setattr("src.utils.database.DatabaseManager", FakeDB)
+    monkeypatch.setattr("kalshi_toolbox.clients.openrouter_client.OpenRouterClient", FakeOR)
+    monkeypatch.setattr("kalshi_toolbox.utils.database.DatabaseManager", FakeDB)
     return prompts
 
 
 def _args(**over):
-    base = dict(ticker="KX-T", research_file=None, json=True, jev=False)
+    base = dict(ticker="KX-T", research_file=None, json=True)
     base.update(over)
     return argparse.Namespace(**base)
 
@@ -164,7 +164,7 @@ def test_operator_file_never_builds_an_ai_client(tmp_path, monkeypatch, capsys):
     def boom(*a, **k):
         raise AssertionError("no AI client with a research file")
 
-    monkeypatch.setattr("src.clients.openrouter_client.OpenRouterClient", boom)
+    monkeypatch.setattr("kalshi_toolbox.clients.openrouter_client.OpenRouterClient", boom)
     assert _verdict(capsys, research_file=_research_file(tmp_path))["recommend"] == "BUY_NO"
 
 
@@ -262,20 +262,3 @@ def test_a_malformed_operator_file_refuses_too(tmp_path):
     file = _research_file(tmp_path, skeptic={**SKEPTIC, "survives": "false"})
     with pytest.raises(ValueError, match="survives"):
         cli.cmd_verify(_args(research_file=file))
-
-
-# --- Jev floor ------------------------------------------------------------------------
-
-def test_jev_floor_is_reported(tmp_path, monkeypatch, capsys):
-    import src.agent.jev as jev
-
-    def fake_floor(llm_call, question, facts=None, record=None):
-        record["jev_true_yes_pct"] = 12.34
-        record["facts_seen"] = facts
-        return llm_call
-
-    monkeypatch.setattr(jev, "with_jev_floor", fake_floor)
-    file = _research_file(tmp_path)
-    assert _verdict(capsys, research_file=file, jev=True)["jev_true_yes_pct"] == 12.3
-    cli.cmd_verify(_args(research_file=file, jev=True, json=False))
-    assert "Jev P(YES): 12.3%" in capsys.readouterr().out

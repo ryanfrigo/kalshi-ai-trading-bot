@@ -2,8 +2,8 @@ from datetime import datetime
 
 import pytest
 
-from src.jobs.track import should_exit_position
-from src.utils.database import Position
+from kalshi_toolbox.jobs.track import should_exit_position
+from kalshi_toolbox.utils.database import Position
 
 pytestmark = pytest.mark.asyncio
 
@@ -30,7 +30,7 @@ async def test_resolution_without_result_or_price_is_safe():
 async def test_settled_empty_book_without_result_books_nothing():
     """A finalized market with result "" and an empty book reads 0.0 from
     get_market_prices (never None); that must not book a total loss."""
-    from src.utils.market_prices import get_market_prices
+    from kalshi_toolbox.utils.market_prices import get_market_prices
     market = {"status": "finalized", "result": "",
               "yes_bid_dollars": "0.0000", "yes_ask_dollars": "0.0000",
               "no_bid_dollars": "0.0000", "no_ask_dollars": "0.0000"}
@@ -99,8 +99,8 @@ async def test_closed_ignores_settlement_value_default():
 
 from unittest.mock import AsyncMock, patch
 
-from src.jobs.track import run_tracking
-from src.utils.database import DatabaseManager
+from kalshi_toolbox.jobs.track import run_tracking
+from kalshi_toolbox.utils.database import DatabaseManager
 
 
 async def _run(tmp_path, market, side="NO"):
@@ -109,7 +109,7 @@ async def _run(tmp_path, market, side="NO"):
     pos = _pos()
     pos.side, pos.id, pos.entry_price = side, None, 0.50
     await db.add_position(pos)
-    with patch("src.jobs.track.KalshiClient") as client:
+    with patch("kalshi_toolbox.jobs.track.KalshiClient") as client:
         client.return_value.get_market = AsyncMock(return_value={"market": market})
         client.return_value.close = AsyncMock()
         await run_tracking(db_manager=db, live=True)
@@ -156,9 +156,9 @@ async def test_active_is_case_insensitive_for_exits():
 
 
 async def test_unresolved_row_warns_once_across_passes():
-    import src.jobs.track as track
+    import kalshi_toolbox.jobs.track as track
     track._warned_unresolved.clear()
-    with patch("src.jobs.track.get_trading_logger") as get_logger:
+    with patch("kalshi_toolbox.jobs.track.get_trading_logger") as get_logger:
         pos = _pos()
         for _ in range(2):
             assert await should_exit_position(pos, 0.4, 0.5, "closed", "") == (False, "", 0.0)
@@ -178,7 +178,7 @@ async def test_uppercase_result_and_mixed_case_status_settle():
 @pytest.mark.parametrize("result", ["yes", "no"])
 async def test_disputed_waits_even_with_result(status, result):
     """A dispute can flip the result, so it is not authoritative yet."""
-    import src.jobs.track as track
+    import kalshi_toolbox.jobs.track as track
     track._warned_unresolved.clear()
     pos = _pos()
     pos.side = "YES"

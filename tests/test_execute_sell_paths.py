@@ -1,4 +1,4 @@
-"""Safety tests for the order-building paths in src/jobs/execute.py.
+"""Safety tests for the order-building paths in kalshi_toolbox/jobs/execute.py.
 
 Covers the sell-limit payload, profit-taking, stop-loss, and the fail-closed
 guards of execute_position. Kalshi client and DB are mocks; no network.
@@ -8,14 +8,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.clients.kalshi_client import KalshiAPIError
-from src.jobs.execute import (
+from kalshi_toolbox.clients.kalshi_client import KalshiAPIError
+from kalshi_toolbox.jobs.execute import (
     execute_position,
     place_profit_taking_orders,
     place_sell_limit_order,
     place_stop_loss_orders,
 )
-from src.utils.database import Position
+from kalshi_toolbox.utils.database import Position
 
 pytestmark = pytest.mark.asyncio
 

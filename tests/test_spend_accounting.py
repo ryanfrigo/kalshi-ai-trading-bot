@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.clients.openrouter_client import OpenRouterClient
-from src.utils.database import DatabaseManager
+from kalshi_toolbox.clients.openrouter_client import OpenRouterClient
+from kalshi_toolbox.utils.database import DatabaseManager
 
 
 def _client(tmp_path, db):
@@ -92,8 +92,8 @@ def test_sentiment_spend_counted_once_and_trips_the_budget(tmp_path, monkeypatch
     import sys
     import types
     from unittest.mock import MagicMock
-    from src.config.settings import settings
-    from src.jobs.decide import make_decision_for_market
+    from kalshi_toolbox.config.settings import settings
+    from kalshi_toolbox.jobs.decide import make_decision_for_market
 
     class FakeAnalyzer:
         def __init__(self):
@@ -105,9 +105,9 @@ def test_sentiment_spend_counted_once_and_trips_the_budget(tmp_path, monkeypatch
                 raise RuntimeError("article call failed after spending")
             return "news"
 
-    fake = types.ModuleType("src.data.sentiment_analyzer")
+    fake = types.ModuleType("kalshi_toolbox.data.sentiment_analyzer")
     fake.SentimentAnalyzer = FakeAnalyzer  # the real one needs feedparser, not in dev deps
-    monkeypatch.setitem(sys.modules, "src.data.sentiment_analyzer", fake)
+    monkeypatch.setitem(sys.modules, "kalshi_toolbox.data.sentiment_analyzer", fake)
     monkeypatch.setattr(settings.sentiment, "enabled", True)
     monkeypatch.setattr(settings.trading, "skip_news_for_low_volume", False)
     monkeypatch.setattr(settings.trading, "enable_high_confidence_strategy", False)

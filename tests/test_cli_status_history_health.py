@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import cli
-import src.clients.kalshi_client as kalshi_module
+from kalshi_toolbox import cli
+import kalshi_toolbox.clients.kalshi_client as kalshi_module
 
 NS = argparse.Namespace
 
@@ -150,7 +150,7 @@ TRADE_LOGS = """CREATE TABLE trade_logs (id INTEGER PRIMARY KEY, market_id TEXT,
 
 
 def _db(tmp_path, monkeypatch, trades=(), blocked=None):
-    monkeypatch.setattr(cli, "__file__", str(tmp_path / "cli.py"))
+    monkeypatch.setattr(cli, "__file__", str(tmp_path / "kalshi_toolbox" / "cli.py"))
     con = sqlite3.connect(tmp_path / "trading_system.db")
     con.execute(TRADE_LOGS)
     for i, (market, pnl, strategy) in enumerate(trades):
@@ -172,7 +172,7 @@ def _history(limit=50):
 
 
 def test_history_without_a_database_says_so(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "__file__", str(tmp_path / "cli.py"))
+    monkeypatch.setattr(cli, "__file__", str(tmp_path / "kalshi_toolbox" / "cli.py"))
     _history()
     assert "No trading database found." in capsys.readouterr().out
     assert not (tmp_path / "trading_system.db").exists()
@@ -226,7 +226,7 @@ def test_history_counts_blocked_trades_when_the_table_exists(tmp_path, monkeypat
 
 
 def test_history_read_failure_exits_1(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "__file__", str(tmp_path / "cli.py"))
+    monkeypatch.setattr(cli, "__file__", str(tmp_path / "kalshi_toolbox" / "cli.py"))
     (tmp_path / "trading_system.db").write_text("this is not a database, not even close")
     with pytest.raises(SystemExit) as e:
         _history()
@@ -242,7 +242,7 @@ def health_env(tmp_path, monkeypatch):
     import dotenv
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cli, "__file__", str(tmp_path / "cli.py"))
+    monkeypatch.setattr(cli, "__file__", str(tmp_path / "kalshi_toolbox" / "cli.py"))
     monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **k: False)
     monkeypatch.setenv("KALSHI_API_KEY", "a-test-key")
     monkeypatch.setenv("OPENROUTER_API_KEY", "a-test-key")
@@ -287,7 +287,7 @@ def test_health_rejects_the_template_placeholder_and_an_empty_key(health_env, mo
 def test_health_placeholders_match_the_template(var):
     # If env.template's placeholder drifts, a copied-but-unfilled .env would pass health.
     template = (cli.Path(__file__).resolve().parents[1] / "env.template").read_text()
-    source = (cli.Path(__file__).resolve().parents[1] / "cli.py").read_text()
+    source = (cli.Path(__file__).resolve().parents[1] / "kalshi_toolbox" / "cli.py").read_text()
     value = next(line.split("=", 1)[1] for line in template.splitlines() if line.startswith(f"{var}="))
     assert f'("{var}", "{value}")' in source
 
@@ -328,7 +328,7 @@ def test_health_client_that_cannot_be_built_is_a_failure(health_env, monkeypatch
 
 
 def test_health_database_failure_is_reported(health_env, monkeypatch, capsys):
-    import src.utils.database as database
+    import kalshi_toolbox.utils.database as database
 
     class Broken:
         def __init__(self):

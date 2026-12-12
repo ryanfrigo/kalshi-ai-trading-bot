@@ -11,8 +11,8 @@ Covers:
     (no order_id); no in-place mutation; idempotency.
   - reconcile_outcomes: a voided record is skipped even when its market settles.
 """
-from src.agent.journal import make_decision_record, reconcile_fills
-from src.agent.learnings import reconcile_outcomes
+from kalshi_toolbox.agent.journal import make_decision_record, reconcile_fills
+from kalshi_toolbox.agent.learnings import reconcile_outcomes
 
 
 def _rec(order_id="oid-1", count=70, **kw):

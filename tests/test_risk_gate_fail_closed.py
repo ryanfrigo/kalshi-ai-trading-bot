@@ -11,9 +11,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.clients.kalshi_client import KalshiAPIError, KalshiClient
-from src.config.settings import settings
-from src.risk.risk_governor import GovernorDecision
+from kalshi_toolbox.clients.kalshi_client import KalshiAPIError, KalshiClient
+from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.risk.risk_governor import GovernorDecision
 
 
 def _client_with_mocked_request():
@@ -43,7 +43,7 @@ def _healthy_decision(equity_cents=10_000):
 
 def test_buy_fails_closed_when_governor_raises():
     client = _client_with_mocked_request()
-    with patch("src.risk.risk_governor.RiskGovernor.check",
+    with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor.check",
                new=AsyncMock(side_effect=RuntimeError("balance endpoint down"))):
         with pytest.raises(KalshiAPIError, match="RISK_GATE_UNAVAILABLE: balance endpoint down"):
             _place(client, "buy")
@@ -52,7 +52,7 @@ def test_buy_fails_closed_when_governor_raises():
 
 def test_sell_fails_closed_when_governor_raises():
     client = _client_with_mocked_request()
-    with patch("src.risk.risk_governor.RiskGovernor.check",
+    with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor.check",
                new=AsyncMock(side_effect=RuntimeError("balance endpoint down"))):
         with pytest.raises(KalshiAPIError, match="RISK_GATE_UNAVAILABLE"):
             _place(client, "sell")
@@ -71,7 +71,7 @@ def test_buy_no_cap_uses_no_price_and_blocks_over_cap():
     # (The old code priced a NO buy off the YES leg: 100-80=20c -> $4, passed.)
     client = _client_with_mocked_request()
     with patch.object(settings.trading, "max_position_size_pct", 10.0), \
-         patch("src.risk.risk_governor.RiskGovernor.check",
+         patch("kalshi_toolbox.risk.risk_governor.RiskGovernor.check",
                new=AsyncMock(return_value=_healthy_decision())):
         with pytest.raises(KalshiAPIError, match="POSITION_CAP"):
             _place(client, "buy", side="no", count=20, yes_price=None, no_price=80)
@@ -82,7 +82,7 @@ def test_buy_no_within_cap_passes():
     # Buy 12 NO at 80c = $9.60, under the $10 cap -> posted.
     client = _client_with_mocked_request()
     with patch.object(settings.trading, "max_position_size_pct", 10.0), \
-         patch("src.risk.risk_governor.RiskGovernor.check",
+         patch("kalshi_toolbox.risk.risk_governor.RiskGovernor.check",
                new=AsyncMock(return_value=_healthy_decision())):
         _place(client, "buy", side="no", count=12, yes_price=None, no_price=80)
     client._make_authenticated_request.assert_awaited_once()
@@ -92,7 +92,7 @@ def test_buy_yes_over_cap_blocked():
     # Buy 20 YES at 80c = $16 -> blocked.
     client = _client_with_mocked_request()
     with patch.object(settings.trading, "max_position_size_pct", 10.0), \
-         patch("src.risk.risk_governor.RiskGovernor.check",
+         patch("kalshi_toolbox.risk.risk_governor.RiskGovernor.check",
                new=AsyncMock(return_value=_healthy_decision())):
         with pytest.raises(KalshiAPIError, match="POSITION_CAP"):
             _place(client, "buy", side="yes", count=20, yes_price=80)
@@ -101,7 +101,7 @@ def test_buy_yes_over_cap_blocked():
 
 def _place_recording_governor_args(client):
     """Place a buy past a healthy governor; return the kwargs the governor got."""
-    with patch("src.risk.risk_governor.RiskGovernor") as gov:
+    with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor") as gov:
         gov.return_value.check = AsyncMock(return_value=_healthy_decision())
         _place(client, "buy")
     return gov.call_args.kwargs
@@ -109,7 +109,7 @@ def _place_recording_governor_args(client):
 
 def test_the_gate_takes_its_drawdown_limit_from_config():
     client = _client_with_mocked_request()
-    with patch("src.config.settings.max_drawdown", 0.10):
+    with patch("kalshi_toolbox.config.settings.max_drawdown", 0.10):
         kwargs = _place_recording_governor_args(client)
     assert kwargs["max_drawdown_pct"] == pytest.approx(10.0)
     assert kwargs["max_daily_loss_pct"] == settings.trading.max_daily_loss_pct
@@ -123,7 +123,7 @@ class _UnreadableConfig:
 
 def test_an_unreadable_drawdown_setting_keeps_the_limit_at_20_percent():
     client = _client_with_mocked_request()
-    with patch("src.config.settings", _UnreadableConfig()):
+    with patch("kalshi_toolbox.config.settings", _UnreadableConfig()):
         kwargs = _place_recording_governor_args(client)
     assert kwargs["max_drawdown_pct"] == 20.0
     client._make_authenticated_request.assert_called_once()
@@ -137,7 +137,7 @@ def _broken_logger():
 
 def test_a_broken_logger_cannot_lift_the_default_drawdown_limit():
     client = _client_with_mocked_request()
-    with patch("src.config.settings", _UnreadableConfig()), \
+    with patch("kalshi_toolbox.config.settings", _UnreadableConfig()), \
             patch.object(KalshiClient, "logger", _broken_logger(), create=True):
         kwargs = _place_recording_governor_args(client)
     assert kwargs["max_drawdown_pct"] == 20.0
@@ -146,7 +146,7 @@ def test_a_broken_logger_cannot_lift_the_default_drawdown_limit():
 def test_a_broken_logger_cannot_open_the_gate_when_the_governor_fails():
     client = _client_with_mocked_request()
     with patch.object(KalshiClient, "logger", _broken_logger(), create=True), \
-            patch("src.risk.risk_governor.RiskGovernor.check",
+            patch("kalshi_toolbox.risk.risk_governor.RiskGovernor.check",
                   new=AsyncMock(side_effect=RuntimeError("balance endpoint down"))):
         with pytest.raises(KalshiAPIError, match="RISK_GATE_UNAVAILABLE"):
             _place(client, "buy")

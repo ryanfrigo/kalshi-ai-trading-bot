@@ -4,9 +4,9 @@ No network, no .env, no KalshiClient: the DB is a tmp SQLite file.
 """
 import pytest
 
-import paper_trader
-from src.paper import tracker
-from src.paper.dashboard import generate_html
+from kalshi_toolbox.paper import runner as paper_trader
+from kalshi_toolbox.paper import tracker
+from kalshi_toolbox.paper.dashboard import generate_html
 
 
 @pytest.fixture(autouse=True)

@@ -2,11 +2,11 @@
 
 A thin [Model Context Protocol](https://modelcontextprotocol.io) server that lets any
 MCP client — Claude Desktop, Claude Code, or anything else that speaks MCP — drive this
-toolkit's **existing, governor-gated** tools. No official Kalshi MCP exists; this is the
-first-mover distribution layer.
+toolbox's **existing, governor-gated** tools. It runs on your machine and can place
+orders, behind the same guards as the CLI.
 
-It is a thin wrapper: every tool calls a function that already lives in `src/agent/*`
-and `src/risk/*`. The server adds **no new authority** — the two mutating tools route
+It is a thin wrapper: every tool calls a function that already lives in `kalshi_toolbox/agent/*`
+and `kalshi_toolbox/risk/*`. The server adds **no new authority** — the two mutating tools route
 through the same `place_guarded_order` / `close_position` paths the CLI uses, which
 enforce the risk governor (daily-loss + drawdown kill switch + manual halt) and the 10%
 per-position cap.
@@ -63,7 +63,7 @@ the server finds your `.env` / private key, and set `KALSHI_API_KEY` (and
   "mcpServers": {
     "kalshi": {
       "command": "/path/to/kalshi-ai-trading-bot/.venv/bin/python",
-      "args": ["-m", "src.mcp_server"],
+      "args": ["-m", "kalshi_toolbox.mcp_server"],
       "cwd": "/path/to/kalshi-ai-trading-bot",
       "env": {
         "KALSHI_API_KEY": "your_kalshi_api_key_id",

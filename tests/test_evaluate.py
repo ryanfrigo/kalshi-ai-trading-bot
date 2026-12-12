@@ -1,4 +1,4 @@
-"""Pin the behaviour of src/jobs/evaluate.py (AI-cost and P&L evaluation).
+"""Pin the behaviour of kalshi_toolbox/jobs/evaluate.py (AI-cost and P&L evaluation).
 
 Scope note: evaluate.py is monitoring only. It has no edge, EV or fee math and
 never touches the Kalshi client, so there is nothing to place, cancel or modify.
@@ -16,9 +16,9 @@ from types import SimpleNamespace
 import aiosqlite
 import pytest
 
-from src.config.settings import settings
-from src.jobs import evaluate as ev
-from src.utils.database import DatabaseManager
+from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.jobs import evaluate as ev
+from kalshi_toolbox.utils.database import DatabaseManager
 
 TODAY = datetime.now().strftime("%Y-%m-%d")
 

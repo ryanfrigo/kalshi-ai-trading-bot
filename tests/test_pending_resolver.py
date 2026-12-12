@@ -1,9 +1,9 @@
 """resolve_pending: fake read-only client, one test per branch (each fails if its branch is wrong)."""
 import asyncio
 
-from src.agent.journal import is_pending
-from src.agent.learnings import reconcile_outcomes
-from src.agent.pending import resolve_pending
+from kalshi_toolbox.agent.journal import is_pending
+from kalshi_toolbox.agent.learnings import reconcile_outcomes
+from kalshi_toolbox.agent.pending import resolve_pending
 
 
 def _rec(coid="c-1"):
@@ -134,9 +134,9 @@ def test_cli_fills_resolves_pending_and_persists(tmp_path, monkeypatch, capsys):
     import argparse
     import json
 
-    import cli
-    import src.clients.kalshi_client as kc
-    from src.agent.journal import load_journal, write_journal
+    from kalshi_toolbox import cli
+    import kalshi_toolbox.clients.kalshi_client as kc
+    from kalshi_toolbox.agent.journal import load_journal, write_journal
 
     monkeypatch.chdir(tmp_path)
     write_journal([_rec()])
@@ -195,7 +195,7 @@ def test_executed_below_intended_still_resolves():
 
 
 def test_avg_fill_price_with_zero_fill_returns_zero_not_a_crash():
-    from src.agent.pending import _avg_fill_price
+    from kalshi_toolbox.agent.pending import _avg_fill_price
     assert _avg_fill_price(_order("0.00", "canceled"), 0.0) == 0.0
 
 

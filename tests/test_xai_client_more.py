@@ -15,11 +15,11 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from src.clients import xai_client as xc
-from src.clients.llm_types import DailyUsageTracker, TradingDecision
-from src.clients.openrouter_client import OpenRouterClient
-from src.clients.xai_client import XAIClient
-from src.jobs.decide import make_decision_for_market
+from kalshi_toolbox.clients import xai_client as xc
+from kalshi_toolbox.clients.llm_types import DailyUsageTracker, TradingDecision
+from kalshi_toolbox.clients.openrouter_client import OpenRouterClient
+from kalshi_toolbox.clients.xai_client import XAIClient
+from kalshi_toolbox.jobs.decide import make_decision_for_market
 from tests.test_decide_paths import CASH, LIMITS, Db, Kalshi, LimitsManager, _market
 
 DUMMY_KEY = "test-dummy-key"  # secret-scan:allow
@@ -121,14 +121,14 @@ async def test_close_closes_the_delegate_only_if_it_was_created(make):
 
 def test_lazy_delegate_construction_failure_returns_none(make):
     c = make(None)
-    with patch("src.clients.openrouter_client.OpenRouterClient", side_effect=RuntimeError("boom")):
+    with patch("kalshi_toolbox.clients.openrouter_client.OpenRouterClient", side_effect=RuntimeError("boom")):
         assert c._get_openrouter_client() is None
 
 
 def test_lazy_delegate_is_built_once_with_the_db_manager(make):
     c = make(None)
     c.db_manager = "DB"
-    with patch("src.clients.openrouter_client.OpenRouterClient", return_value=FakeOR()) as ctor:
+    with patch("kalshi_toolbox.clients.openrouter_client.OpenRouterClient", return_value=FakeOR()) as ctor:
         a, b = c._get_openrouter_client(), c._get_openrouter_client()
     assert a is b and ctor.call_count == 1 and ctor.call_args.kwargs == {"db_manager": "DB"}
 
@@ -271,7 +271,7 @@ def test_both_clients_default_to_the_same_daily_limit(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     with patch.object(xc, "settings", SimpleNamespace(trading=SimpleNamespace(
             primary_model="m", fallback_model="f", ai_temperature=0, ai_max_tokens=1))), \
-         patch("src.clients.openrouter_client.settings", SimpleNamespace(
+         patch("kalshi_toolbox.clients.openrouter_client.settings", SimpleNamespace(
             trading=SimpleNamespace(ai_temperature=0, ai_max_tokens=1),
             api=SimpleNamespace(openrouter_api_key=DUMMY_KEY, openrouter_base_url="https://x.invalid"))):
         assert XAIClient()._load_daily_tracker().daily_limit == \
@@ -286,7 +286,7 @@ def _decide(market, delegate, db=None):
     c.search = AsyncMock(return_value="news")
     LimitsManager.open_positions = 0
     with patch(LIMITS, AsyncMock(return_value=(True, "ok"))), patch(CASH, AsyncMock(return_value=(True, "ok"))), \
-         patch("src.utils.position_limits.PositionLimitsManager", LimitsManager):
+         patch("kalshi_toolbox.utils.position_limits.PositionLimitsManager", LimitsManager):
         pos = asyncio.run(make_decision_for_market(market, db, c, kalshi))
     kalshi.place_order.assert_not_awaited()
     return pos, db, c

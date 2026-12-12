@@ -22,7 +22,6 @@ import ast
 import asyncio
 import json
 import re
-import runpy
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,8 +32,8 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
-import cli
-from src.clients.kalshi_client import KalshiClient
+from kalshi_toolbox import cli
+from kalshi_toolbox.clients.kalshi_client import KalshiClient
 
 REPO = Path(__file__).resolve().parent.parent
 ORDERS = "/trade-api/v2/portfolio/events/orders"
@@ -108,8 +107,8 @@ def wire(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     for k in ("LIVE_TRADING_ENABLED", "RUN_LIVE_TESTS"):
         monkeypatch.delenv(k, raising=False)
-    # `cli run` / BeastModeBot mutate process-global settings; restore them on teardown.
-    from src.config import settings as cfg
+    # `cli run` / TradingBot mutate process-global settings; restore them on teardown.
+    from kalshi_toolbox.config import settings as cfg
     for name in ("max_drawdown", "max_sector_exposure"):
         monkeypatch.setattr(cfg, name, getattr(cfg, name))
     for name in ("min_confidence_to_trade", "max_position_size_pct", "kelly_fraction",
@@ -143,7 +142,7 @@ def wire(tmp_path, monkeypatch):
          patch.object(KalshiClient, "place_order", place), \
          patch.object(KalshiClient, "cancel_order", cancel), \
          patch.object(dotenv, "load_dotenv", lambda *a, **k: False), \
-         patch("src.clients.kalshi_client.asyncio.sleep", fast_sleep):
+         patch("kalshi_toolbox.clients.kalshi_client.asyncio.sleep", fast_sleep):
         ex.calls = calls
         yield ex
 
@@ -240,7 +239,7 @@ def test_cli_run_safe_compounder_paper_flag_is_dry(wire):
 
 @pytest.mark.parametrize("argv", [
     ["brief"], ["settle"], ["fills"], ["status"], ["learnings"], ["policy"],
-    ["improve"], ["edge"], ["report"], ["scores"], ["history"], ["backtest"],
+    ["improve"], ["edge"], ["report"], ["scores"], ["history"],
 ])
 def test_cli_other_subcommands_send_no_mutation(wire, argv):
     run_cli(*argv)
@@ -250,7 +249,7 @@ def test_cli_other_subcommands_send_no_mutation(wire, argv):
 def test_cli_only_close_all_places_orders_directly_and_only_behind_live():
     """Static backstop for the subcommands not driven above (health, dashboard):
     cli.py's only direct place_order is in cmd_close_all, after the dry-run `continue`."""
-    src = (REPO / "cli.py").read_text()
+    src = (REPO / "kalshi_toolbox" / "cli.py").read_text()
     assert src.count("place_order(") == 1
     body = src[src.index("def cmd_close_all"):]
     assert body.index("if not live_mode:") < body.index("client.place_order(")
@@ -261,38 +260,35 @@ def test_cli_only_close_all_places_orders_directly_and_only_behind_live():
 
 
 # --------------------------------------------------------------------------
-# `run` / beast_mode_bot: mode plumbing
+# `run` / kalshi_toolbox.bot: mode plumbing
 # --------------------------------------------------------------------------
 
 def _captured_bot(argv):
-    """cli.main(argv) with BeastModeBot.run captured: returns (live_mode, settings flags)."""
-    import beast_mode_bot
-    from src.config.settings import settings
+    """cli.main(argv) with TradingBot.run captured: returns (live_mode, settings flags)."""
+    from kalshi_toolbox import bot as bot_module
+    from kalshi_toolbox.config.settings import settings
     seen = {}
 
     async def fake_run(self):
         seen.update(live=self.live_mode, enabled=settings.trading.live_trading_enabled,
                     paper=settings.trading.paper_trading_mode)
 
-    with patch.object(beast_mode_bot.BeastModeBot, "run", fake_run):
+    with patch.object(bot_module.TradingBot, "run", fake_run):
         run_cli(*argv)
     return seen
 
 
-@pytest.mark.parametrize("argv", [["run"], ["run", "--paper"], ["run", "--beast"],
-                                  ["run", "--beast", "--paper"], ["dashboard"]])
+@pytest.mark.parametrize("argv", [["run"], ["run", "--paper"]])
 def test_run_default_mode_is_paper(wire, argv):
     seen = _captured_bot(argv)
-    if argv[0] == "dashboard":                       # dashboard shells out when launch_dashboard.py exists
-        return
     assert seen == {"live": False, "enabled": False, "paper": True}, seen
 
 
 @pytest.mark.parametrize("value", ["true", "TRUE", "1", "yes", "True "])
 def test_env_var_alone_cannot_switch_cli_run_to_live(wire, monkeypatch, value):
-    """LIVE_TRADING_ENABLED reaches the settings object, but BeastModeBot overwrites it
+    """LIVE_TRADING_ENABLED reaches the settings object, but TradingBot overwrites it
     from the CLI flag before anything trades."""
-    from src.config.settings import TradingConfig, settings
+    from kalshi_toolbox.config.settings import TradingConfig, settings
     monkeypatch.setenv("LIVE_TRADING_ENABLED", value)
     monkeypatch.setattr(settings.trading, "live_trading_enabled", TradingConfig().live_trading_enabled)
     monkeypatch.setattr(settings.trading, "paper_trading_mode", TradingConfig().paper_trading_mode)
@@ -310,20 +306,20 @@ def test_run_live_flag_is_the_switch(wire):
     assert seen["live"] is True and seen["enabled"] is True
 
 
-def test_beast_mode_bot_module_default_is_paper(wire):
-    import beast_mode_bot
-    from src.config.settings import settings
-    beast_mode_bot.BeastModeBot()
+def test_bot_module_default_is_paper(wire):
+    from kalshi_toolbox import bot as bot_module
+    from kalshi_toolbox.config.settings import settings
+    bot_module.TradingBot()
     assert settings.trading.live_trading_enabled is False
 
 
 def test_env_var_is_a_documented_but_unreferenced_switch():
     """Only settings.py reads LIVE_TRADING_ENABLED, and nothing outside tests/ sets it."""
     hits = []
-    for p in list(REPO.glob("*.py")) + list((REPO / "src").rglob("*.py")) + list((REPO / "scripts").glob("*.py")):
+    for p in list(REPO.glob("*.py")) + list((REPO / "kalshi_toolbox").rglob("*.py")) + list((REPO / "scripts").glob("*.py")):
         if "LIVE_TRADING_ENABLED" in p.read_text():
             hits.append(str(p.relative_to(REPO)))
-    assert hits == ["src/config/settings.py"], hits
+    assert hits == ["kalshi_toolbox/config/settings.py"], hits
 
 
 # --------------------------------------------------------------------------
@@ -341,7 +337,7 @@ def _dump(tmp_path):
 
 
 async def _seed_live_row(tmp_path, ticker="T-PT", take_profit=0.48):
-    from src.utils.database import DatabaseManager, Position
+    from kalshi_toolbox.utils.database import DatabaseManager, Position
     db = DatabaseManager(db_path=str(tmp_path / "trading_system.db"))
     await db.initialize()
     # a row exactly as a prior `--live` run (or a paper "simulated" fill, see
@@ -351,15 +347,15 @@ async def _seed_live_row(tmp_path, ticker="T-PT", take_profit=0.48):
     return db
 
 
-@pytest.mark.parametrize("argv", [["run"], ["run", "--paper"], ["run", "--beast"]])
+@pytest.mark.parametrize("argv", [["run"], ["run", "--paper"]])
 async def test_run_default_position_tracking_sends_no_mutation(wire, tmp_path, argv):
-    import beast_mode_bot
+    from kalshi_toolbox import bot as bot_module
     await _seed_live_row(tmp_path)
     wire.held["T-PT"] = "4.00"
     wire.markets["T-PT"] = {"status": "active", "yes_price": 60, "yes_bid_dollars": 0.60,
                             "yes_ask_dollars": 0.62, "no_bid_dollars": 0.38, "no_ask_dollars": 0.40}
     before = _dump(tmp_path)
-    bot = beast_mode_bot.BeastModeBot(live_mode=False)          # exactly what cmd_run builds without --live
+    bot = bot_module.TradingBot(live_mode=False)          # exactly what cmd_run builds without --live
     assert bot.live_mode is False
 
     real_sleep = asyncio.sleep
@@ -368,124 +364,16 @@ async def test_run_default_position_tracking_sends_no_mutation(wire, tmp_path, a
         bot.shutdown_event.set()
         await real_sleep(0)
 
-    from src.utils.database import DatabaseManager
+    from kalshi_toolbox.utils.database import DatabaseManager
     db = DatabaseManager(db_path=str(tmp_path / "trading_system.db"))
-    with patch("beast_mode_bot.asyncio.sleep", stop_after_one):
+    with patch("kalshi_toolbox.bot.asyncio.sleep", stop_after_one):
         await bot._run_position_tracking(db, MagicMock())
     assert wire.mutations == [], f"paper-mode run sent {wire.mutations}"
     assert wire.calls.n == {"place_order": 0, "cancel_order": 0}
     assert _dump(tmp_path) == before, "paper run wrote to the DB"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "OWNER DECISION: script is live by default. `LIVE_TRADING_ENABLED=true python scripts/test_quick_flip_strategy.py`: this script (and any "
-    "caller of experimental QuickFlip / strategies.market_making / portfolio.immediate that does "
-    "not go through BeastModeBot) takes live mode from settings.trading.live_trading_enabled, "
-    "which an env var alone sets. No --live is involved."))
-async def test_env_var_alone_live_for_non_beastmode_entry_points(wire, monkeypatch, tmp_path):
-    from experimental.strategies.quick_flip_scalping import (
-        QuickFlipOpportunity, QuickFlipScalpingStrategy)
-    from src.config.settings import TradingConfig, settings
-    from src.utils.database import DatabaseManager
-    monkeypatch.setenv("LIVE_TRADING_ENABLED", "true")
-    monkeypatch.setattr(settings.trading, "live_trading_enabled", TradingConfig().live_trading_enabled)
-    db = DatabaseManager(db_path=str(tmp_path / "trading_system.db"))
-    await db.initialize()
-    c = KalshiClient()
-    strat = QuickFlipScalpingStrategy(db, c, MagicMock())
-    await strat._execute_single_quick_flip(QuickFlipOpportunity(
-        "T-A", "t", "YES", 0.50, 0.80, 2, 0.3, 0.9, "x", 10))
-    await c.close()
-    assert wire.mutations == [], f"env var alone produced {wire.mutations}"
-
-
 # ---- scripts that import an order method -----------------------------------
-
-def _script_sandbox(tmp_path, name):
-    """Copy a script into tmp/scripts so its REPO-relative state/journal writes land in tmp."""
-    root = tmp_path / "repo"
-    (root / "scripts").mkdir(parents=True)
-    (root / "data" / "runtime").mkdir(parents=True)
-    (root / "src").symlink_to(REPO / "src")
-    dst = root / "scripts" / name
-    dst.write_text((REPO / "scripts" / name).read_text())
-    return root, dst
-
-
-def _run_script(path, *argv):
-    with patch.object(sys, "argv", [str(path), *argv]):
-        try:
-            runpy.run_path(str(path), run_name="__main__")
-        except SystemExit:
-            pass
-
-
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "OWNER DECISION: script is live by default. `python scripts/closeout_live.py` (no flag): LIVE unless --dry. "
-    "It buys 5 contracts per candidate with place_order."))
-def test_script_closeout_live_default_must_not_buy(wire, tmp_path):
-    root, path = _script_sandbox(tmp_path, "closeout_live.py")
-    (root / "data" / "aaa" / "pricings").mkdir(parents=True)
-    (root / "data" / "aaa" / "pricings" / "s.json").write_text(json.dumps({
-        "series": "KXAAA", "target_date": "2999-01-01",
-        "rows": [{"ticker": "KXAAA-X", "fair_yes": 0.999, "yes_ask": 0.95, "yes_bid": 0.90}]}))
-    _run_script(path)
-    assert wire.mutations == [], f"{wire.mutations}"
-
-
-def test_script_closeout_live_dry_flag_is_clean(wire, tmp_path):
-    root, path = _script_sandbox(tmp_path, "closeout_live.py")
-    (root / "data" / "aaa" / "pricings").mkdir(parents=True)
-    (root / "data" / "aaa" / "pricings" / "s.json").write_text(json.dumps({
-        "series": "KXAAA", "target_date": "2999-01-01",
-        "rows": [{"ticker": "KXAAA-X", "fair_yes": 0.999, "yes_ask": 0.95, "yes_bid": 0.90}]}))
-    _run_script(path, "--dry")
-    assert_clean(wire)
-
-
-def _maker_market():
-    soon = datetime.now(timezone.utc).replace(microsecond=0)
-    from datetime import timedelta
-    return {"ticker": "KXNFLGAME-M", "event_ticker": "E1", "volume": 5000, "yes_bid": 94, "yes_ask": 97,
-            "close_time": (soon + timedelta(hours=5)).isoformat().replace("+00:00", "Z"),
-            "status": "active"}
-
-
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "OWNER DECISION: script is live by default. `python scripts/maker_closeout.py` (no flag): LIVE unless --dry. "
-    "It rests 15-contract buys with place_order."))
-def test_script_maker_closeout_default_must_not_buy(wire, tmp_path):
-    root, path = _script_sandbox(tmp_path, "maker_closeout.py")
-    m = _maker_market()
-    wire.market_list = [m]
-    wire.markets["KXNFLGAME-M"] = {"status": "active", "close_time": m["close_time"]}
-    _run_script(path, "--max-markets", "1")
-    assert wire.mutations == [], f"{wire.mutations}"
-
-
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "OWNER DECISION: script is live by default. `python scripts/ornn_stop_check.py` (no flag, no dry mode): sells the held ORNN position "
-    "with place_order whenever its print rules fire. Risk-reducing by design, but a real order "
-    "with no --live."))
-def test_script_ornn_stop_check_default_must_not_sell(wire, tmp_path):
-    root, path = _script_sandbox(tmp_path, "ornn_stop_check.py")
-    now = datetime.now(timezone.utc)
-    (root / "data" / "ornn").mkdir(parents=True)
-    (root / "data" / "ornn" / "a100-sxm4.json").write_text(json.dumps({"data": [
-        {"timestamp": f"{now:%Y-%m}-01T16:00:00Z", "index_value": 0.95}]}))
-
-    class _P:
-        async def wait(self):
-            return 0
-
-    async def fake_exec(*a, **k):
-        return _P()
-
-    wire.held[f"KXA100MS-26{now.strftime('%b').upper()}-1.000"] = "10.00"
-    with patch("asyncio.create_subprocess_exec", fake_exec):
-        _run_script(path)
-    assert wire.mutations == [], f"{wire.mutations}"
-
 
 def test_script_exit_preview_is_read_only(wire, tmp_path):
     """scripts/exit_preview.py forwards GETs only; its full proof lives in test_exit_preview.py."""
@@ -499,7 +387,7 @@ def test_script_exit_preview_is_read_only(wire, tmp_path):
 
 @pytest.mark.asyncio
 async def test_mcp_every_tool_default_args_sends_no_mutation(wire, tmp_path):
-    import src.mcp_server as server
+    import kalshi_toolbox.mcp_server as server
     wire.held["T-A"] = "5.00"
     for fn, kw in [
         (server.brief, {}), (server.settle, {}), (server.learnings, {}), (server.edge, {}),
@@ -518,7 +406,7 @@ async def test_mcp_every_tool_default_args_sends_no_mutation(wire, tmp_path):
 
 @pytest.mark.asyncio
 async def test_mcp_confirm_is_the_only_switch_control(wire):
-    import src.mcp_server as server
+    import kalshi_toolbox.mcp_server as server
     await server.trade(ticker="T-A", side="no", count=2, price=0.52, confirm=True)
     assert [m for m, _ in wire.mutations] == ["POST"]
 
@@ -526,7 +414,7 @@ async def test_mcp_confirm_is_the_only_switch_control(wire):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("value", ["true", "1"])
 async def test_mcp_env_var_cannot_enable_orders(wire, monkeypatch, value):
-    import src.mcp_server as server
+    import kalshi_toolbox.mcp_server as server
     monkeypatch.setenv("LIVE_TRADING_ENABLED", value)
     wire.held["T-A"] = "5.00"
     await server.trade(ticker="T-A", side="no", count=2, price=0.52)
@@ -539,22 +427,22 @@ async def test_mcp_env_var_cannot_enable_orders(wire, monkeypatch, value):
 # --------------------------------------------------------------------------
 
 def test_paper_trader_never_reaches_an_order_method():
-    src = (REPO / "paper_trader.py").read_text()
+    src = (REPO / "kalshi_toolbox" / "paper" / "runner.py").read_text()
     for name in ("place_order", "cancel_order", "execute_position", "run_tracking",
-                 "_make_authenticated_request", "BeastModeBot", "SafeCompounder"):
+                 "_make_authenticated_request", "TradingBot", "SafeCompounder"):
         assert name not in src, name
 
 
 @pytest.mark.asyncio
 async def test_paper_trader_scan_sends_no_mutation(wire, tmp_path, monkeypatch):
-    import paper_trader
+    from kalshi_toolbox.paper import runner as paper_trader
     args = [a for a in ("main", "run_scan", "scan_once") if hasattr(paper_trader, a)]
     assert args, "paper_trader entry point renamed: update this test"
     fn = getattr(paper_trader, "run_scan", None) or getattr(paper_trader, "scan_once", None)
     if fn is not None:
-        with patch("src.clients.xai_client.XAIClient", MagicMock()), \
-             patch("src.jobs.ingest.run_ingestion", AsyncMock()), \
-             patch("src.jobs.decide.make_decision_for_market", AsyncMock(return_value=None)):
+        with patch("kalshi_toolbox.clients.xai_client.XAIClient", MagicMock()), \
+             patch("kalshi_toolbox.jobs.ingest.run_ingestion", AsyncMock()), \
+             patch("kalshi_toolbox.jobs.decide.make_decision_for_market", AsyncMock(return_value=None)):
             try:
                 await fn()
             except Exception:                              # noqa: BLE001
@@ -567,17 +455,16 @@ async def test_paper_trader_scan_sends_no_mutation(wire, tmp_path, monkeypatch):
 # --------------------------------------------------------------------------
 
 KNOWN_ORDER_SITES = {
-    "cli.py", "scripts/ornn_stop_check.py", "scripts/closeout_live.py", "scripts/maker_closeout.py",
-    "scripts/exit_preview.py", "src/clients/kalshi_client.py", "src/strategies/market_making.py",
-    "src/agent/toolbelt.py", "src/strategies/safe_compounder.py", "src/jobs/execute.py",
-    "src/risk/risk_governor.py", "src/utils/database.py",
+    "kalshi_toolbox/cli.py", "scripts/exit_preview.py", "kalshi_toolbox/clients/kalshi_client.py", "kalshi_toolbox/strategies/market_making.py",
+    "kalshi_toolbox/agent/toolbelt.py", "kalshi_toolbox/strategies/safe_compounder.py", "kalshi_toolbox/jobs/execute.py",
+    "kalshi_toolbox/risk/risk_governor.py", "kalshi_toolbox/utils/database.py",
 }
 
 
 def test_inventory_order_call_sites_are_all_audited():
     pat = re.compile(r"\.(place_order|cancel_order|amend_order|batch_create_orders|batch_cancel_orders)\(")
     found = set()
-    files = list(REPO.glob("*.py")) + list((REPO / "src").rglob("*.py")) + list((REPO / "scripts").glob("*.py"))
+    files = list(REPO.glob("*.py")) + list((REPO / "kalshi_toolbox").rglob("*.py")) + list((REPO / "scripts").glob("*.py"))
     for p in files:
         if pat.search(p.read_text()):
             found.add(str(p.relative_to(REPO)))
@@ -585,7 +472,7 @@ def test_inventory_order_call_sites_are_all_audited():
 
 
 def test_inventory_client_has_exactly_two_mutating_methods():
-    src = (REPO / "src" / "clients" / "kalshi_client.py").read_text()
+    src = (REPO / "kalshi_toolbox" / "clients" / "kalshi_client.py").read_text()
     verbs = re.findall(r'"(POST|DELETE|PUT|PATCH)"', src)
     assert sorted(verbs) == ["DELETE", "POST"], verbs
     for name in ("amend_order", "batch_create_orders", "batch_cancel_orders"):
@@ -615,7 +502,7 @@ _PT_MARKET = {"status": "active", "yes_price": 60, "yes_bid_dollars": 0.60,
 
 
 async def _tracking_setup(wire, tmp_path, **kw):
-    from src.utils.database import DatabaseManager
+    from kalshi_toolbox.utils.database import DatabaseManager
     await _seed_live_row(tmp_path, **kw)
     wire.held["T-PT"] = "4.00"
     wire.markets["T-PT"] = dict(_PT_MARKET)
@@ -623,7 +510,7 @@ async def _tracking_setup(wire, tmp_path, **kw):
 
 
 async def test_run_tracking_default_sends_no_mutation_and_writes_nothing(wire, tmp_path):
-    from src.jobs.track import run_tracking
+    from kalshi_toolbox.jobs.track import run_tracking
     db = await _tracking_setup(wire, tmp_path)
     before = _dump(tmp_path)
     await run_tracking(db)
@@ -633,7 +520,7 @@ async def test_run_tracking_default_sends_no_mutation_and_writes_nothing(wire, t
 
 
 async def test_run_tracking_live_true_control_sells(wire, tmp_path):
-    from src.jobs.track import run_tracking
+    from kalshi_toolbox.jobs.track import run_tracking
     db = await _tracking_setup(wire, tmp_path)
     await run_tracking(db, live=True)
     assert [m for m, _ in wire.mutations] == ["POST"]
@@ -641,8 +528,8 @@ async def test_run_tracking_live_true_control_sells(wire, tmp_path):
 
 async def test_place_sell_limit_order_refuses_without_live(wire, tmp_path):
     """Lowest layer: a future caller that forgets the flag cannot send."""
-    from src.jobs.execute import place_sell_limit_order
-    from src.utils.database import Position
+    from kalshi_toolbox.jobs.execute import place_sell_limit_order
+    from kalshi_toolbox.utils.database import Position
     wire.held["T-A"] = "4.00"
     c = KalshiClient()
     pos = Position("T-A", "YES", 0.40, 4, datetime.now(), live=True, id=1)
@@ -661,7 +548,7 @@ async def test_place_sell_limit_order_refuses_without_live(wire, tmp_path):
                                 "no_bid_dollars": 0.78, "no_ask_dollars": 0.80}),
 ])
 async def test_profit_and_stop_helpers_default_paper(wire, tmp_path, helper, market):
-    import src.jobs.execute as ex_mod
+    import kalshi_toolbox.jobs.execute as ex_mod
     db = await _tracking_setup(wire, tmp_path)
     wire.markets["T-PT"] = dict(market)
     before = _dump(tmp_path)
@@ -685,8 +572,8 @@ async def test_profit_and_stop_helpers_default_paper(wire, tmp_path, helper, mar
                     "no_bid_dollars": 0.0}, {}, "market_resolution"),
 ])
 async def test_paper_run_leaves_db_byte_identical_and_sends_nothing(wire, tmp_path, name, market, pos_kw, reason):
-    import src.jobs.execute as ex_mod
-    from src.jobs.track import run_tracking
+    import kalshi_toolbox.jobs.execute as ex_mod
+    from kalshi_toolbox.jobs.track import run_tracking
     db = await _tracking_setup(wire, tmp_path, **pos_kw)
     wire.markets["T-PT"] = dict(market)
     before = _dump(tmp_path)

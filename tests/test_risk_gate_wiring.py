@@ -9,10 +9,10 @@ from unittest.mock import patch
 
 import pytest
 
-from src.clients.kalshi_client import KalshiAPIError, KalshiClient
-from src.config.settings import settings
-from src.risk import risk_governor as rg
-from src.risk.risk_governor import GovernorDecision, RiskGovernor, roll_state
+from kalshi_toolbox.clients.kalshi_client import KalshiAPIError, KalshiClient
+from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.risk import risk_governor as rg
+from kalshi_toolbox.risk.risk_governor import GovernorDecision, RiskGovernor, roll_state
 
 TICKER = "KXTEST-26OCT30"
 
@@ -50,7 +50,7 @@ def _real_governor(tmp_path, **kw):
                       halt_flag_path=str(tmp_path / "HALT"))
         return real(**kwargs)
 
-    return patch("src.risk.risk_governor.RiskGovernor", side_effect=factory)
+    return patch("kalshi_toolbox.risk.risk_governor.RiskGovernor", side_effect=factory)
 
 
 # ---- kill switch, end to end -------------------------------------------------
@@ -108,9 +108,9 @@ def test_governor_built_with_configured_daily_loss_and_module_drawdown(tmp_path)
         async def check(self):
             return ok
 
-    with patch("src.risk.risk_governor.RiskGovernor", Spy), \
+    with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor", Spy), \
          patch.object(settings.trading, "max_daily_loss_pct", 3.5), \
-         patch("src.config.settings.max_drawdown", 0.12):
+         patch("kalshi_toolbox.config.settings.max_drawdown", 0.12):
         _place(_client())
     assert seen["max_daily_loss_pct"] == 3.5
     assert seen["max_drawdown_pct"] == pytest.approx(12.0)
@@ -129,7 +129,7 @@ def test_buy_cost_exactly_at_cap_passes_and_one_cent_over_blocks():
     price_at_cap = int(round(cap_dollars / count * 100))  # cents per contract
     c = _client()
     from unittest.mock import AsyncMock
-    with patch("src.risk.risk_governor.RiskGovernor.check", new=AsyncMock(return_value=_ok(equity))):
+    with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor.check", new=AsyncMock(return_value=_ok(equity))):
         _place(c, count=count, price=price_at_cap)
         assert len(c.posts) == 1
         with pytest.raises(KalshiAPIError, match="POSITION_CAP"):
@@ -140,7 +140,7 @@ def test_buy_cost_exactly_at_cap_passes_and_one_cent_over_blocks():
 def test_position_cap_does_not_apply_to_sells():
     from unittest.mock import AsyncMock
     c = _client()
-    with patch("src.risk.risk_governor.RiskGovernor.check", new=AsyncMock(return_value=_ok(1_000))):
+    with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor.check", new=AsyncMock(return_value=_ok(1_000))):
         _place(c, action="sell", count=500, price=90)  # huge vs $10 equity; not a buy
     assert len(c.posts) == 1
 

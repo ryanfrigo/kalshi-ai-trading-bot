@@ -77,7 +77,7 @@ def extract_settled(mks) -> dict[str, dict]:
 
 async def pull_all(series_list) -> dict[str, dict[str, dict]]:
     """Fetch settled markets for each series once (uses the per-series cache)."""
-    from src.clients.kalshi_client import KalshiClient
+    from kalshi_toolbox.clients.kalshi_client import KalshiClient
     cache = load_cache()
     # empty cached results mean an earlier failed fetch: refetch them
     missing = [s for s in series_list if not cache.get(s)]

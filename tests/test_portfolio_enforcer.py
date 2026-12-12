@@ -1,4 +1,4 @@
-"""src/strategies/portfolio_enforcer.py: each block rule, its boundary, the blocked log and reports.
+"""kalshi_toolbox/strategies/portfolio_enforcer.py: each block rule, its boundary, the blocked log and reports.
 
 Nothing instantiates PortfolioEnforcer outside tests (tests/test_category_scorer.py pins that), so
 these tests describe a reference implementation, not a live gate. Every DB lives in tmp_path. No
@@ -13,8 +13,8 @@ import sqlite3
 
 import pytest
 
-from src.strategies import portfolio_enforcer as pe
-from src.strategies.portfolio_enforcer import BlockedTradeError, PortfolioEnforcer
+from kalshi_toolbox.strategies import portfolio_enforcer as pe
+from kalshi_toolbox.strategies.portfolio_enforcer import BlockedTradeError, PortfolioEnforcer
 
 NCAAB = "KXNCAAB-A"
 FED = "KXFED-A"

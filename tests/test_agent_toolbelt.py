@@ -4,7 +4,7 @@ cap_count caps an intended contract count so the order never exceeds the
 per-position equity cap or available cash — a hard backstop independent of
 whatever size the agent (or strategy) asks for.
 """
-from src.agent.toolbelt import _normalize_ticker, cap_count
+from kalshi_toolbox.agent.toolbelt import _normalize_ticker, cap_count
 
 
 def test_cap_count_allows_within_limits():
@@ -46,7 +46,7 @@ import json
 
 import pytest
 
-from src.agent.toolbelt import place_guarded_order
+from kalshi_toolbox.agent.toolbelt import place_guarded_order
 
 
 class _Decision:
@@ -370,7 +370,7 @@ def test_position_fp_wins_over_legacy_position(tmp_path):
 # fill_count: v2 fill_count_fp, legacy fill_count fallback, including an order
 # recovered by client_order_id after an ambiguous POST
 # ---------------------------------------------------------------------------
-from src.agent.toolbelt import close_position
+from kalshi_toolbox.agent.toolbelt import close_position
 
 
 class _FillClient(_MarketClient):
@@ -410,7 +410,7 @@ def test_fill_count_reads_fp_then_legacy(tmp_path, order, expected):
 
 class _UnknownClient(_FillClient):
     async def place_order(self, **kw):
-        from src.clients.kalshi_client import KalshiOrderOutcomeUnknown
+        from kalshi_toolbox.clients.kalshi_client import KalshiOrderOutcomeUnknown
         self.placed.append(kw)
         raise KalshiOrderOutcomeUnknown("outcome unknown; not resent")
 
@@ -442,7 +442,7 @@ def test_outcome_unknown_is_reported_not_raised(tmp_path):
 
 
 def _raising_journal(monkeypatch):
-    import src.agent.journal as journal_mod
+    import kalshi_toolbox.agent.journal as journal_mod
 
     def boom(*_a, **_k):
         raise OSError("disk full")

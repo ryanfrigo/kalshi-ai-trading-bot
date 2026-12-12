@@ -5,11 +5,11 @@ The record exists so the order is not invisible, but it may never have reached
 the book: it must not earn an outcome, enter calibration, edge or the policy
 corpus, or hide a real settlement on its ticker. Pure, in-memory fixtures.
 """
-from src.agent.edge import edge_report
-from src.agent.journal import reconcile_fills
-from src.agent.learnings import calibration_table, edge_breakdown, reconcile_outcomes
-from src.agent.pending import _resolve_one
-from src.agent.policy import build_settled_records
+from kalshi_toolbox.agent.edge import edge_report
+from kalshi_toolbox.agent.journal import reconcile_fills
+from kalshi_toolbox.agent.learnings import calibration_table, edge_breakdown, reconcile_outcomes
+from kalshi_toolbox.agent.pending import _resolve_one
+from kalshi_toolbox.agent.policy import build_settled_records
 
 
 def _rec(ticker, pending=False):

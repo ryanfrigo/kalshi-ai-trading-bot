@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-import src.mcp_server as server
+import kalshi_toolbox.mcp_server as server
 
 
 # ---------------------------------------------------------------------------
@@ -69,13 +69,13 @@ def patched_client():
     """Patch KalshiClient so no network/credentials are needed; close() is async."""
     fake = AsyncMock()
     fake.close = AsyncMock()
-    with patch("src.clients.kalshi_client.KalshiClient", return_value=fake):
+    with patch("kalshi_toolbox.clients.kalshi_client.KalshiClient", return_value=fake):
         yield fake
 
 
 async def test_trade_default_is_dry_run(patched_client):
     """trade() with no confirm must call place_guarded_order with dry=True."""
-    with patch("src.agent.toolbelt.place_guarded_order", new=AsyncMock(
+    with patch("kalshi_toolbox.agent.toolbelt.place_guarded_order", new=AsyncMock(
         return_value={"ok": True, "dry": True})) as pgo:
         await server.trade(ticker="KXTEST", side="yes", count=5)
 
@@ -85,7 +85,7 @@ async def test_trade_default_is_dry_run(patched_client):
 
 async def test_trade_confirm_true_places_live(patched_client):
     """Only confirm=True flips the guarded call to a live (dry=False) order."""
-    with patch("src.agent.toolbelt.place_guarded_order", new=AsyncMock(
+    with patch("kalshi_toolbox.agent.toolbelt.place_guarded_order", new=AsyncMock(
         return_value={"ok": True, "dry": False})) as pgo:
         await server.trade(ticker="KXTEST", side="yes", count=5, confirm=True)
 
@@ -97,7 +97,7 @@ async def test_trade_routes_through_guarded_function_only(patched_client):
     """The MCP trade tool must NOT call client.place_order directly — it must go
     through place_guarded_order (the governor + cap gate). Even in dry mode the
     raw order path stays untouched."""
-    with patch("src.agent.toolbelt.place_guarded_order", new=AsyncMock(
+    with patch("kalshi_toolbox.agent.toolbelt.place_guarded_order", new=AsyncMock(
         return_value={"ok": True, "dry": True})) as pgo:
         await server.trade(ticker="KXTEST", side="no", count=3)
 
@@ -107,7 +107,7 @@ async def test_trade_routes_through_guarded_function_only(patched_client):
 
 
 async def test_close_default_is_dry_run(patched_client):
-    with patch("src.agent.toolbelt.close_position", new=AsyncMock(
+    with patch("kalshi_toolbox.agent.toolbelt.close_position", new=AsyncMock(
         return_value={"ok": True, "dry": True})) as cp:
         await server.close(ticker="KXTEST")
 
@@ -116,7 +116,7 @@ async def test_close_default_is_dry_run(patched_client):
 
 
 async def test_close_confirm_true_places_live(patched_client):
-    with patch("src.agent.toolbelt.close_position", new=AsyncMock(
+    with patch("kalshi_toolbox.agent.toolbelt.close_position", new=AsyncMock(
         return_value={"ok": True, "dry": False})) as cp:
         await server.close(ticker="KXTEST", confirm=True)
 
@@ -127,7 +127,7 @@ async def test_close_confirm_true_places_live(patched_client):
 async def test_brief_is_read_only_passthrough(patched_client):
     """A read-only tool forwards the underlying function's JSON unchanged and
     closes the client."""
-    with patch("src.agent.toolbelt.account_brief", new=AsyncMock(
+    with patch("kalshi_toolbox.agent.toolbelt.account_brief", new=AsyncMock(
         return_value={"equity": 123.45, "positions": []})) as ab:
         out = await server.brief()
 

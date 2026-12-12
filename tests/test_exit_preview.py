@@ -13,8 +13,8 @@ import httpx
 import pytest
 
 from scripts import exit_preview as ep
-from src.clients.kalshi_client import KalshiClient
-from src.utils.database import DatabaseManager, Position
+from kalshi_toolbox.clients.kalshi_client import KalshiClient
+from kalshi_toolbox.utils.database import DatabaseManager, Position
 
 pytestmark = pytest.mark.asyncio
 
@@ -88,7 +88,7 @@ def wire():
 
     with patch.object(KalshiClient, "_load_private_key", lambda self: None), \
          patch.object(KalshiClient, "_sign_request", lambda self, *a: "sig"), \
-         patch("src.clients.kalshi_client.asyncio.sleep", AsyncMock()):
+         patch("kalshi_toolbox.clients.kalshi_client.asyncio.sleep", AsyncMock()):
         yield log, factory
 
 

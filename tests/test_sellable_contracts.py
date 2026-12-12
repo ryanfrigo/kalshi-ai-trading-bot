@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.jobs.execute import _sellable_contracts
+from kalshi_toolbox.jobs.execute import _sellable_contracts
 
 _UNSET = object()
 

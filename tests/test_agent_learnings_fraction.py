@@ -5,7 +5,7 @@ not truncate them to an int. Pure-function tests (no network, no IO).
 """
 import pytest
 
-from src.agent.learnings import _pnl_from_my_side
+from kalshi_toolbox.agent.learnings import _pnl_from_my_side
 
 
 def test_fractional_count_win():

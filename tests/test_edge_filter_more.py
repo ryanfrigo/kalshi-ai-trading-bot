@@ -1,14 +1,14 @@
-"""src/utils/edge_filter.py: edge/EV math, fees, side symmetry, thresholds, bad inputs.
+"""kalshi_toolbox/utils/edge_filter.py: edge/EV math, fees, side symmetry, thresholds, bad inputs.
 
 Pure functions: no network, no Kalshi client, no credentials. The one test that
 drives a caller (portfolio/immediate.py) gives it a recording fake that raises if
 any order method is called, and asserts nothing was called.
 
 Who calls EdgeFilter (grep):
-  * src/jobs/decide.py:336-360       make_decision_for_market -> `cli.py run` (BeastModeBot).
+  * kalshi_toolbox/jobs/decide.py:336-360       make_decision_for_market -> `cli.py run` (TradingBot).
                                      LIVE on the `run` path.
-  * src/strategies/portfolio/immediate.py:89,148  `cli.py run` via unified_trading_system.
-  * src/strategies/market_making.py:164           `cli.py run` via unified_trading_system.
+  * kalshi_toolbox/strategies/portfolio/immediate.py:89,148  `cli.py run` via unified_trading_system.
+  * kalshi_toolbox/strategies/market_making.py:164           `cli.py run` via unified_trading_system.
   * NOT on `cli.py daily`: cmd_daily -> RiskGovernor -> SafeCompounder, which has its own math
     and never imports edge_filter.
   * filter_opportunities / get_edge_summary / the module-level helpers have no caller.
@@ -17,14 +17,13 @@ Strict xfails pin real defects; each reason is file:line plus a concrete example
 bug is fixed the xfail flips to XPASS(strict) and fails: delete the marker then.
 """
 import math
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from src.config.settings import settings
-from src.utils.edge_filter import (
+from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.utils.edge_filter import (
     EdgeFilter,
     EdgeFilterResult,
     calculate_edge,
@@ -32,9 +31,9 @@ from src.utils.edge_filter import (
     passes_edge_filter,
 )
 
+from kalshi_toolbox.utils.fees import taker_fee
+
 REPO = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO / "scripts"))
-from aaa_pricer import taker_fee_order, taker_fee_per_contract  # noqa: E402
 
 NAN = float("nan")
 EF = EdgeFilter
@@ -60,27 +59,31 @@ def order_fee_dollars(count: int, price_cents: int) -> float:
     (1, 5, 0.01),       # 0.3325c -> 1c
     (100, 5, 0.34),     # 33.25c -> 34c
 ])
-def test_hand_fee_reference_matches_aaa_pricer_order_level(count, cents, expected):
+def test_hand_fee_reference_matches_taker_fee(count, cents, expected):
     assert order_fee_dollars(count, cents) == pytest.approx(expected)
-    assert taker_fee_order(count, cents / 100) == pytest.approx(expected)
+    assert taker_fee(count, cents / 100) == pytest.approx(expected)
 
 
-def test_per_contract_rounding_overstates_and_is_confined_to_scripts():
-    """Issue #102. 100 contracts @50c really cost $1.75; per-contract rounding says $2.00."""
-    assert order_fee_dollars(100, 50) == pytest.approx(1.75)
-    assert taker_fee_per_contract(0.50) * 100 == pytest.approx(2.00)
-    # Flag any per-contract rounding in src/: nothing under src/ may use it.
-    offenders = []
-    for path in (REPO / "src").rglob("*.py"):
-        text = path.read_text()
-        if "taker_fee_per_contract" in text or "aaa_pricer" in text:
-            offenders.append(str(path.relative_to(REPO)))
-    assert offenders == [], f"per-contract fee rounding leaked into src: {offenders}"
+@pytest.mark.parametrize("count,price", [(NAN, 0.5), (1, NAN), (-1, 0.5), (1, -0.01), (1, 1.01)])
+def test_taker_fee_rejects_bad_inputs(count, price):
+    with pytest.raises(ValueError):
+        taker_fee(count, price)
 
 
-def test_src_has_no_fee_model_at_all():
+@pytest.mark.parametrize("count,price", [(0, 0.5), (10, 0.0), (10, 1.0)])
+def test_taker_fee_is_zero_at_the_rails(count, price):
+    assert taker_fee(count, price) == 0.0
+
+
+def test_taker_fee_rounds_once_per_order_not_per_contract():
+    """Issue #102. 100 contracts @50c cost $1.75; per-contract rounding would say $2.00."""
+    assert taker_fee(100, 0.50) == pytest.approx(1.75)
+    assert taker_fee(1, 0.50) * 100 == pytest.approx(2.00)
+
+
+def test_edge_filter_has_no_fee_model():
     """Records the gap the fee xfail below depends on: edge_filter never sees a fee."""
-    src = (REPO / "src/utils/edge_filter.py").read_text().lower()
+    src = (REPO / "kalshi_toolbox/utils/edge_filter.py").read_text().lower()
     assert "fee" not in src
 
 
@@ -198,7 +201,7 @@ def test_module_helpers_use_default_confidence_0_7():
 
 
 @pytest.mark.xfail(strict=True, reason=(
-    "src/utils/edge_filter.py:97 `edge_percentage > required_edge - 0.001`: the 'floating point' "
+    "kalshi_toolbox/utils/edge_filter.py:97 `edge_percentage > required_edge - 0.001`: the 'floating point' "
     "tolerance is 0.1 point (float noise is ~1e-16), so conf 0.8 with a 2.95% edge passes a 3% "
     "rule; at conf 0.5999 a 7.95% edge passes the 8% rule."))
 def test_edge_just_under_threshold_is_rejected():
@@ -206,7 +209,7 @@ def test_edge_just_under_threshold_is_rejected():
 
 
 @pytest.mark.xfail(strict=True, reason=(
-    "src/utils/edge_filter.py:40,87: MIN_EDGE_REQUIREMENT=4% is declared but never read; "
+    "kalshi_toolbox/utils/edge_filter.py:40,87: MIN_EDGE_REQUIREMENT=4% is declared but never read; "
     "HIGH_CONFIDENCE_EDGE=3% lets conf 0.9 trade a 3.0% edge, under the stated 4% minimum."))
 def test_nothing_passes_below_the_declared_minimum_edge():
     r = EF.calculate_edge(0.53, 0.50, 0.9)
@@ -225,17 +228,17 @@ def test_edge_filter_confidence_floor_agrees_with_settings():
 
 
 @pytest.mark.xfail(strict=True, reason=(
-    "src/config/settings.py:201 min_trade_edge=0.08 is not honoured: edge_filter.py:40-43 trade at "
+    "kalshi_toolbox/config/settings.py:201 min_trade_edge=0.08 is not honoured: edge_filter.py:40-43 trade at "
     "3-8% depending on confidence, and min_trade_edge has no reader anywhere in src."))
 def test_edge_filter_never_trades_below_settings_min_trade_edge():
-    import src.config.settings as s
+    import kalshi_toolbox.config.settings as s
     r = EF.calculate_edge(0.53, 0.50, 0.9)
     assert not r.passes_filter or r.edge_percentage >= s.min_trade_edge
 
 
 def test_immediate_path_passes_settings_liquidity_and_expiry_limits_to_the_filter(monkeypatch):
     import asyncio
-    from src.strategies.portfolio import immediate
+    from kalshi_toolbox.strategies.portfolio import immediate
 
     seen = {}
 
@@ -276,7 +279,7 @@ def test_gross_edge_at_threshold_is_below_threshold_net_of_order_fee():
 
 
 @pytest.mark.xfail(strict=True, reason=(
-    "src/utils/edge_filter.py:93-101: edge is gross of Kalshi's taker fee. 100 contracts @50c, "
+    "kalshi_toolbox/utils/edge_filter.py:93-101: edge is gross of Kalshi's taker fee. 100 contracts @50c, "
     "AI 53% conf 0.8: gross 3.0% passes, but fee $1.75 (1.75c/contract) leaves a 1.25% net edge, "
     "under the 3% rule. EdgeFilter takes no price/count so it cannot be fee-aware."))
 def test_edge_is_fee_aware():
@@ -464,7 +467,7 @@ def test_edge_summary_math():
 
 
 @pytest.mark.xfail(strict=True, reason=(
-    "src/utils/edge_filter.py:217 empty summary uses keys total/passed, the non-empty one uses "
+    "kalshi_toolbox/utils/edge_filter.py:217 empty summary uses keys total/passed, the non-empty one uses "
     "total_opportunities/passed_filter: a caller reading ['passed_filter'] KeyErrors on no data."))
 def test_edge_summary_has_the_same_keys_when_empty():
     assert set(EF.get_edge_summary([])) >= {"total_opportunities", "passed_filter"}

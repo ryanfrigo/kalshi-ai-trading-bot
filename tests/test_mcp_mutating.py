@@ -1,6 +1,6 @@
 """End-to-end audit of the MCP server's two mutating tools, ``trade`` and ``close``.
 
-Every test calls the real MCP tool function (``src.mcp_server.trade`` / ``close`` /
+Every test calls the real MCP tool function (``kalshi_toolbox.mcp_server.trade`` / ``close`` /
 the read-only tools) with a REAL KalshiClient whose httpx client talks to an
 in-memory fake exchange (``httpx.MockTransport``). Nothing leaves the process.
 The full stack under test is:
@@ -27,9 +27,9 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
-import src.mcp_server as server
-from src.clients import kalshi_client as kc_mod
-from src.clients.kalshi_client import KalshiAPIError, KalshiClient
+import kalshi_toolbox.mcp_server as server
+from kalshi_toolbox.clients import kalshi_client as kc_mod
+from kalshi_toolbox.clients.kalshi_client import KalshiAPIError, KalshiClient
 
 pytestmark = pytest.mark.asyncio
 
@@ -126,7 +126,7 @@ def ex(tmp_path, monkeypatch):
          patch.object(KalshiClient, "place_order", traced_place), \
          patch.object(KalshiClient, "cancel_order", AsyncMock(side_effect=AssertionError("cancel"))), \
          patch.object(kc_mod, "KalshiClient", factory), \
-         patch("src.clients.kalshi_client.asyncio.sleep", AsyncMock()):
+         patch("kalshi_toolbox.clients.kalshi_client.asyncio.sleep", AsyncMock()):
         yield exchange
     assert exchange.bypass == [], f"non-GET sent outside KalshiClient.place_order: {exchange.bypass}"
 
@@ -138,7 +138,7 @@ def _halt_flag(reason="operator stop"):
 
 
 def _governor_state(sod_cents, peak_cents=None):
-    from src.risk.risk_governor import DEFAULT_STATE_PATH
+    from kalshi_toolbox.risk.risk_governor import DEFAULT_STATE_PATH
     p = Path(DEFAULT_STATE_PATH)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps({
@@ -220,7 +220,7 @@ async def test_daily_loss_between_client_and_toolbelt_limits_is_blocked_by_clien
 async def test_corrupt_governor_state_blocks_trade(ex):
     p = Path("data/runtime")
     p.mkdir(parents=True, exist_ok=True)
-    from src.risk.risk_governor import DEFAULT_STATE_PATH
+    from kalshi_toolbox.risk.risk_governor import DEFAULT_STATE_PATH
     Path(DEFAULT_STATE_PATH).write_text("{not json")
     out = await server.trade(ticker="T-A", side="yes", count=1, confirm=True)
     assert out["reason"] == "governor_halted" and ex.posts == []
@@ -557,7 +557,7 @@ def test_toolbelt_mutating_calls_are_place_order_only():
     """In the toolbelt, the only mutating client call is place_order, and there is
     no POST/DELETE/PUT through the raw request helper."""
     import ast
-    import src.agent.toolbelt as tb
+    import kalshi_toolbox.agent.toolbelt as tb
     src_text = Path(tb.__file__).read_text()
     tree = ast.parse(src_text)
     calls = [n.func.attr for n in ast.walk(tree)
@@ -590,7 +590,7 @@ async def test_read_only_tools_send_only_gets_and_never_touch_the_order_path(ex,
     import sqlite3
     ex.positions["T-A"] = "3.00"
     # history reads <repo>/trading_system.db relative to the module file: point it at tmp
-    fake_src = tmp_path / "repo" / "src"
+    fake_src = tmp_path / "repo" / "kalshi_toolbox"
     fake_src.mkdir(parents=True)
     db = tmp_path / "repo" / "trading_system.db"
     con = sqlite3.connect(db)
@@ -669,7 +669,7 @@ async def test_override_policy_lifts_the_block_but_not_the_cap_or_halt(ex):
 # ---------------------------------------------------------------------------
 
 async def test_place_guarded_order_with_no_dry_argument_sends_zero_posts(ex):
-    from src.agent.toolbelt import place_guarded_order
+    from kalshi_toolbox.agent.toolbelt import place_guarded_order
     out = await server._with_client(lambda c: place_guarded_order(
         c, ticker="T-A", side="yes", count=10))
     assert out["ok"] is True and out["dry"] is True and out["journaled"] is False
@@ -677,7 +677,7 @@ async def test_place_guarded_order_with_no_dry_argument_sends_zero_posts(ex):
 
 
 async def test_close_position_with_no_dry_argument_sends_zero_posts(ex):
-    from src.agent.toolbelt import close_position
+    from kalshi_toolbox.agent.toolbelt import close_position
     ex.positions["T-A"] = "10.00"
     out = await server._with_client(lambda c: close_position(c, ticker="T-A"))
     assert out["ok"] is True and out["dry"] is True and out["journaled"] is False
@@ -697,7 +697,7 @@ async def test_learnings_dry_previews_then_not_dry_writes_once(ex, tmp_path):
             "no_total_cost_dollars": "0.50", "revenue": 0, "settled_time": "2026-01-02T00:00:00Z"}
            for t in tickers]
 
-    with patch("src.agent.settle.fetch_settlements", AsyncMock(return_value=raw)):
+    with patch("kalshi_toolbox.agent.settle.fetch_settlements", AsyncMock(return_value=raw)):
         dry = await server.learnings()
         assert dry["dry"] is True and dry["reconciled"] == 5
         assert dry["new_learnings"]

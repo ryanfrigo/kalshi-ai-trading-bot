@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read-only preview of the next run_tracking pass. Run it before `cli.py run --live`.
 
-It runs the real src.jobs.track.run_tracking (profit-take, stop-loss, the
+It runs the real kalshi_toolbox.jobs.track.run_tracking (profit-take, stop-loss, the
 should_exit_position exits and the sellable guard) against two stand-ins:
 
 - a client that forwards only GET reads. place_order is recorded and never
@@ -39,11 +39,11 @@ import structlog
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src.agent.journal import DEFAULT_JOURNAL_PATH, load_journal  # noqa: E402
-from src.jobs import execute as execute_mod  # noqa: E402
-from src.jobs import track as track_mod  # noqa: E402
-from src.utils.database import DatabaseManager  # noqa: E402
-from src.utils.market_prices import get_market_prices  # noqa: E402
+from kalshi_toolbox.agent.journal import DEFAULT_JOURNAL_PATH, load_journal  # noqa: E402
+from kalshi_toolbox.jobs import execute as execute_mod  # noqa: E402
+from kalshi_toolbox.jobs import track as track_mod  # noqa: E402
+from kalshi_toolbox.utils.database import DatabaseManager  # noqa: E402
+from kalshi_toolbox.utils.market_prices import get_market_prices  # noqa: E402
 
 NOT_SENT_ID = "PREVIEW-NOT-SENT"
 ORDERS_PATH = "/trade-api/v2/portfolio/orders"
@@ -406,7 +406,7 @@ async def run(db_path: str, journal_path: str, client_factory=None) -> int:
         print(f"No database at {db_path}; pass --db.", file=sys.stderr)
         return 2
     if client_factory is None:
-        from src.clients.kalshi_client import KalshiClient
+        from kalshi_toolbox.clients.kalshi_client import KalshiClient
         client_factory = KalshiClient
     client = ReadOnlyClient(client_factory())
     db = ReadOnlyDB(db_path)
