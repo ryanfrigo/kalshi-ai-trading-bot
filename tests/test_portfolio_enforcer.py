@@ -28,7 +28,7 @@ def db_path(tmp_path):
 
 @pytest.fixture
 async def enforcer(db_path):
-    e = PortfolioEnforcer(db_path, portfolio_value=1000.0)
+    e = PortfolioEnforcer(db_path, portfolio_value=1000.0, max_position_pct=0.03)
     await e.initialize()
     return e
 
@@ -175,7 +175,7 @@ async def test_constructor_limits_are_used(db_path):
 
 async def test_zero_portfolio_value_runs_only_the_score_check(db_path):
     """portfolio_value defaults to 0, and every size rule is guarded on it being positive."""
-    e = PortfolioEnforcer(db_path)
+    e = PortfolioEnforcer(db_path, max_position_pct=0.03)
     await e.initialize()
     allowed, _ = await e.check_trade(
         NCAAB, "no", 1_000_000.0, current_positions={"KXNCAAB-B": 1_000_000.0}
@@ -189,7 +189,7 @@ async def test_max_drawdown_pct_is_stored_but_changes_no_decision(db_path):
     """The module docstring says so; a drawdown check added later should fail this and update it."""
     results = []
     for pct in (0.0, 0.15):
-        e = PortfolioEnforcer(db_path, portfolio_value=1000.0, max_drawdown_pct=pct)
+        e = PortfolioEnforcer(db_path, portfolio_value=1000.0, max_drawdown_pct=pct, max_position_pct=0.03)
         await e.initialize()
         assert e.max_drawdown_pct == pct
         results.append(await e.check_trade(NCAAB, "no", 5.0))
@@ -317,7 +317,7 @@ async def test_a_failed_log_write_still_refuses_the_trade(enforcer, db_path, cap
 
 
 def test_format_blocked_report_renders_session_and_rows(db_path):
-    report = PortfolioEnforcer(db_path).format_blocked_report({
+    report = PortfolioEnforcer(db_path, max_position_pct=0.03).format_blocked_report({
         "session_blocked": 1,
         "session_allowed": 3,
         "session_block_rate": 0.25,
@@ -329,9 +329,30 @@ def test_format_blocked_report_renders_session_and_rows(db_path):
 
 
 def test_format_blocked_report_with_no_rows(db_path):
-    report = PortfolioEnforcer(db_path).format_blocked_report({
+    report = PortfolioEnforcer(db_path, max_position_pct=0.03).format_blocked_report({
         "session_blocked": 0,
         "session_allowed": 0,
         "session_block_rate": 0.0,
     })
     assert "0 blocked / 0 checked (0% block rate)" in report
+
+
+# --- Issue #99: the position cap is required and keyword-only ---
+
+
+def test_max_position_pct_has_no_default_and_is_keyword_only():
+    import inspect
+    param = inspect.signature(PortfolioEnforcer.__init__).parameters["max_position_pct"]
+    assert param.default is inspect.Parameter.empty
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY
+
+
+def test_constructing_without_max_position_pct_raises(db_path):
+    with pytest.raises(TypeError):
+        PortfolioEnforcer(db_path, portfolio_value=1000.0)
+
+
+def test_positional_args_cannot_bind_to_the_cap(db_path):
+    # db_path, portfolio_value, max_drawdown_pct, then a stray positional: refused, not misbound.
+    with pytest.raises(TypeError):
+        PortfolioEnforcer(db_path, 1000.0, 0.15, 0.10)
