@@ -55,7 +55,7 @@ async def test_get_events_omits_unset_filters():
 
 
 def test_examples_exist():
-    assert len(EXAMPLES) == 5
+    assert len(EXAMPLES) == 6
 
 
 @pytest.mark.parametrize("path", EXAMPLES, ids=lambda p: p.name)
@@ -68,13 +68,34 @@ def test_example_parses_and_imports_only_real_names(path):
                 assert hasattr(module, alias.name), f"{path.name}: {node.module}.{alias.name}"
 
 
-def test_only_the_guarded_order_example_can_place_an_order():
+def test_examples_that_place_orders_default_to_a_dry_run():
+    placers = set()
     for path in EXAMPLES:
         text = path.read_text()
         assert ".place_order(" not in text and ".cancel_order(" not in text, path.name
         if "place_guarded_order(" in text:
-            assert path.name == "03_guarded_order.py"
-            assert "dry=not args.live" in text
+            placers.add(path.name)
+            assert 'add_argument("--live", action="store_true"' in text, path.name
+            assert text.count("place_guarded_order(") == 1, path.name
+            assert "dry=not args.live" in text or "dry=not live" in text, path.name
+    assert placers == {"03_guarded_order.py", "06_custom_bot.py"}
+
+
+def test_custom_bot_decide_rule(monkeypatch):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("custom_bot", REPO / "examples" / "06_custom_bot.py")
+    bot = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bot)
+
+    cheap_yes = bot.decide("T", {"yes_ask": 0.04, "no_ask": 0.97}, 0.20)
+    assert cheap_yes["side"] == "yes" and cheap_yes["price"] == 0.04 and cheap_yes["est_prob"] == 0.20
+    cheap_no = bot.decide("T", {"yes_ask": 0.60, "no_ask": 0.42}, 0.30)
+    assert cheap_no["side"] == "no" and cheap_no["est_prob"] == pytest.approx(0.70)
+    assert bot.decide("T", {"yes_ask": 0.52, "no_ask": 0.50}, 0.50) is None      # no edge
+    assert bot.decide("T", {"yes_ask": None, "no_ask": None}, 0.50) is None      # empty book
+    assert bot.parse_watchlist(["kxa-1=0.1"]) == {"KXA-1": 0.1}
+    with pytest.raises(SystemExit):
+        bot.parse_watchlist(["KXA-1=2"])
 
 
 def test_readme_cli_commands_exist():

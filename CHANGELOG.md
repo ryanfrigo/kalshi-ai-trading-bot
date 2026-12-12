@@ -2,6 +2,14 @@
 
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-12-12
+
+### Added
+- `examples/06_custom_bot.py`: a complete custom bot in one file (loop, governor check, a `decide` rule to replace, guarded orders; dry run unless `--live`).
+
+### Changed
+- The README leads with the bot again: run a shipped strategy first, then build your own on the toolbox.
+
 ## [3.0.1] - 2026-12-12
 
 ### Fixed
