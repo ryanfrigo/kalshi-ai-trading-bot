@@ -23,14 +23,14 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 
 FAMILY = {
-    "KXDIESEL": "aaa_diesel", "KXDIESELMON": "aaa_diesel", "KXDIESELW": "aaa_diesel",
-    "KXAAAGAS": "aaa_gas", "KXRAIN": "weather", "KXHIGH": "weather",
-    "KXTRUMP": "trump_say", "KXTRUTHSOCIAL": "trump_say", "KXNOBEL": "nobel",
-    "KXSTATELEG": "elections", "KXANTHSHARE": "orshare", "KXOPENSHARE": "orshare",
-    "KXDEEPSHARE": "orshare", "KXXIAOMISHARE": "orshare", "KXTOKENUSE": "orshare",
-    "KXGOOGSHARE": "orshare", "KXMISTRALSHARE": "orshare", "KXZAISHARE": "orshare",
-    "KXBABASHARE": "orshare", "KXTENCENTSHARE": "orshare",
-    "KXA100MS": "ornn", "KXALIENS": "paranormal", "KXSCOTUS": "legal",
+    "KXDIESEL": "diesel", "KXDIESELMON": "diesel", "KXDIESELW": "diesel",
+    "KXAAAGAS": "gasoline", "KXRAIN": "weather", "KXHIGH": "weather",
+    "KXTRUMP": "mentions", "KXTRUTHSOCIAL": "mentions", "KXNOBEL": "nobel",
+    "KXSTATELEG": "elections", "KXANTHSHARE": "ai_market_share", "KXOPENSHARE": "ai_market_share",
+    "KXDEEPSHARE": "ai_market_share", "KXXIAOMISHARE": "ai_market_share", "KXTOKENUSE": "ai_market_share",
+    "KXGOOGSHARE": "ai_market_share", "KXMISTRALSHARE": "ai_market_share", "KXZAISHARE": "ai_market_share",
+    "KXBABASHARE": "ai_market_share", "KXTENCENTSHARE": "ai_market_share",
+    "KXA100MS": "gpu_compute", "KXALIENS": "paranormal", "KXSCOTUS": "legal",
     "OAIAGI": "ai_milestones", "KXLLM": "ai_milestones", "KXPS": "ai_milestones",
 }
 
