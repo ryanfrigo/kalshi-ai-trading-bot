@@ -23,7 +23,7 @@ The repo is now a toolbox. This release breaks imports and removes commands.
 - `cli.py run --beast`, `cli.py dashboard`, `cli.py backtest` (a placeholder) and `cli.py verify --jev`.
 - The Streamlit and terminal dashboards, the LLM performance analyzers and their scripts.
 - `experimental/` (multi-agent scaffolding and the quick-flip strategy).
-- Market-specific research scripts and their data (`scripts/aaa_*`, `ornn_*`, `orshare_*`, `weather_*`, `scalp_*`) and the matching docs.
+- Market-specific research scripts and their data (`scripts/aaa_*`, `ornn_*`, `orshare_*`, `weather_*`, `jev_*`, `scalp_*`) and the matching docs.
 - Published account results and status pages under `docs/`.
 
 ## [2.0.1] - 2026-06-12
