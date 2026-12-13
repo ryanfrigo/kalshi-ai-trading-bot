@@ -485,12 +485,14 @@ def test_inventory_only_run_daily_sh_opts_in_to_live_and_only_on_explicit_arg():
     for p in list((REPO / "deploy").rglob("*")) + list((REPO / "scripts").glob("*.sh")):
         if p.is_file() and "--live" in p.read_text(errors="ignore"):
             hits.append(str(p.relative_to(REPO)))
-    # run_daily.sh emits --live only when KALSHI_DAILY_MODE=live (default dry).
-    assert hits == ["scripts/run_daily.sh"], hits
-    sh = (REPO / "scripts" / "run_daily.sh").read_text()
-    assert re.search(r'if \[ "\$MODE" = "live" \]; then\s+FLAG="--live"', sh)
-    # the wrapper's own switch is the KALSHI_DAILY_MODE env var, and its default is dry
-    assert 'MODE="${KALSHI_DAILY_MODE:-dry}"' in sh, "default MODE changed: re-audit"
+    # Both wrappers emit --live only when KALSHI_DAILY_MODE=live (default dry).
+    assert sorted(hits) == ["deploy/docker/start.sh", "scripts/run_daily.sh"], hits
+    for wrapper in hits:
+        sh = (REPO / wrapper).read_text()
+        assert re.search(r'if \[ "\$MODE" = "live" \]; then\s+FLAG="--live"', sh), wrapper
+        assert sh.count("--live") == 1, wrapper
+        # the wrapper's own switch is the KALSHI_DAILY_MODE env var, and its default is dry
+        assert 'MODE="${KALSHI_DAILY_MODE:-dry}"' in sh, f"{wrapper}: default MODE changed: re-audit"
 
 
 # --------------------------------------------------------------------------
