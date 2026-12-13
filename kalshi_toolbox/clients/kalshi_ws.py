@@ -7,7 +7,6 @@ incoming messages to registered callbacks and/or the global EventBus.
 """
 
 import asyncio
-import base64
 import json
 import os
 import time
@@ -18,8 +17,7 @@ from typing import Any, Callable, Coroutine, Dict, List, Optional, Set
 
 import websockets
 import websockets.exceptions
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding
+from cryptography.hazmat.primitives import serialization
 
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.events.event_bus import (
@@ -185,7 +183,7 @@ class KalshiWebSocket(TradingLoggerMixin):
     # ------------------------------------------------------------------
 
     def _load_private_key(self) -> None:
-        """Load the RSA private key: the file if it exists, else KALSHI_PRIVATE_KEY."""
+        """Load the private key: the file if it exists, else KALSHI_PRIVATE_KEY."""
         from kalshi_toolbox.clients.kalshi_client import read_private_key_pem
 
         self._private_key = serialization.load_pem_private_key(
@@ -195,21 +193,14 @@ class KalshiWebSocket(TradingLoggerMixin):
 
     def _sign(self, timestamp: str, method: str, path: str) -> str:
         """
-        Produce a base64-encoded RSA PSS signature.
+        Produce a base64-encoded signature (Ed25519 or RSA-PSS, by key type).
 
         The message format is ``timestamp + method + path`` matching the Kalshi
         REST authentication scheme.
         """
-        message = (timestamp + method.upper() + path).encode("utf-8")
-        signature = self._private_key.sign(
-            message,
-            padding.PSS(
-                mgf=padding.MGF1(hashes.SHA256()),
-                salt_length=padding.PSS.DIGEST_LENGTH,
-            ),
-            hashes.SHA256(),
-        )
-        return base64.b64encode(signature).decode("utf-8")
+        from kalshi_toolbox.clients.kalshi_client import sign_text
+
+        return sign_text(self._private_key, timestamp + method.upper() + path)
 
     def _build_auth_headers(self) -> Dict[str, str]:
         """Build the three authentication headers required by the WS endpoint."""

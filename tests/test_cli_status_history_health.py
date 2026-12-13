@@ -271,16 +271,25 @@ def test_health_missing_env_file_fails(health_env, capsys):
     assert "1 issue(s) need attention" in out
 
 
-@pytest.mark.parametrize("var,placeholder", [
-    ("KALSHI_API_KEY", "your_kalshi_api_key_here"),
-    ("OPENROUTER_API_KEY", "your_openrouter_api_key_here"),
-])
-def test_health_rejects_the_template_placeholder_and_an_empty_key(health_env, monkeypatch, capsys, var, placeholder):
-    for value in (placeholder, ""):
-        monkeypatch.setenv(var, value)
+def test_health_rejects_the_template_placeholder_and_an_empty_key(health_env, monkeypatch, capsys):
+    for value in ("your_kalshi_api_key_here", ""):
+        monkeypatch.setenv("KALSHI_API_KEY", value)
         with pytest.raises(SystemExit):
             cli.cmd_health(NS())
-        assert f"[FAIL] {var} is missing or placeholder" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "[FAIL] KALSHI_API_KEY is missing or placeholder" in out
+        assert "kalshi-bot setup" in out
+
+
+def test_health_passes_without_the_optional_openrouter_key(health_env, monkeypatch, capsys):
+    # Only the LLM strategy and `verify` read it; a maths-only bot must not look broken.
+    for value in ("your_openrouter_api_key_here", ""):
+        monkeypatch.setenv("OPENROUTER_API_KEY", value)
+        cli.cmd_health(NS())
+        out = capsys.readouterr().out
+        assert "[FAIL]" not in out
+        assert "[ -- ] OPENROUTER_API_KEY is not set" in out
+        assert "5/5 checks passed" in out
 
 
 @pytest.mark.parametrize("var", ["KALSHI_API_KEY", "OPENROUTER_API_KEY"])

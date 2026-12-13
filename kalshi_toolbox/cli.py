@@ -1507,6 +1507,13 @@ def cmd_close_all(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
+def cmd_setup(args: argparse.Namespace) -> None:
+    """Put the Kalshi key pair in place and check that it works."""
+    from kalshi_toolbox.setup_wizard import cmd_setup as _cmd_setup
+
+    _cmd_setup(args)
+
+
 def cmd_health(args: argparse.Namespace) -> None:
     """Run health checks on configuration, API, and database."""
 
@@ -1535,7 +1542,7 @@ def cmd_health(args: argparse.Namespace) -> None:
     if env_path.exists():
         ok(".env file exists")
     else:
-        fail(".env file missing", "copy env.template to .env and fill in keys")
+        fail(".env file missing", "run `kalshi-bot setup`")
 
     # 2. Required environment variables
     from dotenv import load_dotenv
@@ -1548,8 +1555,11 @@ def cmd_health(args: argparse.Namespace) -> None:
         val = os.getenv(var, "")
         if val and val not in ("", placeholder):
             ok(f"{var} is set")
+        elif var == "OPENROUTER_API_KEY":
+            # Optional: a bot with no LLM strategy never reads it, so it is not a failure.
+            print(f"  [ -- ] {var} is not set -- only the LLM strategy and `verify` need it")
         else:
-            fail(f"{var} is missing or placeholder")
+            fail(f"{var} is missing or placeholder", "run `kalshi-bot setup`")
 
     # 3. Kalshi API connection
     async def _check_api() -> None:
@@ -2002,6 +2012,21 @@ def build_parser() -> argparse.ArgumentParser:
         description="Connect to the Kalshi API and display current account balance, open positions, and estimated portfolio value.",
     )
     p_status.set_defaults(func=cmd_status)
+
+    # --- setup ---
+    p_setup = subparsers.add_parser(
+        "setup",
+        help="Put your Kalshi keys in place and check that they work",
+        description=(
+            "Ask for the Key ID, find the private key file Kalshi downloaded, copy it next "
+            "to the bot, write .env and make one read-only call to Kalshi. Places no orders."
+        ),
+    )
+    p_setup.add_argument("--key-id", default=None, help="Kalshi Key ID (asked for when omitted)")
+    p_setup.add_argument("--key-file", default=None, help="Path of the private key file (asked for when omitted)")
+    p_setup.add_argument("--no-check", action="store_true", help="Skip the read-only call to Kalshi")
+    p_setup.add_argument("--force", action="store_true", help="Replace keys that are already set up without asking")
+    p_setup.set_defaults(func=cmd_setup)
 
     # --- health ---
     p_health = subparsers.add_parser(

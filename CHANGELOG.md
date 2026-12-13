@@ -2,6 +2,16 @@
 
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.0] - 2026-12-12
+
+### Fixed
+- Ed25519 API keys work. Kalshi creates that type by default, and the REST and WebSocket clients signed with RSA-PSS only, so every request from a default key failed with "Failed to sign request". Checked against Kalshi's published signing scheme and with unit tests; not yet with a live Ed25519 key.
+- `health` no longer fails for a missing `OPENROUTER_API_KEY`. Only the LLM strategy and `verify` read it.
+
+### Added
+- `install.sh`: one line installs the bot into `~/kalshi-ai-trading-bot` with its own Python environment and a `bot` launcher. No git needed. Run on macOS and Ubuntu 24.04; Windows is not covered.
+- `setup` command: asks for the Key ID, finds the private key file Kalshi downloaded, copies it next to the bot, writes `.env` and makes one read-only call. It writes an absolute key path, so the bot runs from any folder.
+
 ## [3.3.1] - 2026-12-12
 
 ### Fixed
