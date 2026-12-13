@@ -160,13 +160,13 @@ def test_readme_discloses_the_referral_link():
 def test_readme_top_has_the_buttons_and_says_which_ones_pay():
     readme = (ROOT / "README.md").read_text()
     top = readme.split("## Install", 1)[0]
-    for needle in ("railway.com/deploy/kalshi-ai-trading-bot?referralCode=", "render.com/deploy?repo=",
-                   "kalshi.com/r/", "Open a Kalshi account"):
+    for needle in ("railway.com/deploy/kalshi-ai-trading-bot?referralCode=", "kalshi.com/r/", "Open a Kalshi account"):
         assert needle in top
-    # The disclosure sits in the same block as the buttons, not 250 lines below them.
-    assert "Railway pays me a share" in top
-    assert "is my referral link" in top and "referral bonus" in top
-    assert "Render button pays me nothing" in top
+    # A short note in the same block as the buttons says they are referral links;
+    # the detail is in "Run it on a server" and "Connect your Kalshi account".
+    assert "The Railway and Kalshi buttons are referral links." in top
+    assert "Railway pays me a share" in readme
+    assert "render.com" not in readme  # the Render button is gone; render.yaml stays
     # No plain link to the Kalshi home page is left: each one is the disclosed referral link.
     assert "](https://kalshi.com)" not in readme
 

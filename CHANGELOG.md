@@ -2,6 +2,11 @@
 
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.2] - 2026-12-12
+
+### Changed
+- The README has no Deploy to Render button any more (`render.yaml` stays), and the note under the top buttons is one line.
+
 ## [3.4.1] - 2026-12-12
 
 ### Changed
