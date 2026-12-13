@@ -11,6 +11,6 @@ COPY deploy/docker/start.sh /usr/local/bin/start-bot
 RUN pip install -e . && chmod +x /usr/local/bin/start-bot \
     && useradd --create-home bot && mkdir -p /app/data /app/logs && chown -R bot /app
 
+# No VOLUME line: Railway refuses a Dockerfile that has one. Mount a volume at /app/data.
 USER bot
-VOLUME /app/data
 CMD ["start-bot"]
