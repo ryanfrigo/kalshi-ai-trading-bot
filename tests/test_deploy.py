@@ -152,3 +152,6 @@ def test_readme_discloses_the_referral_link():
     readme = (ROOT / "README.md").read_text()
     assert "railway.com/deploy/" in readme and "referralCode=" in readme
     assert "carries my referral code" in readme
+    # The Kalshi sign-up link is a referral link too, and the same sentence block says so.
+    line = next(l for l in readme.splitlines() if "kalshi.com/r/" in l)
+    assert "my referral link" in line and "referral bonus" in line

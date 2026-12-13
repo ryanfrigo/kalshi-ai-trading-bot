@@ -56,6 +56,8 @@ cp env.template .env        # then add KALSHI_API_KEY; save your private key as 
 python cli.py health        # checks keys, API connection and the local database
 ```
 
+No Kalshi account yet? [This is my referral link](https://kalshi.com/r/2305673f-4084-4dfe-b20a-c24d8979d4f6?utm_campaign=referral&utm_medium=hub_card). Kalshi may pay me a referral bonus if you sign up through it; go to kalshi.com directly if you'd rather it didn't.
+
 Get the API key and private key from [Kalshi account settings](https://kalshi.com/account/settings). `OPENROUTER_API_KEY` is only needed for the LLM example strategy and `cli.py verify`.
 
 Then run the bot. Nothing here places an order:
@@ -239,7 +241,7 @@ docker run -d --name kalshi-bot -v kalshi-data:/app/data \
 
 A container host can't hand the bot a key file, so the clients also read the key text from `KALSHI_PRIVATE_KEY`. A file at `KALSHI_PRIVATE_KEY_PATH` still wins when it exists. `BOT_INTERVAL_SECONDS` changes the cycle (default 86400). Mount a volume at `/app/data`: the governor's peak and day-start equity live there, and a container that forgets them forgets its drawdown.
 
-[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/FfETEA?referralCode=l-p_-f&utm_medium=integration&utm_source=template&utm_campaign=generic) [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/ryanfrigo/kalshi-ai-trading-bot)
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/kalshi-ai-trading-bot?referralCode=l-p_-f&utm_medium=integration&utm_source=template&utm_campaign=generic) [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/ryanfrigo/kalshi-ai-trading-bot)
 
 Either button builds this repo's `Dockerfile` in your own account, with a volume at `/app/data`, and asks you for the two secrets; they go to that host and nowhere else. Leave the secrets empty on Railway and the first deploy runs the demo, so you can read the logs before you add a key. The host bills you, not me. The Railway button carries my referral code, and Railway pays me a share of what a deploy from it spends; the Render button pays me nothing. I don't run a hosted version and won't: a hosted bot would have to hold your Kalshi keys.
 
