@@ -10,7 +10,7 @@ The point is the CLUSTERS: positions that resolve on the same event share fate
 the family max-loss - not any single position's - is the real risk number the
 governor caps should be read against.
 
-Usage:  python scripts/portfolio_risk.py [--json]
+Usage:  python scripts/portfolio_risk.py --equity 1000 [--json]
 """
 from __future__ import annotations
 
@@ -22,24 +22,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 
-FAMILY = {
-    "KXDIESEL": "diesel", "KXDIESELMON": "diesel", "KXDIESELW": "diesel",
-    "KXAAAGAS": "gasoline", "KXRAIN": "weather", "KXHIGH": "weather",
-    "KXTRUMP": "mentions", "KXTRUTHSOCIAL": "mentions", "KXNOBEL": "nobel",
-    "KXSTATELEG": "elections", "KXANTHSHARE": "ai_market_share", "KXOPENSHARE": "ai_market_share",
-    "KXDEEPSHARE": "ai_market_share", "KXXIAOMISHARE": "ai_market_share", "KXTOKENUSE": "ai_market_share",
-    "KXGOOGSHARE": "ai_market_share", "KXMISTRALSHARE": "ai_market_share", "KXZAISHARE": "ai_market_share",
-    "KXBABASHARE": "ai_market_share", "KXTENCENTSHARE": "ai_market_share",
-    "KXA100MS": "gpu_compute", "KXALIENS": "paranormal", "KXSCOTUS": "legal",
-    "OAIAGI": "ai_milestones", "KXLLM": "ai_milestones", "KXPS": "ai_milestones",
-}
-
-
 def family_of(ticker: str) -> str:
-    for k, v in FAMILY.items():
-        if ticker.startswith(k):
-            return v
-    return "other"
+    """The series a market belongs to: the ticker up to its first dash.
+    Markets in one series usually resolve on the same event or print."""
+    return ticker.split("-", 1)[0] or "other"
 
 
 async def collect() -> list[dict]:
@@ -101,7 +87,8 @@ def summarize(positions: list[dict], equity: float) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--equity", type=float, default=875.0, help="equity for pct-of-equity")
+    ap.add_argument("--equity", type=float, required=True,
+                    help="account equity in dollars, for the max-loss percentage (see `cli.py status`)")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
     import asyncio
@@ -110,7 +97,7 @@ def main() -> None:
     if args.json:
         print(json.dumps(s, indent=1))
         return
-    print(f"{'family':14s} {'n':>3s} {'cost':>8s} {'bidval':>8s} {'mtm':>8s} {'maxloss%eq':>10s} {'0bid':>5s}")
+    print(f"{'series':14s} {'n':>3s} {'cost':>8s} {'bidval':>8s} {'mtm':>8s} {'maxloss%eq':>10s} {'0bid':>5s}")
     for r in s["by_family"]:
         mtm = r["value"] - r["cost"]
         print(f"{r['family']:14s} {r['n']:3d} {r['cost']:8.2f} {r['value']:8.2f} "

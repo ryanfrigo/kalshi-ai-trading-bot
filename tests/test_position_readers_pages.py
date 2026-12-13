@@ -61,3 +61,21 @@ async def test_risk_report_refuses_a_partial_book(risk_client, pages):
     with pytest.raises((ConnectionError, RuntimeError)):
         await portfolio_risk.collect()
     assert fake.closed == 1
+
+
+def test_family_is_the_series_prefix():
+    assert portfolio_risk.family_of("KXHIGHNY-26DEC13-B45") == "KXHIGHNY"
+    assert portfolio_risk.family_of("NODASH") == "NODASH"
+    assert portfolio_risk.family_of("") == "other"
+
+
+def test_summary_groups_one_series_into_one_row():
+    rows = [
+        {"ticker": "KXA-1", "family": "KXA", "cost": 2.0, "value": 1.0, "max_loss": 2.0, "mark_is_zero_bid": False},
+        {"ticker": "KXA-2", "family": "KXA", "cost": 3.0, "value": 0.0, "max_loss": 3.0, "mark_is_zero_bid": True},
+        {"ticker": "KXB-1", "family": "KXB", "cost": 1.0, "value": 1.5, "max_loss": 1.0, "mark_is_zero_bid": False},
+    ]
+    out = portfolio_risk.summarize(rows, equity=100.0)
+    assert out["positions"] == 3 and out["total_cost"] == 6.0
+    top = out["by_family"][0]
+    assert (top["family"], top["n"], top["max_loss_pct_equity"], top["zero_bid"]) == ("KXA", 2, 5.0, 1)
