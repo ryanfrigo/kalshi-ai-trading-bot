@@ -2,6 +2,13 @@
 
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.0] - 2026-12-12
+
+### Added
+- `Dockerfile` and `deploy/docker/start.sh`: a container that runs one governed cycle a day. It is a dry run unless `KALSHI_DAILY_MODE=live`, and with no `KALSHI_API_KEY` it runs the demo and exits.
+- `render.yaml` and a Deploy to Render button: a background worker in your own Render account.
+- `KALSHI_PRIVATE_KEY`: the REST and WebSocket clients read the key text from this variable when there is no key file. A file at `KALSHI_PRIVATE_KEY_PATH` still wins.
+
 ## [3.2.0] - 2026-12-12
 
 ### Added

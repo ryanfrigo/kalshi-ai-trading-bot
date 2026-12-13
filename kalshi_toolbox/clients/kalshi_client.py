@@ -114,6 +114,27 @@ def build_order_v2_payload(
     return payload
 
 
+PRIVATE_KEY_ENV = "KALSHI_PRIVATE_KEY"
+
+
+def read_private_key_pem(path: str) -> bytes:
+    """PEM bytes of the Kalshi private key.
+
+    The file at ``path`` wins when it exists. Otherwise the PEM text is read from
+    the ``KALSHI_PRIVATE_KEY`` environment variable, which is how a container host
+    passes a secret. A host that stores the value on one line may write the line
+    breaks as a literal backslash-n; both forms are accepted.
+    """
+    if Path(path).exists():
+        return Path(path).read_bytes()
+    pem = os.environ.get(PRIVATE_KEY_ENV, "").strip()
+    if not pem:
+        raise FileNotFoundError(
+            f"Private key file not found: {path} (and {PRIVATE_KEY_ENV} is not set)"
+        )
+    return pem.replace("\\n", "\n").encode() + b"\n"
+
+
 class KalshiClient(TradingLoggerMixin):
     """
     Kalshi API client for automated trading.
@@ -155,17 +176,11 @@ class KalshiClient(TradingLoggerMixin):
         self.logger.info("Kalshi client initialized", api_key_length=len(self.api_key) if self.api_key else 0)
     
     def _load_private_key(self) -> None:
-        """Load private key from file."""
+        """Load the private key: the file if it exists, else the KALSHI_PRIVATE_KEY variable."""
         try:
-            private_key_path = Path(self.private_key_path)
-            if not private_key_path.exists():
-                raise KalshiAPIError(f"Private key file not found: {self.private_key_path}")
-            
-            with open(private_key_path, 'rb') as f:
-                self.private_key = serialization.load_pem_private_key(
-                    f.read(),
-                    password=None
-                )
+            self.private_key = serialization.load_pem_private_key(
+                read_private_key_pem(self.private_key_path), password=None
+            )
             self.logger.info("Private key loaded successfully")
         except Exception as e:
             self.logger.error("Failed to load private key", error=str(e))

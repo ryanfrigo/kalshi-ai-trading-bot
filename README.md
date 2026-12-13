@@ -224,6 +224,27 @@ The LLM strategy makes one OpenRouter call per decision, with a fallback model i
 
 These are starting points. I make no claim about their returns, and a paper result says nothing certain about live fills.
 
+## Run it on a server
+
+The repo has a `Dockerfile`. The container runs one governed cycle a day (a price snapshot for the backtester, then `cli.py daily`) and places no orders unless you set `KALSHI_DAILY_MODE=live`.
+
+```bash
+docker build -t kalshi-bot .
+docker run --rm kalshi-bot                                  # no keys: runs the demo and exits
+docker run -d --name kalshi-bot -v kalshi-data:/app/data \
+  -e KALSHI_API_KEY=your-key-id \
+  -e KALSHI_PRIVATE_KEY="$(cat kalshi_private_key.pem)" \
+  kalshi-bot                                                # dry run, once a day
+```
+
+A container host can't hand the bot a key file, so the clients also read the key text from `KALSHI_PRIVATE_KEY`. A file at `KALSHI_PRIVATE_KEY_PATH` still wins when it exists. `BOT_INTERVAL_SECONDS` changes the cycle (default 86400). Mount a volume at `/app/data`: the governor's peak and day-start equity live there, and a container that forgets them forgets its drawdown.
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/ryanfrigo/kalshi-ai-trading-bot)
+
+The button reads `render.yaml` and creates a background worker with a 1 GB disk in your own Render account. Render asks you for the two secrets; they go to Render and nowhere else. Render bills you for the worker and the disk. I don't run a hosted version and won't: a hosted bot would have to hold your Kalshi keys.
+
+The image also runs on Railway, Fly.io or any host that builds a Dockerfile; set the same variables.
+
 ## Project layout
 
 ```
@@ -241,6 +262,7 @@ kalshi_toolbox/
   mcp_server.py MCP server
 examples/       runnable scripts
 scripts/        account utilities (positions, sync, risk report, exit preview)
+deploy/         launchd job, container entry script
 tests/          the suite
 ```
 
