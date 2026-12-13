@@ -33,7 +33,7 @@ echo "[run_daily] $(date) mode=$MODE -> $LOG"
 
 # Data capture first: no orders involved, safe in both modes. It saves one price
 # snapshot of every open market per UTC day under data/corpus/ (idempotent per
-# day), so the evidence base grows even on days the trading loop does nothing.
+# day), so the data `cli.py backtest` replays grows even on days the trading loop does nothing.
 # A failure here is logged and does not stop the run.
 if ! PYTHONPATH="$REPO" "$PYBIN" -m kalshi_toolbox.data.corpus >>"$LOG" 2>&1; then
   echo "[run_daily] STEP FAILED: corpus capture" >>"$LOG"
