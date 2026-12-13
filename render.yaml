@@ -1,0 +1,21 @@
+# Render Blueprint: a background worker that runs the bot in your own Render account.
+# https://render.com/docs/blueprint-spec
+services:
+  - type: worker
+    name: kalshi-bot
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    autoDeploy: false
+    disk:
+      name: bot-data
+      mountPath: /app/data
+      sizeGB: 1
+    envVars:
+      - key: KALSHI_API_KEY          # your Kalshi API key ID
+        sync: false
+      - key: KALSHI_PRIVATE_KEY      # the full text of your private key file
+        sync: false
+      - key: KALSHI_DAILY_MODE       # dry places no orders; live trades real money
+        value: dry
+      - key: BOT_INTERVAL_SECONDS
+        value: "86400"

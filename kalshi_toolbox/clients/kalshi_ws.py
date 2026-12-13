@@ -185,12 +185,12 @@ class KalshiWebSocket(TradingLoggerMixin):
     # ------------------------------------------------------------------
 
     def _load_private_key(self) -> None:
-        """Load the RSA private key from disk."""
-        key_path = Path(self.private_key_path)
-        if not key_path.exists():
-            raise FileNotFoundError(f"Private key file not found: {self.private_key_path}")
-        with open(key_path, "rb") as f:
-            self._private_key = serialization.load_pem_private_key(f.read(), password=None)
+        """Load the RSA private key: the file if it exists, else KALSHI_PRIVATE_KEY."""
+        from kalshi_toolbox.clients.kalshi_client import read_private_key_pem
+
+        self._private_key = serialization.load_pem_private_key(
+            read_private_key_pem(self.private_key_path), password=None
+        )
         self.logger.info("Private key loaded for WebSocket auth")
 
     def _sign(self, timestamp: str, method: str, path: str) -> str:

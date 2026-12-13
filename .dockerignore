@@ -1,0 +1,13 @@
+# Only the package and its metadata go into the image. Never keys, state or data.
+*
+!pyproject.toml
+!README.md
+!LICENSE
+!cli.py
+!kalshi_toolbox
+!deploy
+deploy/launchd
+**/__pycache__
+**/*.pyc
+**/*.pem
+**/.env*
