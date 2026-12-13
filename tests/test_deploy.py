@@ -153,5 +153,33 @@ def test_readme_discloses_the_referral_link():
     assert "railway.com/deploy/" in readme and "referralCode=" in readme
     assert "carries my referral code" in readme
     # The Kalshi sign-up link is a referral link too, and the same sentence block says so.
-    line = next(l for l in readme.splitlines() if "kalshi.com/r/" in l)
-    assert "my referral link" in line and "referral bonus" in line
+    line = next(l for l in readme.splitlines() if "No Kalshi account yet?" in l)
+    assert "kalshi.com/r/" in line and "my referral link" in line and "referral bonus" in line
+
+
+def test_readme_top_has_the_buttons_and_says_which_ones_pay():
+    readme = (ROOT / "README.md").read_text()
+    top = readme.split("## Install", 1)[0]
+    for needle in ("railway.com/deploy/kalshi-ai-trading-bot?referralCode=", "render.com/deploy?repo=",
+                   "kalshi.com/r/", "Open a Kalshi account"):
+        assert needle in top
+    # The disclosure sits in the same block as the buttons, not 250 lines below them.
+    assert "Railway pays me a share" in top
+    assert "is my referral link" in top and "referral bonus" in top
+    assert "Render button pays me nothing" in top
+    # No plain link to the Kalshi home page is left: each one is the disclosed referral link.
+    assert "](https://kalshi.com)" not in readme
+
+
+def test_wizard_discloses_its_referral_link(capsys, tmp_path):
+    from kalshi_toolbox import setup_wizard as sw
+
+    assert sw.SIGNUP_PAGE in readme_text()
+    with __import__("pytest").raises(sw.SetupError):
+        sw.run_setup(root=tmp_path, downloads=tmp_path / "none", ask=lambda prompt: (_ for _ in ()).throw(EOFError))
+    out = capsys.readouterr().out
+    assert sw.SIGNUP_PAGE in out and "referral link" in out and "bonus" in out
+
+
+def readme_text():
+    return (ROOT / "README.md").read_text()

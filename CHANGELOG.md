@@ -2,6 +2,11 @@
 
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.1] - 2026-12-12
+
+### Changed
+- The deploy buttons and an "Open a Kalshi account" button sit at the top of the README, with a note under them that says which ones pay the author. The Kalshi links that open a sign-up are referral links, and `setup` prints the same link with the same disclosure.
+
 ## [3.4.0] - 2026-12-12
 
 ### Fixed

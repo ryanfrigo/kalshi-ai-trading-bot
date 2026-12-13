@@ -4,7 +4,15 @@
 [![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A trading bot for [Kalshi](https://kalshi.com) that runs out of the box, and the tools to build your own.
+A trading bot for [Kalshi](https://kalshi.com/r/2305673f-4084-4dfe-b20a-c24d8979d4f6?utm_campaign=referral&utm_medium=hub_card) that runs out of the box, and the tools to build your own.
+
+<p>
+  <a href="https://railway.com/deploy/kalshi-ai-trading-bot?referralCode=l-p_-f&amp;utm_medium=integration&amp;utm_source=template&amp;utm_campaign=generic"><img src="https://railway.com/button.svg" alt="Deploy on Railway" height="36"></a>
+  <a href="https://render.com/deploy?repo=https://github.com/ryanfrigo/kalshi-ai-trading-bot"><img src="https://render.com/images/deploy-to-render-button.svg" alt="Deploy to Render" height="36"></a>
+  <a href="https://kalshi.com/r/2305673f-4084-4dfe-b20a-c24d8979d4f6?utm_campaign=referral&amp;utm_medium=hub_card"><img src="https://img.shields.io/badge/Open_a_Kalshi_account-28CC95?style=for-the-badge" alt="Open a Kalshi account" height="36"></a>
+</p>
+
+<sub>Two of these pay me. The Railway button carries my referral code, and Railway pays me a share of what a deploy from it spends. Every Kalshi link on this page that opens a sign-up is my referral link, and Kalshi may pay me a referral bonus if you join through it; go to kalshi.com directly if you'd rather it didn't. The Render button pays me nothing. More on the deploy buttons [below](#run-it-on-a-server).</sub>
 
 The bot ships with 2 run modes, an LLM directional strategy and a maths-only NO-side strategy, and both start in paper or dry-run mode. Underneath it is a toolbox: an async API client, a WebSocket stream, a risk governor with a kill switch, guarded order placement, paper trading, edge measurement, a CLI and an MCP server. A custom bot is one file on top of those parts; [`examples/06_custom_bot.py`](examples/06_custom_bot.py) is 105 lines.
 

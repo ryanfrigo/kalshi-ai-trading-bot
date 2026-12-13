@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kalshi-ai-trading-bot"
-version = "3.4.0"
+version = "3.4.1"
 description = "A Kalshi trading bot and the tools to build your own: API client, WebSocket, risk governor, guarded orders, paper trading, edge measurement, CLI and MCP server"
 readme = "README.md"
 license = {text = "MIT"}

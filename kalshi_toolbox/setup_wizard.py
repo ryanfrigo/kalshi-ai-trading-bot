@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 
 KEYS_PAGE = "https://kalshi.com/account/profile"
+SIGNUP_PAGE = "https://kalshi.com/r/2305673f-4084-4dfe-b20a-c24d8979d4f6?utm_campaign=referral&utm_medium=hub_card"
 KEY_FILE_NAME = "kalshi_private_key.pem"
 KEY_SUFFIXES = {".txt", ".pem", ".key"}
 MAX_KEY_BYTES = 10_000
@@ -253,6 +254,10 @@ def run_setup(
 
     if key_id is None:
         print("Step 1 of 3: create an API key")
+        print("  No Kalshi account yet? Open one first. This is the author's referral link, and")
+        print("  Kalshi may pay the author a bonus if you use it; kalshi.com works the same without it.")
+        print(f"    {SIGNUP_PAGE}")
+        print()
         print(f"  1. Open {KEYS_PAGE} and sign in.")
         print('  2. In "API Keys" click "Create New API Key".')
         print("  3. Kalshi shows a Key ID and downloads a private key file. Kalshi shows")
