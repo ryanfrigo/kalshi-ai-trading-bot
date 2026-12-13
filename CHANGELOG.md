@@ -2,6 +2,15 @@
 
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.0] - 2026-12-12
+
+### Added
+- `cli.py demo`: two bots on generated markets, behind the real risk governor and order guards. Needs no keys and places no orders.
+- `cli.py backtest --strategy FILE`: replay a `decide(market)` function through the daily snapshots under `data/corpus/`. Settlement results are fetched from Kalshi once and cached in `data/corpus/outcomes.jsonl`. A damaged snapshot file is skipped and reported.
+- `kalshi_toolbox/sim/`: `SimExchange` (an in-memory stand-in for `KalshiClient`) and `replay`.
+- `kalshi_toolbox/data/outcomes.py`: settlement results from `/markets` and `/historical/markets`.
+- `examples/07_backtest_strategy.py`: a zero-edge baseline strategy file.
+
 ## [3.1.0] - 2026-12-12
 
 ### Added

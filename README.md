@@ -10,6 +10,20 @@ The bot ships with 2 run modes, an LLM directional strategy and a maths-only NO-
 
 I don't claim any shipped strategy makes money. Run them to see a full bot work, then put your own rule in.
 
+## Try it with no keys
+
+```bash
+git clone https://github.com/ryanfrigo/kalshi-ai-trading-bot.git
+cd kalshi-ai-trading-bot
+python3.12 -m venv .venv && source .venv/bin/activate
+pip install -e .
+python cli.py demo
+```
+
+`demo` replays two bots through 30 days of generated markets (none of it is Kalshi data) against a simulated exchange. Every order passes the real risk governor and order guards. The first bot has a model that is better than the price and ends up $53.41 ahead on $1,000. The second buys YES on everything at 100,000 contracts an order: the guards cut each order to 10% of equity and block new buys on 18 of the 30 days, and it still loses $537.67, because the governor stops new buying and does not sell what a bot already holds.
+
+Seed 6 is the default because it shows both halves. Across seeds 1 to 40 the good bot made money in 31 runs and the reckless one lost in 28; try `--seed 2` to watch the reckless bot get lucky.
+
 ## What's in the box
 
 | Part | What it does | Where |
@@ -22,7 +36,8 @@ I don't claim any shipped strategy makes money. Run them to see a full bot work,
 | Paper trading | Log signals to SQLite, settle them against real outcomes | `kalshi_toolbox/paper/` |
 | Edge measurement | Brier score, log loss, edge against the book, calibration, forward-only split | `kalshi_toolbox/agent/edge.py` |
 | Edge Policy | Turns your settled trades into a pre-trade gate | `kalshi_toolbox/agent/policy.py` |
-| Market scan and corpus | Walk every open market; save a daily price snapshot for later backtests | `kalshi_toolbox/data/scan.py`, `data/corpus.py` |
+| Market scan and corpus | Walk every open market; save a daily price snapshot for backtests | `kalshi_toolbox/data/scan.py`, `data/corpus.py` |
+| Simulated exchange and replay | Run a `decide` function through generated or captured snapshots, behind the same guards as live orders | `kalshi_toolbox/sim/` |
 | MCP server | 11 tools for Claude or any MCP client; the 2 that trade are dry-run until confirmed | `kalshi_toolbox/mcp_server.py` |
 | Agent skill | A written trading process for Claude Code | `.claude/skills/kalshi-trade/` |
 | Shipped bot | LLM directional, NO-side "safe compounder", market making | `kalshi_toolbox/strategies/`, `kalshi_toolbox/bot.py` |
@@ -99,7 +114,7 @@ async def main():
 asyncio.run(main())
 ```
 
-Six runnable scripts live in [`examples/`](examples/):
+Seven runnable scripts live in [`examples/`](examples/):
 
 | Script | Shows |
 |---|---|
@@ -109,6 +124,7 @@ Six runnable scripts live in [`examples/`](examples/):
 | `04_stream_ticker.py` | Live ticker and trade messages over WebSocket |
 | `05_paper_strategy.py` | A strategy skeleton: your probability against the book, net of fees, logged on paper |
 | `06_custom_bot.py` | A complete custom bot: loop, governor check, your `decide` rule, guarded orders |
+| `07_backtest_strategy.py` | A strategy file for `cli.py backtest`: the follow-the-book baseline |
 
 ## Use it from the command line
 
@@ -127,8 +143,10 @@ Six runnable scripts live in [`examples/`](examples/):
 | `report` | Write a private markdown report to `data/runtime/report.md` |
 | `scores`, `history` | Category scores and closed trades from the local database |
 | `run`, `daily` | Run a shipped bot in a loop, or once for a scheduler |
+| `demo` | Two bots on generated markets; no keys, no orders |
+| `backtest` | Replay a strategy file through your captured snapshots |
 
-`python cli.py policy --demo` works on a fresh clone with no keys.
+`python cli.py demo` and `python cli.py policy --demo` work on a fresh clone with no keys.
 
 ## Use it from an agent
 
@@ -167,7 +185,31 @@ python cli.py improve    # re-derive the Edge Policy from the settled record
 
 `edge` counts only trades that settled after you placed them, and it gives no verdict on fewer than 10 of those. A group with fewer than 5 settled trades gets no Edge Policy rule. Small samples say little, so the tools say little.
 
-There is no backtester yet. `python -m kalshi_toolbox.data.corpus` saves one price snapshot of every open market per day under `data/corpus/`, which is the data a backtest would need.
+## Backtest a strategy
+
+The backtester replays your own captured data; the repo ships none. Capture one snapshot of every open market a day (the daily job in `scripts/run_daily.sh` does it):
+
+```bash
+python -m kalshi_toolbox.data.corpus     # writes data/corpus/markets_YYYYMMDD.jsonl.gz
+```
+
+A strategy is a Python file with one function. It gets one snapshot row and returns an order or `None`:
+
+```python
+def decide(market):      # keys: ticker, cat, yes_ask, yes_bid, no_ask, no_bid, vol24, oi, close, ts
+    if market["no_ask"] and market["no_ask"] < 0.50:
+        return {"side": "no", "est_prob": 0.55}     # est_prob: your probability that this side wins
+    return None
+```
+
+```bash
+python cli.py backtest --strategy examples/07_backtest_strategy.py
+python cli.py backtest --strategy my_strategy.py --start 20261101 --cash 500 --json
+```
+
+Each order goes through `place_guarded_order` and a real `RiskGovernor` against a simulated exchange, so a backtest stops buying when a live bot would. Settlement results come from Kalshi once per market and are cached in `data/corpus/outcomes.jsonl`; `--no-fetch` uses the cache only. The report gives fills, settled P&L, fees, drawdown, and your Brier score against the entry price.
+
+Read the result with these limits in mind. There is one price per market per day, a buy fills in full at that day's ask, nothing rests, and there is no book depth, so real fills will be worse. At most 20 orders are taken a day, in file order. Under 30 settled trades the report says the sample is too small. `examples/07_backtest_strategy.py` buys favorites and claims the price is right; it has no edge by construction, and a strategy that can't beat it hasn't found anything.
 
 ## The bots that ship
 
@@ -189,7 +231,8 @@ kalshi_toolbox/
   clients/      Kalshi REST + WebSocket, OpenRouter
   risk/         risk governor
   agent/        guarded orders, journal, settlements, edge, policy, verify, report
-  data/         market scan, corpus capture, account snapshots
+  data/         market scan, corpus capture, settlement outcomes, account snapshots
+  sim/          simulated exchange, replay engine, demo data
   paper/        paper-trading tracker and runner
   strategies/   example strategies
   jobs/         ingest, decide, execute, track (used by the example bot)

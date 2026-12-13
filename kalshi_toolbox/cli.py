@@ -540,6 +540,24 @@ def _render_policy(policy: dict) -> None:
     print("=" * 64)
 
 
+def cmd_demo(args: argparse.Namespace) -> None:
+    """Run two bots on generated markets. No keys, no account, no real orders."""
+    from kalshi_toolbox.sim.commands import run_demo
+
+    run_demo(days=args.days, seed=args.seed, quiet=args.quiet)
+
+
+def cmd_backtest(args: argparse.Namespace) -> None:
+    """Replay a strategy file through your captured daily snapshots."""
+    from kalshi_toolbox.sim.commands import run_backtest
+
+    sys.exit(run_backtest(
+        strategy=args.strategy, corpus_dir=args.corpus, outcomes_path=args.outcomes,
+        start=args.start, end=args.end, cash=args.cash, count=args.count,
+        max_orders_per_day=args.max_orders_per_day, fetch=not args.no_fetch, as_json=args.json,
+    ))
+
+
 def cmd_policy(args: argparse.Namespace) -> None:
     """Show the data-driven Edge Policy your settled record earns. Read-only.
 
@@ -1848,6 +1866,45 @@ def build_parser() -> argparse.ArgumentParser:
     p_report.set_defaults(func=cmd_report)
 
     # --- policy ---
+    p_demo = subparsers.add_parser(
+        "demo",
+        help="Run two bots on generated markets. Needs no keys and places no orders.",
+        description=(
+            "Replay a bot with an edge, then a reckless bot, through generated markets. "
+            "Both go through the real risk governor and order guards. Nothing here is "
+            "Kalshi data and nothing reaches your account."
+        ),
+    )
+    p_demo.add_argument("--days", type=int, default=30, help="Simulated days (default 30)")
+    p_demo.add_argument("--seed", type=int, default=6, help="Random seed (default 6)")
+    p_demo.add_argument("--quiet", action="store_true", help="Print the two reports only")
+    p_demo.set_defaults(func=cmd_demo)
+
+    p_bt = subparsers.add_parser(
+        "backtest",
+        help="Replay a strategy file through your captured daily snapshots.",
+        description=(
+            "Replay decide(market) from a strategy file through the snapshots under "
+            "data/corpus (capture them with `python -m kalshi_toolbox.data.corpus`). "
+            "Orders pass the real risk governor and guards against a simulated exchange. "
+            "Settlement results are fetched from Kalshi once and cached; no order is sent."
+        ),
+    )
+    p_bt.add_argument("--strategy", required=True, help="Python file with a decide(market) function")
+    p_bt.add_argument("--corpus", default="data/corpus", help="Snapshot folder (default data/corpus)")
+    p_bt.add_argument("--outcomes", default=None,
+                      help="Outcome cache file (default <corpus>/outcomes.jsonl)")
+    p_bt.add_argument("--start", default="", help="First day, YYYYMMDD")
+    p_bt.add_argument("--end", default="", help="Last day, YYYYMMDD")
+    p_bt.add_argument("--cash", type=float, default=1000.0, help="Starting cash (default 1000)")
+    p_bt.add_argument("--count", type=int, default=10,
+                      help="Contracts per order when decide() gives none (default 10)")
+    p_bt.add_argument("--max-orders-per-day", dest="max_orders_per_day", type=int, default=20)
+    p_bt.add_argument("--no-fetch", dest="no_fetch", action="store_true",
+                      help="Do not ask Kalshi for settlement results; use the cache only")
+    p_bt.add_argument("--json", action="store_true", help="Print the summary and trades as JSON")
+    p_bt.set_defaults(func=cmd_backtest)
+
     p_policy = subparsers.add_parser(
         "policy",
         help="Show the data-driven Edge Policy your settled record earns (blocks/warnings/haircuts). Read-only.",

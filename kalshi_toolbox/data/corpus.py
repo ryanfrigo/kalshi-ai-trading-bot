@@ -55,6 +55,27 @@ def snapshot_rows(events, captured_at: str):
     return rows
 
 
+def corpus_files(corpus_dir=CORPUS_DIR, start: str = "", end: str = ""):
+    """The daily snapshot files, oldest first. ``start`` and ``end`` are YYYYMMDD, inclusive."""
+    files = []
+    for path in sorted(Path(corpus_dir).glob("markets_*.jsonl.gz")):
+        day = path.name[len("markets_"):len("markets_") + 8]
+        if (not start or day >= start) and (not end or day <= end):
+            files.append(path)
+    return files
+
+
+def read_day(path):
+    """(capture time, rows) for one snapshot file."""
+    with gzip.open(path, "rt") as f:
+        rows = [json.loads(line) for line in f if line.strip()]
+    day = Path(path).name[len("markets_"):len("markets_") + 8]
+    fallback = datetime.strptime(day, "%Y%m%d").replace(tzinfo=timezone.utc)
+    ts = rows[0].get("ts") if rows else None
+    now = datetime.fromisoformat(ts.replace("Z", "+00:00")) if ts else fallback
+    return (now if now.tzinfo else now.replace(tzinfo=timezone.utc)), rows
+
+
 async def main() -> int:
     ap = argparse.ArgumentParser(description="Capture daily market-price corpus")
     ap.add_argument("--force", action="store_true", help="re-capture even if today's file exists")
