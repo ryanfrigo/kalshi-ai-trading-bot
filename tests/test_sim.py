@@ -274,10 +274,10 @@ def test_demo_rule_needs_a_net_edge():
     assert demo_decide({**base, "model_prob": 0.30})["side"] == "no"
 
 
-def test_demo_runs_with_no_keys_and_shows_both_bots(monkeypatch, tmp_path):
-    for var in ("KALSHI_API_KEY", "KALSHI_PRIVATE_KEY_PATH", "OPENROUTER_API_KEY"):
-        monkeypatch.delenv(var, raising=False)
-    monkeypatch.chdir(tmp_path)
+def test_demo_shows_both_bots_and_writes_nothing(monkeypatch, tmp_path):
+    runtime = tmp_path / "runtime"
+    monkeypatch.setenv("KALSHI_RUNTIME_DIR", str(runtime))    # where a governor-state leak would land
+    monkeypatch.chdir(tmp_path)                               # where a journal or policy leak would land
     lines = []
     out = commands.run_demo(quiet=True, out=lines.append)
     text = "\n".join(lines)
@@ -285,9 +285,13 @@ def test_demo_runs_with_no_keys_and_shows_both_bots(monkeypatch, tmp_path):
     # The default seed is chosen so the two reports tell the story the README tells.
     assert out["good"]["closed_pnl"] > 0 and out["good"]["max_drawdown_pct"] < 5
     assert out["reckless"]["closed_pnl"] < 0 and out["reckless"]["max_drawdown_pct"] > 15
-    assert out["reckless"]["halted_days"] >= 5
     assert out["reckless"]["refused"]["size capped to 0"] > 0
-    assert not (tmp_path / "data").exists()
+    # The figures the README quotes for the default seed.
+    assert (out["good"]["closed_pnl"], out["reckless"]["closed_pnl"]) == (53.41, -537.67)
+    assert (out["reckless"]["halted_days"], out["reckless"]["days"]) == (19, 30)
+    assert out["reckless"]["max_drawdown_pct"] == 53.8
+    assert "19 of 30 days" in text and "53.8%" in text
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_demo_prints_a_line_per_day_unless_quiet():
@@ -502,3 +506,119 @@ def test_the_example_strategy_file_is_a_zero_edge_baseline():
     assert decide({**favorite, "vol24": 10.0}) is None                              # dead book
     assert decide({**favorite, "close": (T0 + timedelta(days=30)).isoformat()}) is None
     assert decide({**favorite, "close": "not a date"}) is None
+
+
+# ---------------------------------------------------------------------------
+# found in review
+# ---------------------------------------------------------------------------
+
+async def test_a_held_market_with_no_bid_is_marked_at_zero():
+    ex = SimExchange()
+    ex.load_day(T0, [row()])
+    await ex.place_order(ticker="M-1", side="yes", action="buy", count=100, yes_price=40)
+    assert ex.equity_cents() == 100_000 - 4000 - 168 + 3800
+    ex.load_day(T0 + timedelta(days=1), [row(yes_bid=0.0, yes_ask=0.05, day=1)])
+    assert ex.equity_cents() == 100_000 - 4000 - 168            # the position is worth nothing
+
+
+async def test_a_new_position_with_no_bid_is_marked_at_zero_not_at_the_ask():
+    ex = SimExchange()
+    ex.load_day(T0, [row(yes_bid=0.0, yes_ask=0.05)])
+    await ex.place_order(ticker="M-1", side="yes", action="buy", count=10, yes_price=5)
+    assert (await ex.get_balance())["portfolio_value"] == 0
+
+
+async def test_adding_to_a_position_and_selling_part_of_it_keeps_the_books_whole():
+    ex = SimExchange()
+    ex.load_day(T0, [row()])
+    await ex.place_order(ticker="M-1", side="yes", action="buy", count=10, yes_price=40)   # 400 + 17
+    await ex.place_order(ticker="M-1", side="yes", action="buy", count=10, yes_price=40)   # 400 + 17
+    assert ex.positions["M-1"] == {**ex.positions["M-1"], "count": 20, "cost_cents": 800, "fee_cents": 34}
+    ex.load_day(T0 + timedelta(days=1), [row(yes_bid=0.50, yes_ask=0.52, day=1)])
+    await ex.place_order(ticker="M-1", side="yes", action="sell", count=5, yes_price=50)   # 250 - 9
+    pos = ex.positions["M-1"]
+    assert (pos["count"], pos["cost_cents"]) == (15, 600)
+    assert ex.cash_cents == 100_000 - 834 + 241
+    (sold,) = ex.closed
+    assert sold["count"] == 5 and sold["proceeds"] == 2.50
+    ex.load_day(T0 + timedelta(days=5), [])
+    ex.settle({"M-1": outcome(1.0)})
+    assert ex.positions == {}
+    # Every cent is accounted for: closed P&L equals the change in cash.
+    assert round(sum(t["pnl"] for t in ex.closed) * 100) == ex.cash_cents - 100_000
+    assert ex.cash_cents == 100_000 - 834 + 241 + 1500
+
+
+async def test_an_overnight_fall_counts_against_the_daily_loss_limit():
+    def big(market):
+        return {"side": "yes", "est_prob": 0.9, "count": 100000}
+
+    held = [f"M-{i}" for i in range(3)]
+    day0 = [row(t, 0.48, 0.49) for t in held]
+    day1 = [row(t, 0.30, 0.31, day=1) for t in held] + [row("NEW", 0.48, 0.49, day=1)]
+    seen = []
+    result = await replay([(T0, day0), (T0 + timedelta(days=1), day1)], big, {}, on_day=seen.append)
+    assert not seen[0]["halted"] and len(seen[0]["bought"]) == 3
+    assert seen[1]["halted"] and any("DAILY_LOSS" in r for r in seen[1]["reasons"])
+    assert seen[1]["bought"] == [] and "NEW" not in {e["ticker"] for e in result.entries}
+
+
+async def test_duplicate_rows_for_a_ticker_show_decide_the_row_that_fills():
+    asks = []
+
+    def cheap_only(market):
+        asks.append(market["yes_ask"])
+        return {"side": "yes", "est_prob": 0.6} if market["yes_ask"] < 0.30 else None
+
+    result = await replay([(T0, [row(yes_bid=0.18, yes_ask=0.20), row(yes_bid=0.78, yes_ask=0.80)])],
+                          cheap_only, {})
+    assert asks == [0.80] and result.entries == []
+
+
+async def test_a_row_whose_close_time_has_passed_is_not_bought():
+    stale = {**row(), "close": (T0 - timedelta(hours=1)).isoformat()}
+    unreadable = {**row("M-2"), "close": ""}
+    result = await replay([(T0, [stale, unreadable])], buy_yes, {})
+    assert [e["ticker"] for e in result.entries] == ["M-2"]
+
+
+async def test_entries_record_the_fill_price_not_the_limit():
+    def generous(market):
+        return {"side": "yes", "est_prob": 0.7, "price": 0.60}
+
+    result = await replay([(T0, [row()])], generous, {})
+    assert result.entries[0]["price"] == pytest.approx(0.40)
+
+
+async def test_drawdown_counts_the_starting_cash_and_the_final_settlement():
+    result = await replay([(T0, [row()])], buy_yes, {"M-1": outcome(0.0)})
+    assert result.equity_curve[0] == ("start", 1000.0)
+    assert result.equity_curve[-1] == ("final", pytest.approx(995.83))
+    assert summarize(result)["max_drawdown_pct"] == 0.4
+
+
+def test_backtest_report_always_includes_the_outcomes_it_just_fetched(small_corpus, monkeypatch):
+    folder, strategy = small_corpus
+    monkeypatch.setattr(commands, "MAX_OUTCOME_PASSES", 1)      # the fetch happens on the last pass
+
+    async def fake_fetch(tickers):
+        return {t: outcome(0.0, day=2) for t in tickers}
+
+    monkeypatch.setattr(commands, "_fetch", fake_fetch)
+    lines = []
+    commands.run_backtest(str(strategy), corpus_dir=str(folder), out=lines.append, log=lambda m: None)
+    assert "settled 1   still open 0" in "\n".join(lines)
+    again = []
+    commands.run_backtest(str(strategy), corpus_dir=str(folder), fetch=False,
+                          out=again.append, log=lambda m: None)
+    assert again == lines                                   # a second run prints the same report
+
+
+def test_damaged_outcome_cache_lines_are_dropped(tmp_path):
+    path = tmp_path / "outcomes.jsonl"
+    good = {"ticker": "A", **outcome(1.0)}
+    path.write_text("\n".join([
+        json.dumps(good), "{not json", json.dumps({"ticker": "B", "yes_value": 5, "settled_ts": "x"}),
+        json.dumps({"ticker": "C"}), "", json.dumps({"ticker": "", **outcome(1.0)}),
+    ]) + "\n")
+    assert outcomes_mod.load_outcomes(path) == {"A": outcome(1.0)}

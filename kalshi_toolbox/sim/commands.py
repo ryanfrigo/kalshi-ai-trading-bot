@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from kalshi_toolbox.sim.replay import format_report, replay, summarize
 from kalshi_toolbox.sim.synthetic import demo_days, demo_decide
 
-MAX_OUTCOME_PASSES = 4
+MAX_OUTCOME_PASSES = 6
 
 
 def _day_line(day: Dict[str, Any]) -> str:
@@ -125,10 +125,16 @@ def run_backtest(strategy: str, corpus_dir: str = "data/corpus", outcomes_path: 
     log(f"Reading {len(files)} snapshots from {corpus_dir} ...")
     days = prefilter(files, decide, log)
 
+    def run():
+        return asyncio.run(replay(days, decide, outcomes, cash=cash, count=count,
+                                  max_orders_per_day=max_orders_per_day))
+
+    # A settled position frees cash, which can open new positions that need their own
+    # outcomes. Repeat until nothing is missing; the report always comes from a replay
+    # that ran after the last fetch.
     tried: set = set()
     for _ in range(MAX_OUTCOME_PASSES):
-        result = asyncio.run(replay(days, decide, outcomes, cash=cash, count=count,
-                                    max_orders_per_day=max_orders_per_day))
+        result = run()
         need = [p["ticker"] for p in result.open if p["ticker"] not in tried]
         if not fetch or not need:
             break
@@ -143,6 +149,8 @@ def run_backtest(strategy: str, corpus_dir: str = "data/corpus", outcomes_path: 
             break
         save_outcomes(outcomes_file, new)
         outcomes.update(new)
+    else:
+        result = run()
 
     summary = summarize(result)
     summary["snapshots"] = len(days)

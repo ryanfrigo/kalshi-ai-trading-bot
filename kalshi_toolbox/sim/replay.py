@@ -12,6 +12,10 @@ A strategy is one function::
 Return ``None`` to pass, or an order: ``{"side": "yes" | "no", "est_prob": p}``
 with ``p`` your probability that the side wins. Optional keys: ``price``
 (a limit in dollars; default is the ask), ``count`` and ``rationale``.
+
+``decide`` must depend only on the row it is given. A function that keeps
+state between calls (a price history in a global, say) is called out of order
+and more than once by the backtest command, and would see the future.
 """
 from __future__ import annotations
 
@@ -59,6 +63,14 @@ def _order_from(decision: Any, ticker: str) -> Dict[str, Any]:
             "count": decision.get("count"), "rationale": str(decision.get("rationale", ""))}
 
 
+def _closed(row: Dict[str, Any], now) -> bool:
+    """True if the row's close time has passed. An unreadable close time is not a reason to skip."""
+    try:
+        return parse_ts(row["close"]) <= now
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 async def replay(
     days: Iterable[Tuple[Any, List[Dict[str, Any]]]],
     decide: Callable[[Dict[str, Any]], Optional[Dict[str, Any]]],
@@ -74,6 +86,7 @@ async def replay(
 
     ``outcomes`` maps a ticker to ``{"yes_value": 0..1, "settled_ts": iso}``.
     A position with no outcome stays open and is left out of the settled P&L.
+    ``max_orders_per_day`` caps fills; refused and unfilled orders do not count.
     Governor state and the decision journal are written under ``workdir``
     (a temporary folder by default), never under ``data/runtime``.
     """
@@ -99,7 +112,12 @@ async def replay(
     policy = str(work / "edge_policy.json")
     result = ReplayResult(start_cash=cash)
 
+    result.equity_curve.append(("start", cash))
     for now, rows in days:
+        # Open the governor's day on yesterday's closing equity, then apply today's
+        # prices: an overnight fall counts against the daily-loss limit, as it does live.
+        ex.now = parse_ts(now)
+        await gov.check()
         ex.load_day(now, rows)
         settled = ex.settle(outcomes)
         verdict = await gov.check()
@@ -109,11 +127,10 @@ async def replay(
         if verdict.halted:
             result.halted_days += 1
         else:
-            for row in rows:
+            for ticker, row in ex.markets.items():      # one row per ticker: the one a fill uses
                 if len(day["bought"]) >= max_orders_per_day:
                     break
-                ticker = row.get("ticker")
-                if not ticker or ticker in ex.positions:
+                if ticker in ex.positions or _closed(row, ex.now):
                     continue
                 known = outcomes.get(ticker)
                 if known and parse_ts(known["settled_ts"]) <= ex.now:
@@ -139,8 +156,9 @@ async def replay(
                 if not res.get("fill_count"):
                     result.refused["no_fill"] += 1
                     continue
+                held = ex.positions[ticker]
                 entry = {"date": day["date"], "ticker": ticker, "side": order["side"],
-                         "count": int(res["fill_count"]), "price": res["price_cents"] / 100.0,
+                         "count": held["count"], "price": held["cost_cents"] / held["count"] / 100.0,
                          "est_prob": order["est_prob"], "category": row.get("cat", "")}
                 day["bought"].append(entry)
                 result.entries.append(entry)
@@ -161,6 +179,7 @@ async def replay(
                    for t, p in ex.positions.items()]
     result.end_cash = ex.cash_cents / 100.0
     result.end_equity = ex.equity_cents() / 100.0
+    result.equity_curve.append(("final", result.end_equity))
     result.fees = ex.fees_cents / 100.0
     return result
 

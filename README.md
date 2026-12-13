@@ -20,7 +20,7 @@ pip install -e .
 python cli.py demo
 ```
 
-`demo` replays two bots through 30 days of generated markets (none of it is Kalshi data) against a simulated exchange. Every order passes the real risk governor and order guards. The first bot has a model that is better than the price and ends up $53.41 ahead on $1,000. The second buys YES on everything at 100,000 contracts an order: the guards cut each order to 10% of equity and block new buys on 18 of the 30 days, and it still loses $537.67, because the governor stops new buying and does not sell what a bot already holds.
+`demo` replays two bots through 30 days of generated markets (none of it is Kalshi data) against a simulated exchange. Every order passes the real risk governor and order guards. The first bot has a model that is better than the price and ends up $53.41 ahead on $1,000. The second buys YES on everything at 100,000 contracts an order: the guards cut each order to 10% of equity and block new buys on 19 of the 30 days, and it still loses $537.67, because the governor stops new buying and does not sell what a bot already holds.
 
 Seed 6 is the default because it shows both halves. Across seeds 1 to 40 the good bot made money in 31 runs and the reckless one lost in 28; try `--seed 2` to watch the reckless bot get lucky.
 
@@ -207,9 +207,9 @@ python cli.py backtest --strategy examples/07_backtest_strategy.py
 python cli.py backtest --strategy my_strategy.py --start 20261101 --cash 500 --json
 ```
 
-Each order goes through `place_guarded_order` and a real `RiskGovernor` against a simulated exchange, so a backtest stops buying when a live bot would. Settlement results come from Kalshi once per market and are cached in `data/corpus/outcomes.jsonl`; `--no-fetch` uses the cache only. The report gives fills, settled P&L, fees, drawdown, and your Brier score against the entry price.
+Each order goes through `place_guarded_order` and a real `RiskGovernor` against a simulated exchange, so a backtest stops buying on the same limits as a live bot: the day opens on the last close, and an overnight fall counts against the daily-loss limit. Settlement results come from Kalshi once per market and are cached in `data/corpus/outcomes.jsonl`; `--no-fetch` uses the cache only. The report gives fills, settled P&L, fees, drawdown, and your Brier score against the entry price.
 
-Read the result with these limits in mind. There is one price per market per day, a buy fills in full at that day's ask, nothing rests, and there is no book depth, so real fills will be worse. At most 20 orders are taken a day, in file order. Under 30 settled trades the report says the sample is too small. `examples/07_backtest_strategy.py` buys favorites and claims the price is right; it has no edge by construction, and a strategy that can't beat it hasn't found anything.
+Read the result with these limits in mind. There is one price per market per day, a buy fills in full at that day's ask, nothing rests, and there is no book depth, so real fills will be worse. At most 20 fills are taken a day, in file order. `decide` has to depend only on the row it gets: the backtester calls it more than once per row and out of order, so a function that remembers earlier calls would see the future. Under 30 settled trades the report says the sample is too small. `examples/07_backtest_strategy.py` buys favorites and claims the price is right; it has no edge by construction, and a strategy that can't beat it hasn't found anything.
 
 ## The bots that ship
 

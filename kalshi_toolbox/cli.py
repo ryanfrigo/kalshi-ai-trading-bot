@@ -1899,7 +1899,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_bt.add_argument("--cash", type=float, default=1000.0, help="Starting cash (default 1000)")
     p_bt.add_argument("--count", type=int, default=10,
                       help="Contracts per order when decide() gives none (default 10)")
-    p_bt.add_argument("--max-orders-per-day", dest="max_orders_per_day", type=int, default=20)
+    p_bt.add_argument("--max-orders-per-day", dest="max_orders_per_day", type=int, default=20,
+                      help="Most fills taken in one day (default 20)")
     p_bt.add_argument("--no-fetch", dest="no_fetch", action="store_true",
                       help="Do not ask Kalshi for settlement results; use the cache only")
     p_bt.add_argument("--json", action="store_true", help="Print the summary and trades as JSON")

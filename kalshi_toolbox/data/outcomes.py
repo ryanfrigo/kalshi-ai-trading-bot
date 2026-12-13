@@ -46,10 +46,15 @@ def load_outcomes(path) -> Dict[str, Dict[str, Any]]:
     if not p.exists():
         return out
     for line in p.read_text().splitlines():
-        if not line.strip():
+        try:                    # a damaged or hand-edited line is dropped, never trusted
+            row = json.loads(line)
+            yes_value = float(row["yes_value"])
+            if not (isinstance(row["ticker"], str) and row["ticker"] and 0.0 <= yes_value <= 1.0):
+                continue
+            out[row["ticker"]] = {"yes_value": yes_value, "result": row.get("result", ""),
+                                  "settled_ts": str(row["settled_ts"])}
+        except (ValueError, KeyError, TypeError):
             continue
-        row = json.loads(line)
-        out[row["ticker"]] = {k: row[k] for k in ("yes_value", "result", "settled_ts")}
     return out
 
 

@@ -35,6 +35,15 @@ def _cents(price: Optional[float]) -> Optional[int]:
     return c if 1 <= c <= 99 else None
 
 
+def _mark(row: Dict[str, Any], side: str) -> int:
+    """What a held contract is worth now, in cents: the bid, and 0 when there is none."""
+    try:
+        cents = int(round(float(row.get(f"{side}_bid") or 0) * 100))
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(100, cents))
+
+
 class SimExchange:
     def __init__(self, cash: float = 1000.0):
         self.cash_cents = int(round(cash * 100))
@@ -48,14 +57,17 @@ class SimExchange:
     # ---- driving the simulation -------------------------------------------------
 
     def load_day(self, now, rows: Iterable[Dict[str, Any]]) -> None:
-        """Make ``rows`` the current market snapshot and refresh the marks of held positions."""
+        """Make ``rows`` the current market snapshot and refresh the marks of held positions.
+
+        A held market with no bid is marked at 0. One that is missing from the
+        snapshot keeps its last mark. If a ticker appears twice, the last row wins.
+        """
         self.now = parse_ts(now)
         self.markets = {r["ticker"]: r for r in rows if r.get("ticker")}
         for ticker, pos in self.positions.items():
             row = self.markets.get(ticker)
-            bid = _cents(row.get(f"{pos['side']}_bid")) if row else None
-            if bid is not None:
-                pos["mark_cents"] = bid
+            if row is not None:
+                pos["mark_cents"] = _mark(row, pos["side"])
 
     def settle(self, outcomes: Dict[str, Dict[str, Any]], final: bool = False) -> List[Dict[str, Any]]:
         """Pay out every held position whose market has settled by ``now``
@@ -163,7 +175,6 @@ class SimExchange:
         fee = fee_for(count)
         self.cash_cents -= count * ask + fee
         self.fees_cents += fee
-        bid = _cents(row.get(f"{side}_bid"))
         if held:
             held["count"] += count
             held["cost_cents"] += count * ask
@@ -171,7 +182,7 @@ class SimExchange:
         else:
             self.positions[ticker] = {
                 "side": side, "count": count, "cost_cents": count * ask, "fee_cents": fee,
-                "mark_cents": bid if bid is not None else ask,
+                "mark_cents": _mark(row, side),
                 "opened": self.now.isoformat() if self.now else "", "category": row.get("cat", ""),
             }
         return count
