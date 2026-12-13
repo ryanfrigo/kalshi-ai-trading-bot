@@ -9,6 +9,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 - A Deploy on Railway button. It carries a referral code, and the README says so.
+- A Kalshi sign-up referral link in the quick start, disclosed in the same line.
 
 ## [3.3.0] - 2026-12-12
 
