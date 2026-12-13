@@ -139,3 +139,16 @@ def test_blueprint_asks_for_the_secrets_and_defaults_to_a_dry_run():
     assert "  - type: worker" in lines and "    runtime: docker" in lines
     assert "      mountPath: /app/data" in lines
     assert "BEGIN" not in text
+
+
+def test_dockerfile_has_no_volume_instruction():
+    # Railway refuses to build a Dockerfile with VOLUME ("The Dockerfile failed validation").
+    instructions = [l.split()[0].upper() for l in (ROOT / "Dockerfile").read_text().splitlines()
+                    if l.strip() and not l.startswith(("#", " "))]
+    assert "VOLUME" not in instructions
+
+
+def test_readme_discloses_the_referral_link():
+    readme = (ROOT / "README.md").read_text()
+    assert "railway.com/deploy/" in readme and "referralCode=" in readme
+    assert "carries my referral code" in readme

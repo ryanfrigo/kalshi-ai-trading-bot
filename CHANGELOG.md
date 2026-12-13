@@ -2,6 +2,14 @@
 
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.1] - 2026-12-12
+
+### Fixed
+- The `Dockerfile` no longer has a `VOLUME` line. Railway refused to build it.
+
+### Added
+- A Deploy on Railway button. It carries a referral code, and the README says so.
+
 ## [3.3.0] - 2026-12-12
 
 ### Added
