@@ -10,14 +10,22 @@ The bot ships with 2 run modes, an LLM directional strategy and a maths-only NO-
 
 I don't claim any shipped strategy makes money. Run them to see a full bot work, then put your own rule in.
 
-## Try it with no keys
+## Install
+
+On a Mac or Linux, paste one line into a terminal:
 
 ```bash
-git clone https://github.com/ryanfrigo/kalshi-ai-trading-bot.git
-cd kalshi-ai-trading-bot
-python3.12 -m venv .venv && source .venv/bin/activate
-pip install -e .
-python cli.py demo
+curl -fsSL https://raw.githubusercontent.com/ryanfrigo/kalshi-ai-trading-bot/main/install.sh | sh
+```
+
+It puts the bot in `~/kalshi-ai-trading-bot` with its own Python environment and writes a `bot` launcher; you don't need git, and there is no environment to activate. A machine with no Python 3.12 or 3.13 gets asked before [uv](https://docs.astral.sh/uv/) is installed to fetch one. Run the same line again to update (your keys and data stay). [`install.sh`](install.sh) is 132 lines; read it first if you don't pipe scripts into a shell.
+
+I ran it on macOS and on Ubuntu 24.04. Windows isn't covered: use WSL, the [Railway button](#run-it-on-a-server) or a [git checkout](#from-a-git-checkout).
+
+Then see it work, with no account:
+
+```bash
+~/kalshi-ai-trading-bot/bot demo
 ```
 
 `demo` replays two bots through 30 days of generated markets (none of it is Kalshi data) against a simulated exchange. Every order passes the real risk governor and order guards. The first bot has a model that is better than the price and ends up $53.41 ahead on $1,000. The second buys YES on everything at 100,000 contracts an order: the guards cut each order to 10% of equity and block new buys on 19 of the 30 days, and it still loses $537.67, because the governor stops new buying and does not sell what a bot already holds.
@@ -44,29 +52,40 @@ Seed 6 is the default because it shows both halves. Across seeds 1 to 40 the goo
 
 The test suite has about 3,700 tests and runs in under a minute with no credentials.
 
-## Quick start
+## Connect your Kalshi account
+
+```bash
+~/kalshi-ai-trading-bot/bot setup
+```
+
+`setup` asks 3 questions. It tells you where to create an API key on Kalshi, takes the Key ID, finds the private key file Kalshi just downloaded (or you drag it into the terminal), and offers to store an OpenRouter key, which only the LLM strategy and `verify` need. It copies the key next to the bot, writes `.env`, and makes one read-only call to check the pair works. It places no orders.
+
+No Kalshi account yet? [This is my referral link](https://kalshi.com/r/2305673f-4084-4dfe-b20a-c24d8979d4f6?utm_campaign=referral&utm_medium=hub_card). Kalshi may pay me a referral bonus if you sign up through it; go to kalshi.com directly if you'd rather it didn't.
+
+Kalshi creates Ed25519 keys by default and the bot signs with either type. Before v3.4.0 it signed with RSA only, so a default key failed on every request; I checked the Ed25519 path against Kalshi's published scheme and with unit tests, not yet with a live Ed25519 key.
+
+Then run the bot. Nothing here places an order:
+
+```bash
+~/kalshi-ai-trading-bot/bot run --safe-compounder    # NO-side maths-only strategy, dry run
+~/kalshi-ai-trading-bot/bot run                      # LLM directional strategy, paper mode
+~/kalshi-ai-trading-bot/bot status                   # your balance and positions
+~/kalshi-ai-trading-bot/bot health                   # checks keys, API connection and the local database
+```
+
+### From a git checkout
+
+To change the code, clone it instead. The commands are the same with `python cli.py` in place of the launcher:
 
 ```bash
 git clone https://github.com/ryanfrigo/kalshi-ai-trading-bot.git
 cd kalshi-ai-trading-bot
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev,mcp]"
-
-cp env.template .env        # then add KALSHI_API_KEY; save your private key as kalshi_private_key.pem
-python cli.py health        # checks keys, API connection and the local database
+python cli.py setup
 ```
 
-No Kalshi account yet? [This is my referral link](https://kalshi.com/r/2305673f-4084-4dfe-b20a-c24d8979d4f6?utm_campaign=referral&utm_medium=hub_card). Kalshi may pay me a referral bonus if you sign up through it; go to kalshi.com directly if you'd rather it didn't.
-
-Get the API key and private key from [Kalshi account settings](https://kalshi.com/account/settings). `OPENROUTER_API_KEY` is only needed for the LLM example strategy and `cli.py verify`.
-
-Then run the bot. Nothing here places an order:
-
-```bash
-python cli.py run                      # LLM directional strategy, paper mode
-python cli.py run --safe-compounder    # NO-side maths-only strategy, dry run
-python examples/02_account_brief.py    # your balance, positions and governor state
-```
+The rest of this page writes commands as `python cli.py ...`; with the installer, type `~/kalshi-ai-trading-bot/bot ...`.
 
 ## Build your own bot
 

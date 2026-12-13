@@ -891,3 +891,22 @@ async def test_cancellation_during_bus_publish_propagates(ws, bus, monkeypatch):
     monkeypatch.setattr(bus, "publish", cancelled)
     with pytest.raises(asyncio.CancelledError):
         await ws._dispatch(json.dumps({"type": "ticker"}))
+
+
+def test_ws_auth_headers_verify_for_an_ed25519_key(tmp_path):
+    # Kalshi's default key type. The WebSocket handshake signs with the same helper as REST.
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+
+    key = ed25519.Ed25519PrivateKey.generate()
+    p = tmp_path / "ed_test_key.pem"
+    p.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    client = KalshiWebSocket(api_key="test-dummy-key-id", private_key_path=str(p))
+    h = client._build_auth_headers()
+    msg = (h["KALSHI-ACCESS-TIMESTAMP"] + "GET" + WS_PATH).encode()
+    key.public_key().verify(base64.b64decode(h["KALSHI-ACCESS-SIGNATURE"]), msg)

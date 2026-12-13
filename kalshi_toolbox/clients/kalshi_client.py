@@ -20,6 +20,7 @@ from urllib.parse import urlencode
 import httpx
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin
@@ -135,6 +136,25 @@ def read_private_key_pem(path: str) -> bytes:
     return pem.replace("\\n", "\n").encode() + b"\n"
 
 
+def sign_text(private_key, text: str) -> str:
+    """Base64 signature of ``text`` in the scheme that matches the key type.
+
+    Kalshi issues Ed25519 keys by default and RSA keys on request. An Ed25519 key
+    signs the text itself; an RSA key signs with RSA-PSS over SHA-256. Kalshi picks
+    the verification scheme from the registered public key.
+    """
+    message = text.encode("utf-8")
+    if isinstance(private_key, Ed25519PrivateKey):
+        signature = private_key.sign(message)
+    else:
+        signature = private_key.sign(
+            message,
+            padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.DIGEST_LENGTH),
+            hashes.SHA256(),
+        )
+    return base64.b64encode(signature).decode("utf-8")
+
+
 class KalshiClient(TradingLoggerMixin):
     """
     Kalshi API client for automated trading.
@@ -188,7 +208,7 @@ class KalshiClient(TradingLoggerMixin):
     
     def _sign_request(self, timestamp: str, method: str, path: str) -> str:
         """
-        Sign request using RSA PSS signing method as per Kalshi API docs.
+        Sign a request with the account's key (Ed25519 or RSA; see ``sign_text``).
         
         Args:
             timestamp: Request timestamp in milliseconds
@@ -200,20 +220,9 @@ class KalshiClient(TradingLoggerMixin):
         """
         # Create message to sign: timestamp + method + path
         message = timestamp + method.upper() + path
-        message_bytes = message.encode('utf-8')
-        
+
         try:
-            # Sign using RSA PSS as per Kalshi documentation
-            signature = self.private_key.sign(
-                message_bytes,
-                padding.PSS(
-                    mgf=padding.MGF1(hashes.SHA256()),
-                    salt_length=padding.PSS.DIGEST_LENGTH
-                ),
-                hashes.SHA256()
-            )
-            
-            return base64.b64encode(signature).decode('utf-8')
+            return sign_text(self.private_key, message)
         except Exception as e:
             self.logger.error("Failed to sign request", error=str(e))
             raise KalshiAPIError(f"Failed to sign request: {e}")

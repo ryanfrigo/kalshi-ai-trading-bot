@@ -8,7 +8,7 @@ import base64
 import pytest
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa
 
 from kalshi_toolbox.clients.kalshi_client import KalshiAPIError, KalshiClient, build_order_v2_payload
 
@@ -43,6 +43,25 @@ async def test_signature_is_rsa_pss_sha256_over_timestamp_upper_method_path(tmp_
         sig = c._sign_request("1700000000000", "get", "/trade-api/v2/portfolio/balance")
         key.public_key().verify(base64.b64decode(sig),
                                 b"1700000000000GET/trade-api/v2/portfolio/balance", PSS, hashes.SHA256())
+    finally:
+        await c.client.aclose()
+
+
+async def test_an_ed25519_key_signs_the_text_itself(tmp_path):
+    # Kalshi creates Ed25519 keys by default. An RSA-PSS call on one raises TypeError,
+    # so every request from a new account failed with "Failed to sign request".
+    key = ed25519.Ed25519PrivateKey.generate()
+    p = tmp_path / "ed.pem"
+    p.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                    serialization.NoEncryption()))
+    c = KalshiClient(api_key=DUMMY_KEY_ID, private_key_path=str(p))
+    try:
+        sig = c._sign_request("1700000000000", "get", "/trade-api/v2/portfolio/balance")
+        raw = base64.b64decode(sig)
+        assert len(raw) == 64
+        key.public_key().verify(raw, b"1700000000000GET/trade-api/v2/portfolio/balance")
+        with pytest.raises(InvalidSignature):
+            key.public_key().verify(raw, b"1700000000000GET/trade-api/v2/portfolio/orders")
     finally:
         await c.client.aclose()
 

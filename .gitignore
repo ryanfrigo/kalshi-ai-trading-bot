@@ -213,3 +213,6 @@ kalshi_private_key*
 
 # external API backfill dumps (parquet) — keep on disk, never in git
 data/external/
+
+# launcher written by install.sh
+/bot
