@@ -8,11 +8,10 @@ A trading bot for [Kalshi](https://kalshi.com/r/2305673f-4084-4dfe-b20a-c24d8979
 
 <p>
   <a href="https://railway.com/deploy/kalshi-ai-trading-bot?referralCode=l-p_-f&amp;utm_medium=integration&amp;utm_source=template&amp;utm_campaign=generic"><img src="https://railway.com/button.svg" alt="Deploy on Railway" height="36"></a>
-  <a href="https://render.com/deploy?repo=https://github.com/ryanfrigo/kalshi-ai-trading-bot"><img src="https://render.com/images/deploy-to-render-button.svg" alt="Deploy to Render" height="36"></a>
   <a href="https://kalshi.com/r/2305673f-4084-4dfe-b20a-c24d8979d4f6?utm_campaign=referral&amp;utm_medium=hub_card"><img src="https://img.shields.io/badge/Open_a_Kalshi_account-28CC95?style=for-the-badge" alt="Open a Kalshi account" height="36"></a>
 </p>
 
-<sub>Two of these pay me. The Railway button carries my referral code, and Railway pays me a share of what a deploy from it spends. Every Kalshi link on this page that opens a sign-up is my referral link, and Kalshi may pay me a referral bonus if you join through it; go to kalshi.com directly if you'd rather it didn't. The Render button pays me nothing. More on the deploy buttons [below](#run-it-on-a-server).</sub>
+<sub>The Railway and Kalshi buttons are referral links.</sub>
 
 The bot ships with 2 run modes, an LLM directional strategy and a maths-only NO-side strategy, and both start in paper or dry-run mode. Underneath it is a toolbox: an async API client, a WebSocket stream, a risk governor with a kill switch, guarded order placement, paper trading, edge measurement, a CLI and an MCP server. A custom bot is one file on top of those parts; [`examples/06_custom_bot.py`](examples/06_custom_bot.py) is 105 lines.
 
@@ -268,11 +267,11 @@ docker run -d --name kalshi-bot -v kalshi-data:/app/data \
 
 A container host can't hand the bot a key file, so the clients also read the key text from `KALSHI_PRIVATE_KEY`. A file at `KALSHI_PRIVATE_KEY_PATH` still wins when it exists. `BOT_INTERVAL_SECONDS` changes the cycle (default 86400). Mount a volume at `/app/data`: the governor's peak and day-start equity live there, and a container that forgets them forgets its drawdown.
 
-[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/kalshi-ai-trading-bot?referralCode=l-p_-f&utm_medium=integration&utm_source=template&utm_campaign=generic) [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/ryanfrigo/kalshi-ai-trading-bot)
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/kalshi-ai-trading-bot?referralCode=l-p_-f&utm_medium=integration&utm_source=template&utm_campaign=generic)
 
-Either button builds this repo's `Dockerfile` in your own account, with a volume at `/app/data`, and asks you for the two secrets; they go to that host and nowhere else. Leave the secrets empty on Railway and the first deploy runs the demo, so you can read the logs before you add a key. The host bills you, not me. The Railway button carries my referral code, and Railway pays me a share of what a deploy from it spends; the Render button pays me nothing. I don't run a hosted version and won't: a hosted bot would have to hold your Kalshi keys.
+The button builds this repo's `Dockerfile` in your own Railway account, with a volume at `/app/data`, and asks you for the two secrets; they go to Railway and nowhere else. Leave the secrets empty and the first deploy runs the demo, so you can read the logs before you add a key. Railway bills you, not me. The button carries my referral code, and Railway pays me a share of what a deploy from it spends. I don't run a hosted version and won't: a hosted bot would have to hold your Kalshi keys.
 
-The image also runs on Fly.io or any host that builds a Dockerfile; set the same variables.
+The image also runs on Fly.io or any host that builds a Dockerfile; set the same variables. For Render there is a `render.yaml` in the repo.
 
 ## Project layout
 
