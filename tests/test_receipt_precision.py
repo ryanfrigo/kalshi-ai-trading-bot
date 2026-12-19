@@ -1,6 +1,6 @@
 """Receipts must agree down to the last fractional fill at any caller precision."""
 
-from decimal import Decimal, Inexact, localcontext
+from decimal import Context, Decimal, Inexact, localcontext
 
 import pytest
 
@@ -23,7 +23,7 @@ def test_a_hundredth_of_a_contract_cannot_disappear_when_checking_a_reply():
     resting = dict(
         status="resting", fill_count_fp="4.91", remaining_count_fp="0.10", initial_count_fp="5.00"
     )
-    with localcontext() as ctx:
+    with localcontext(Context()) as ctx:
         ctx.prec = 1
         with pytest.raises(ValueError):
             verify_acknowledgement(excess, sent)
@@ -39,7 +39,7 @@ def test_no_side_average_fill_price_fees_and_proceeds_use_all_decimal_places():
     sell = build_order_v2_payload(**terms("no", "sell"))
     partial = reply(average_fill_price="0.365432", remaining_count="0.00")
     sale = reply(average_fill_price="0.353211", average_fee_paid="0.012345")
-    with localcontext() as ctx:
+    with localcontext(Context()) as ctx:
         ctx.prec = 1
         ctx.traps[Inexact] = True
         entry = entry_receipt(partial, submitted=buy)
@@ -59,7 +59,7 @@ async def test_a_restart_reconciles_exact_partial_sales_without_rounding_ledger_
     left = fill("left", "3.00", price="0.6000", fee="0.012345", side=side)
     right = fill("right", "4.00", price="0.6100", fee="0.006789", side=side)
     source.pages["portfolio/fills"] = [[left, right]]
-    with localcontext() as ctx:
+    with localcontext(Context()) as ctx:
         ctx.prec = 1
         ctx.traps[Inexact] = True
         assert await review(db, held, source) == "shrunk"
@@ -79,7 +79,7 @@ async def test_a_restart_reconciles_exact_partial_sales_without_rounding_ledger_
 
 def test_canonical_receipt_does_not_round_evidence_to_the_callers_precision():
     evidence = order(taker_fill_cost_dollars="0.982560", maker_fees_dollars="0.012001")
-    with localcontext() as ctx:
+    with localcontext(Context()) as ctx:
         ctx.prec = 1
         snapshot = terminal_snapshot(evidence)
         assert snapshot["fill_count_fp"] == "2.5"
@@ -102,7 +102,7 @@ def test_terminal_cost_with_a_repeating_average_is_checked_before_display(side, 
     )
     first = part(outcome_side=side, count_fp="1.61")
     second = part(outcome_side=side, count_fp="1.39", fill_id="part-2")
-    with localcontext() as ctx:
+    with localcontext(Context()) as ctx:
         ctx.prec = 1
         ctx.traps[Inexact] = True
         (saved,), changes = reconcile([record], [receipt], [first, second, second])
@@ -129,7 +129,7 @@ def test_fractional_settlement_can_be_a_small_loss_even_when_the_side_won():
         fee_cost="0.010014",
         revenue=123,
     )
-    with localcontext() as ctx:
+    with localcontext(Context()) as ctx:
         ctx.prec = 1
         ctx.traps[Inexact] = True
         result = settlement_pnl(example)
