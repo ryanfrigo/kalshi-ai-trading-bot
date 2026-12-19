@@ -14,6 +14,7 @@ import math
 import re
 import uuid
 from decimal import Decimal
+from fractions import Fraction
 from functools import partial
 from typing import Any, Dict, Optional, Tuple
 
@@ -25,7 +26,7 @@ from kalshi_toolbox.clients.kalshi_client import (
 from kalshi_toolbox.utils.direct_receipts import verify_acknowledgement
 from kalshi_toolbox.risk.risk_governor import runtime_file
 from kalshi_toolbox.utils.balances import (
-    amount_cents, balance_cents, fixed_amount, fixed_count, signed_count,
+    amount_cents, balance_cents, fixed_amount, fixed_count, money_math, signed_count,
 )
 from kalshi_toolbox.utils.fees import affordable_contracts
 from kalshi_toolbox.utils.market_quote import MarketQuote, fetch_active_quote
@@ -88,7 +89,7 @@ def cap_count(
             or type(equity_cents) is not int or equity_cents < 0
             or type(committed_cents) is not int or committed_cents < 0):
         return 0, "invalid position cap or exposure"
-    cap = int(equity_cents * Decimal(str(max_position_pct)))
+    cap = int(equity_cents * Fraction(str(max_position_pct)))
     max_by_pos = max(0, cap - committed_cents) // price_cents
     if n > max_by_pos:
         n = max_by_pos
@@ -188,13 +189,15 @@ async def _committed_cents(kalshi_client, ticker: str, price_cents: int) -> int:
     resting = await fetch_all_pages(kalshi_client.get_orders, "orders", status="resting", **options)
     position = position_for(held, ticker)
     total = Decimal(0)
+    context = money_math()
     if position is not None:
         size, cost = holding_cost(position, ticker)
-        total += max(cost * 100, size * price_cents)
+        total = max(context.multiply(cost, 100), context.multiply(size, price_cents))
     for order in resting:
         if matches_market(order, ticker):
             size, cost = resting_cost(order)
-            total += max(cost * 100, size * price_cents)
+            reserve = max(context.multiply(cost, 100), context.multiply(size, price_cents))
+            total = context.add(total, reserve)
     return math.ceil(total)
 
 
@@ -254,7 +257,7 @@ async def account_brief(kalshi_client, governor=None) -> Dict[str, Any]:
                     positions.append({
                         "ticker": ticker,
                         "side": "YES" if fp > 0 else "NO",
-                        "count": int(abs(fp)) if fp == int(fp) else float(abs(fp)),
+                        "count": int(fp.copy_abs()) if fp == int(fp) else float(fp.copy_abs()),
                         "exposure": position_money(mp, "market_exposure_dollars"),
                         "traded": position_money(mp, "total_traded_dollars"),
                     })
@@ -366,7 +369,7 @@ async def place_guarded_order(
     configured = settings.trading.max_position_size_pct
     if type(configured) not in (float, int) or not 0 < configured <= 100:
         return {"ok": False, "reason": "invalid configured position cap"}
-    cap_pct = configured / 100.0
+    cap_pct = float(Fraction(str(configured)) / 100)
     if type(max_position_pct) not in (float, int) or not 0 < max_position_pct <= 1:
         return {"ok": False, "reason": "invalid position cap fraction"}
     max_position_pct = min(max_position_pct, cap_pct)
@@ -508,7 +511,7 @@ def resolve_sell(position_fp, requested_count: Optional[int] = None):
     if not fp:
         return None, 0
     side = "yes" if fp > 0 else "no"
-    held = int(abs(fp))  # Whole-contract helper. Never round a fractional holding up.
+    held = int(fp.copy_abs())  # Never round a fractional holding up.
     count = held if requested_count is None else min(int(requested_count), held)
     return side, max(0, count)
 
@@ -568,7 +571,7 @@ async def close_position(
     sellable = await _sellable_contracts(kalshi_client, ticker, side)
     if sellable is None:
         return {"ok": False, "reason": "sellable_unreadable", "ticker": ticker, "side": side}
-    n = min(n, int(math.floor(sellable + 1e-9)))
+    n = min(n, math.floor(sellable))
     if n < 1:
         return {"ok": False, "reason": "nothing sellable (resting orders cover the holding)",
                 "ticker": ticker, "side": side}

@@ -18,7 +18,7 @@ from kalshi_toolbox.clients.kalshi_client import (
     KalshiClient, KalshiOrderBlocked, build_order_v2_payload, order_definitely_rejected,
 )
 from kalshi_toolbox.utils.market_prices import get_market_prices, is_tradeable_market
-from kalshi_toolbox.utils.balances import amount_cents, fixed_count
+from kalshi_toolbox.utils.balances import amount_cents, fixed_count, money_math
 from kalshi_toolbox.utils.entry_receipts import EntryReceipt, entry_receipt
 from kalshi_toolbox.utils.exit_receipts import (
     PENDING_EXIT_PREFIX, ExitIntent, ExitReceipt, contracts, direct_exit,
@@ -347,6 +347,7 @@ async def _sellable_contracts(kalshi_client: KalshiClient, ticker: str,
         )
         against = "no" if side.lower() == "yes" else "yes"
         resting = Decimal(0)
+        context = money_math()
         for order in orders:
             if not matches_market(order, ticker):
                 continue
@@ -354,8 +355,8 @@ async def _sellable_contracts(kalshi_client: KalshiClient, ticker: str,
             if outcome is None:
                 raise ValueError("missing order direction")
             if outcome == against:
-                resting += left
-        net = Decimal(str(held)) - resting
+                resting = context.add(resting, left)
+        net = context.subtract(Decimal(str(held)), resting)
         # The compatibility return type is float. A reservation must never
         # disappear when that value is converted back for submission.
         as_float = float(net)
@@ -387,7 +388,7 @@ async def _read_ticker_state(kalshi_client: KalshiClient, ticker: str, logger):
             if matches_market(order, ticker):
                 _, left = resting_terms(order)
                 n += 1
-                qty += left
+                qty = money_math().add(qty, left)
         return held, n, float(qty)
     except Exception:
         logger.error("Could not verify the portfolio snapshot. Stale row left open.")

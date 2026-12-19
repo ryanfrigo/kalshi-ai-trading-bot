@@ -5,10 +5,22 @@ https://docs.kalshi.com/api-reference/portfolio/get-balance
 
 import math
 import re
-from decimal import Decimal
+from decimal import Context, Decimal, Inexact
 
 _DOLLARS = re.compile(r"[0-9]{1,17}(?:\.[0-9]{1,6})?")
 _COUNT = re.compile(r"[0-9]{1,17}(?:\.[0-9]{1,2})?")
+
+
+def money_math() -> Context:
+    """Independent fixed-point arithmetic for bounded exchange amounts.
+
+    A dollar value has at most 23 digits and a count has at most 19. Even
+    their product summed over 10,000 records fits in 48 digits. Refuse a
+    lossy calculation instead of accepting the embedding program's rounding.
+    """
+    context = Context(prec=48)
+    context.traps[Inexact] = True
+    return context
 
 
 def fixed_amount(raw: object) -> Decimal:
@@ -28,7 +40,7 @@ def fixed_count(raw: object) -> Decimal:
 def signed_count(raw: object) -> Decimal:
     """A position count. Negative quantities represent NO holdings."""
     if isinstance(raw, str) and raw.startswith("-"):
-        return -fixed_count(raw[1:])
+        return fixed_count(raw[1:]).copy_negate()
     return fixed_count(raw)
 
 
@@ -45,7 +57,7 @@ def amount_cents(response: dict, field: str) -> int:
         raise ValueError(f"invalid {field} in cents")
     key = field + "_dollars"
     if key in response:
-        parsed = int(100 * fixed_amount(response[key]))
+        parsed = int(money_math().multiply(100, fixed_amount(response[key])))
         if cents is not None and cents != parsed:
             raise ValueError(f"conflicting {field} units")
         return parsed

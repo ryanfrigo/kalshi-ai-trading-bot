@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 
-from kalshi_toolbox.utils.balances import fixed_amount, fixed_count
+from kalshi_toolbox.utils.balances import fixed_amount, fixed_count, money_math
 from kalshi_toolbox.utils.order_evidence import (
     direction,
     identifier,
@@ -35,15 +35,16 @@ def holding_cost(row: dict, ticker: str) -> tuple[Decimal, Decimal]:
     """Absolute count and dollar basis for an entry cap. Use face value if absent."""
     if "position_fp" not in row and type(row.get("position")) in (str, int):
         row = dict(row, position_fp=str(row["position"]))
-    size = abs(position_size(row, ticker))
+    size = position_size(row, ticker).copy_abs()
     basis = size
     if "market_exposure_dollars" in row:
         basis = fixed_amount(row["market_exposure_dollars"])
     if "market_exposure" in row:
         old = row["market_exposure"]
-        if type(old) is not int or old < 0 or old > size * 100:
+        context = money_math()
+        if type(old) is not int or old < 0 or old > context.multiply(size, 100):
             raise ValueError("invalid legacy position cost")
-        if "market_exposure_dollars" in row and int(basis * 100) != old:
+        if "market_exposure_dollars" in row and int(context.multiply(basis, 100)) != old:
             raise ValueError("conflicting position costs")
     if basis > size:
         raise ValueError("invalid position cost")
@@ -71,7 +72,7 @@ def resting_terms(row: dict) -> tuple[str | None, Decimal]:
     left = _contracts(row, "remaining_count")
     initial = _contracts(row, "initial_count")
     filled = _contracts(row, "fill_count")
-    if not left or (initial is not None and left + (filled or 0) > initial):
+    if not left or (initial is not None and money_math().add(left, filled or 0) > initial):
         raise ValueError("inconsistent resting quantity")
     if not any(k in row for k in ("book_side", "outcome_side", "side", "action")):
         return None, left
@@ -89,9 +90,9 @@ def _limit(row: dict, side: str) -> Decimal | None:
         cents = row[key]
         if type(cents) is not int or not 0 < cents < 100:
             raise ValueError("invalid legacy limit")
-        if price is not None and price * 100 != cents:
+        if price is not None and money_math().multiply(price, 100) != cents:
             raise ValueError("conflicting limits")
-        price = Decimal(cents) / 100
+        price = money_math().divide(cents, 100)
     if price is not None and not 0 < price < 1:
         raise ValueError("invalid order limit")
     return price
@@ -101,7 +102,8 @@ def resting_cost(row: dict) -> tuple[Decimal, Decimal]:
     """Never infer a discounted commitment from incomplete order evidence."""
     outcome, size = resting_terms(row)
     yes, no = _limit(row, "yes"), _limit(row, "no")
-    if yes is not None and no is not None and yes + no != 1:
+    context = money_math()
+    if yes is not None and no is not None and context.add(yes, no) != 1:
         raise ValueError("conflicting price legs")
     limit = {"yes": yes, "no": no}.get(outcome)
-    return size, size * (limit if limit is not None else Decimal(1))
+    return size, context.multiply(size, limit if limit is not None else Decimal(1))

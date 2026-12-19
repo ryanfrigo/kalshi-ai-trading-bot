@@ -20,9 +20,9 @@ import json
 import math
 import os
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
@@ -139,12 +139,12 @@ def evaluate_risk(
     reasons: List[str] = []
     if not _valid_limits(max_daily_loss_pct, max_drawdown_pct):
         return GovernorDecision(True, ["INVALID_LIMITS: verify risk percentages"], current, sod, peak)
-    if sod > 0 and (sod - current) * 100 >= sod * Decimal(str(max_daily_loss_pct)):
+    if sod > 0 and (sod - current) * 100 >= sod * Fraction(str(max_daily_loss_pct)):
         down = (sod - current) / sod * 100.0
         reasons.append(
             f"DAILY_LOSS: down {down:.1f}% from start-of-day (limit {max_daily_loss_pct:.0f}%)"
         )
-    if peak > 0 and (peak - current) * 100 >= peak * Decimal(str(max_drawdown_pct)):
+    if peak > 0 and (peak - current) * 100 >= peak * Fraction(str(max_drawdown_pct)):
         down = (peak - current) / peak * 100.0
         reasons.append(
             f"DRAWDOWN: down {down:.1f}% from peak (limit {max_drawdown_pct:.0f}%)"
@@ -228,7 +228,7 @@ def configured_limits() -> tuple:
         from kalshi_toolbox.config import settings as _cfg
         value = _cfg.max_drawdown
         if _valid_limits(value) and value <= 1:
-            drawdown = float(Decimal(str(value)) * 100)
+            drawdown = float(Fraction(str(value)) * 100)
     except Exception:
         pass
     return daily, drawdown

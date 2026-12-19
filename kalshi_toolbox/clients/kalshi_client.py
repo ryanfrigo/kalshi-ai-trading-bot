@@ -9,7 +9,8 @@ import json
 import math
 import os
 import time
-from decimal import ROUND_DOWN, Decimal
+from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from typing import Dict, List, Optional, Any
 from urllib.parse import urlencode
@@ -730,10 +731,9 @@ class KalshiClient(TradingLoggerMixin):
                     configured = settings.trading.max_position_size_pct
                     if type(configured) not in (int, float) or not 0 < configured <= 100:
                         raise ValueError("Invalid position cap")
-                    cost = Decimal(payload["count"]) * side_price / 100
-                    equity = Decimal(decision.current_equity_cents) / 100
-                    cap = equity * Decimal(str(configured)) / 100
-                    if cost > cap:
+                    cost_cents = Fraction(payload["count"]) * side_price
+                    cap_cents = decision.current_equity_cents * Fraction(str(configured)) / 100
+                    if cost_cents > cap_cents:
                         gate_error = "POSITION_CAP"
         except Exception:
             gate_error = "RISK_GATE_UNAVAILABLE"
@@ -768,13 +768,17 @@ class KalshiClient(TradingLoggerMixin):
     @staticmethod
     def _within_held(count: Any, held: Optional[Decimal]) -> bool:
         """True iff the serialized count is positive and <= held floored to 2dp."""
-        if held is None or isinstance(count, bool) or not isinstance(count, (int, float)):
+        if (type(held) not in (Decimal, int, float) or type(count) not in (int, float)
+                or not 0 < count < 10**17):
             return False
         if not (math.isfinite(count) and math.isfinite(held)):
             return False
-        sent = Decimal(f"{count:.2f}")
-        held_floor = Decimal(str(held)).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
-        return 0 < sent <= held_floor
+        # Match the actual serialization. Formatting an integer with .2f
+        # would first convert it to float and can lose a whole contract.
+        sent = Decimal(f"{count:.2f}" if type(count) is float else f"{count}.00")
+        # Since sent is already in hundredths, comparing against the exact
+        # holding is equivalent to flooring held to that grid first.
+        return 0 < sent <= Decimal(str(held))
 
     async def _held_on_side(self, ticker: str, side: str) -> Optional[Decimal]:
         """Contracts currently held on ``side`` of ``ticker``; None if unconfirmable."""
@@ -788,7 +792,7 @@ class KalshiClient(TradingLoggerMixin):
             if row is None or side.lower() not in ("yes", "no"):
                 return None
             pos = position_size(row, ticker)
-            return max(pos if side.lower() == "yes" else -pos, Decimal(0))
+            return max(pos if side.lower() == "yes" else pos.copy_negate(), Decimal(0))
         except Exception:
             return None
 
