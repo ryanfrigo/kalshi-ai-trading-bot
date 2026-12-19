@@ -9,8 +9,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Context, Decimal
 
-from kalshi_toolbox.utils.balances import fixed_amount, fixed_count
-from kalshi_toolbox.utils.order_evidence import identifier
+from kalshi_toolbox.utils.balances import fixed_amount, fixed_count, whole_cent_limit
+from kalshi_toolbox.utils.order_evidence import identifier, order_path_id
+from kalshi_toolbox.utils.orderbook import read_book
 
 FRESH_SECONDS = 60
 
@@ -155,3 +156,31 @@ async def fetch_active_quote(client, ticker: str) -> MarketQuote:
     started = time.monotonic()
     payload = await client.get_market(ticker)
     return active_quote(market_row(payload, ticker), ticker, started=started)
+
+
+@dataclass(frozen=True)
+class ExitBid:
+    quote: MarketQuote
+    cents: int
+    size: Decimal
+
+
+async def fetch_exit_bid(client, ticker: str, side: str) -> ExitBid:
+    """Match one binary market quote to the held side of a fresh depth snapshot.
+
+    The client accepts only whole cents. Never lower a floor to force a sale.
+    The caller still needs to guard the observation through dispatch.
+    """
+    if side not in ("yes", "no"):
+        raise ValueError("Invalid held side")
+    quote = await fetch_active_quote(client, order_path_id(ticker))
+    price = quote.at_touch(side, "sell")
+    cents = whole_cent_limit(price)
+    if cents is None:
+        raise ValueError("No supported bid")
+    size = quote.bid_size if side == "yes" else quote.ask_size
+    book = read_book(await client.get_orderbook(ticker, depth=1), ticker=ticker)
+    bids = book.yes if side == "yes" else book.no
+    if not bids or bids[-1] != (price, size) or not quote.current():
+        raise ValueError("Bid unavailable or changed during review")
+    return ExitBid(quote, cents, size)

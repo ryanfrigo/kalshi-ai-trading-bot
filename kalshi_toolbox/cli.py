@@ -1575,27 +1575,6 @@ def open_positions_from_v2(rows: list[dict]) -> list[tuple[str, float]]:
     return positions
 
 
-def _best_bid_cents(book_resp: dict, side: str) -> int | None:
-    """Best bid on ``side`` in whole cents, or None when the book shows no bid.
-
-    v2 replies carry ``orderbook_fp`` with ``yes_dollars`` [["0.48", "100"]]. Old
-    replies carry ``orderbook`` with ``yes`` [[48, 100]]. A sub-cent bid rounds down:
-    a sell below the bid still crosses, a sell above it would rest. Raises on a price
-    it can't read or can't send.
-    """
-    fp = book_resp.get("orderbook_fp")
-    if isinstance(fp, dict) and fp.get(f"{side}_dollars"):
-        cents = [math.floor(Decimal(str(level[0])) * 100) for level in fp[f"{side}_dollars"]]
-    else:
-        cents = [int(level[0]) for level in (book_resp.get("orderbook") or {}).get(side) or []]
-    if not cents:
-        return None
-    best = max(cents)
-    if not 1 <= best <= 99:
-        raise ValueError(f"bid {best}¢ is outside 1-99¢")
-    return best
-
-
 def cmd_close_all(args: argparse.Namespace) -> None:
     """Owner-controlled preview or best-effort reduce-only IOC exits.
 
@@ -1633,6 +1612,7 @@ def cmd_close_all(args: argparse.Namespace) -> None:
         )
         from kalshi_toolbox.jobs.execute import _order_outcome, _sellable_contracts
         from kalshi_toolbox.utils.exit_receipts import direct_exit
+        from kalshi_toolbox.utils.market_quote import fetch_exit_bid
         from kalshi_toolbox.utils.pagination import fetch_all_pages
         client = KalshiClient()
 
@@ -1697,18 +1677,21 @@ def cmd_close_all(args: argparse.Namespace) -> None:
                     continue
 
                 try:
-                    book_resp = await client.get_orderbook(ticker, depth=1)
-                    best_bid_cents = _best_bid_cents(book_resp, side)
-                    if best_bid_cents is None:
-                        print(f"  ⚠️  {ticker}: no {side.upper()} bids in book — skipping")
-                        failed += 1
-                        continue
+                    bid = await fetch_exit_bid(client, ticker, side)
+                    best_bid_cents = bid.cents
+                    at_bid = min(Decimal(str(quantity)), bid.size)
+                    quantity = float(at_bid)
+                    if Decimal(str(quantity)) != at_bid or Decimal(f"{quantity:.2f}") != at_bid:
+                        raise ValueError("Unsupported bid size")
                 except Exception:
-                    print(f"  ❌ {ticker}: orderbook fetch failed")
+                    print(f"  ❌ {ticker}: unverified bid. No sale sent.")
                     failed += 1
                     continue
 
                 if not live_mode:
+                    if quantity != abs(contracts):
+                        print("  Only part of the listed holding is available at the bid.")
+                        failed += 1
                     print(
                         f"  [DRY] would sell {quantity} {side.upper()} of {ticker} "
                         f"at {best_bid_cents}¢ (~${best_bid_cents * quantity / 100:.2f})"
@@ -1738,7 +1721,7 @@ def cmd_close_all(args: argparse.Namespace) -> None:
                     continue
 
                 try:
-                    resp = await client.place_order(**order_params)
+                    resp = await client.place_order(**order_params, guarded_quote=bid.quote)
                 except Exception as exc:
                     failed += 1
                     if isinstance(exc, KalshiOrderBlocked):

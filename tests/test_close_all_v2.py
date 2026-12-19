@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from tests.exit_fixtures import sell_response
+from tests.market_fixtures import active_market
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -67,8 +68,15 @@ class _FakeKalshiClient:
     async def get_orders(self, **kw):
         return {"orders": []}
 
+    async def get_market(self, ticker):
+        return {"market": active_market(
+            ticker, bid="0.50", ask="0.60", yes_bid_size_fp="2103", yes_ask_size_fp="10",
+        )}
+
     async def get_orderbook(self, ticker, depth=1):
-        return {"orderbook": {"yes": [[50, 10]], "no": [[40, 10]]}}
+        return {"orderbook_fp": {
+            "yes_dollars": [["0.50", "2103"]], "no_dollars": [["0.40", "10"]]
+        }}
 
     async def place_order(self, **kwargs):
         self.placed.append(kwargs)

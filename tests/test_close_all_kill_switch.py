@@ -5,6 +5,7 @@ from argparse import Namespace
 import pytest
 
 from tests.exit_fixtures import sell_response
+from tests.market_fixtures import active_market
 
 from kalshi_toolbox import cli
 from kalshi_toolbox.clients import kalshi_client as kc
@@ -58,6 +59,9 @@ class Fake:
         if isinstance(reply, Exception):
             raise reply
         return {"orders": reply, "cursor": ""} if isinstance(reply, list) else reply
+
+    async def get_market(self, ticker):
+        return {"market": active_market(ticker, yes_bid_size_fp="5", yes_ask_size_fp="5")}
 
     async def get_orderbook(self, ticker, depth=1):
         reply = Fake.books.get(ticker, Fake.default_book)
@@ -122,29 +126,28 @@ def test_v2_book_sells_no_at_the_best_no_bid(run):
     assert Fake.placed[0]["reduce_only"] is True
 
 
-def test_old_book_shape_still_sells(run):
-    Fake.default_book = {"orderbook": {"yes": [[30, 1], [47, 1]], "no": []}}
+@pytest.mark.parametrize("book", [
+    {"orderbook": {"yes": [[30, 1], [47, 1]], "no": []}},
+    {**V2_BOOK, "orderbook": {"yes": [[11, 1]]}},
+    {"orderbook_fp": {"yes_dollars": []}, "orderbook": {"yes": [[12, 1]]}},
+    {"orderbook_fp": {"yes_dollars": [["0.487", "5"]], "no_dollars": []}},
+    {**V2_BOOK, "ticker": "OTHER"},
+])
+def test_no_fallback_to_legacy_mixed_or_unmatched_bids(run, book):
+    Fake.default_book = book
     code, _ = run(_rows(("A", "1.00")))
-    assert code == 0 and Fake.placed[0]["yes_price"] == 47
+    assert code == 1 and Fake.placed == []
 
 
-def test_v2_book_wins_when_a_reply_has_both(run):
-    Fake.default_book = {**V2_BOOK, "orderbook": {"yes": [[11, 1]]}}
-    run(_rows(("A", "1.00")))
-    assert Fake.placed[0]["yes_price"] == 48
-
-
-def test_old_book_is_used_when_the_v2_side_is_empty(run):
-    Fake.default_book = {"orderbook_fp": {"yes_dollars": []}, "orderbook": {"yes": [[12, 1]]}}
-    run(_rows(("A", "1.00")))
-    assert Fake.placed[0]["yes_price"] == 12
-
-
-@pytest.mark.parametrize("bid,cents", [("0.487", 48), ("0.99", 99), ("0.01", 1), ("0.29", 29)])
-def test_v2_bid_rounds_down_to_whole_cents_so_the_sell_crosses(run, bid, cents):
-    Fake.default_book = {"orderbook_fp": {"yes_dollars": [[bid, "1"]]}}
-    run(_rows(("A", "1.00")))
-    assert Fake.placed[0]["yes_price"] == cents
+@pytest.mark.parametrize("live", [True, False])
+def test_visible_size_caps_sales_and_previews(run, live):
+    code, out = run(_rows(("A", "6.00")), live=live)
+    assert code == 1 and "available" in out
+    if live:
+        order, = Fake.placed
+        assert order["count"] == 5 and order["guarded_quote"].ticker == "A"
+    else:
+        assert not Fake.placed and "would sell 5.0 YES" in out
 
 
 @pytest.mark.parametrize("book", [
@@ -156,7 +159,7 @@ def test_no_bid_on_our_side_sends_nothing_and_exits_1(run, book):
     Fake.default_book = book
     code, out = run(_rows(("A", "1.00")))
     assert code == 1 and Fake.placed == []
-    assert "no YES bids" in out and "1 failure(s)" in out
+    assert "unverified bid" in out and "1 failure(s)" in out
 
 
 @pytest.mark.parametrize("book", [
@@ -178,7 +181,7 @@ def test_a_bid_it_cant_read_or_send_fails_that_position_and_sells_the_rest(run, 
     code, out = run(_rows(("BAD", "1.00"), ("GOOD", "1.00")))
     assert code == 1
     assert [o["ticker"] for o in Fake.placed] == ["GOOD"]
-    assert "BAD: orderbook fetch failed" in out
+    assert "BAD: unverified bid" in out
 
 
 # ---- every page, or a loud failure ----

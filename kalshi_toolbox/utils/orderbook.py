@@ -52,6 +52,8 @@ def read_book(ob: object, *, ticker: str | None = None) -> OrderBook:
     """Validate both sides and every supplied identity, even below the best bid."""
     if not isinstance(ob, dict) or not isinstance(fp := ob.get("orderbook_fp"), dict):
         raise ValueError("Expected a fixed-point book")
+    if "error" in ob or "error" in fp:
+        raise ValueError("Order book returned an error")
     if "orderbook" in ob or "yes" in fp or "no" in fp:
         raise ValueError("Mixed order book formats")
     identities = [obj[key] for obj in (ob, fp) for key in ("ticker", "market_ticker") if key in obj]

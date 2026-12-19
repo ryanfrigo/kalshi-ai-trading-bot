@@ -80,8 +80,7 @@ class Exchange:
             return httpx.Response(200, json={"market_positions": rows, "cursor": ""})
         if path.endswith("/orderbook"):
             return httpx.Response(200, json={
-                "orderbook": {"yes": [[48, 100]], "no": [[50, 100]]},
-                "orderbook_fp": {"yes_dollars": [["0.48", "100"]], "no_dollars": [["0.50", "100"]]}})
+                "orderbook_fp": {"yes_dollars": [["0.48", "12.50"]], "no_dollars": [["0.50", "20.25"]]}})
         if path.startswith("/trade-api/v2/markets/"):
             t = path.rsplit("/", 1)[-1]
             return httpx.Response(200, json={"market": {"ticker": t, **self.markets.get(t, active_market(t))}})
