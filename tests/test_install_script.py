@@ -29,15 +29,17 @@ def test_readme_distinguishes_the_downloaded_installer_from_the_preview():
     assert "](install.sh)" in readme
 
 
-def test_the_script_deletes_only_its_own_download_and_venv():
+def test_the_script_deletes_only_its_own_unique_workspace():
     deletes = [
         line.strip()
         for line in SCRIPT.read_text().splitlines()
         if re.search(r"\brm\b", line) and not line.lstrip().startswith("#")
     ]
-    assert deletes == ['rm -f "$ARCHIVE"', 'rm -rf "$DIR/.venv"', 'rm -f "$UV_SCRIPT"']
+    assert deletes == ["""trap 'rm -rf "$WORK"' 0"""]
     text = SCRIPT.read_text()
-    assert 'ARCHIVE="$DIR/.download.tar.gz"' in text and 'UV_SCRIPT="$DIR/.uv-install.sh"' in text
+    assert 'WORK="$(mktemp -d "$DIR/.install.XXXXXXXX")"' in text
+    assert 'ARCHIVE="$WORK/source.tar.gz"' in text
+    assert 'UV_SCRIPT="$WORK/uv-install.sh"' in text
 
 
 def test_the_launcher_finds_its_own_folder_and_embeds_no_path():
@@ -47,7 +49,7 @@ def test_the_launcher_finds_its_own_folder_and_embeds_no_path():
     body = text.split("<<'LAUNCHER'\n", 1)[1].split("\nLAUNCHER", 1)[0]
     assert "$DIR" not in body
     assert 'HERE="$(cd "$(dirname "$0")" && pwd)"' in body
-    assert 'exec "$HERE/.venv/bin/kalshi-bot" "$@"' in body
+    assert 'exec "$HERE/.venv/bin/python" -I -m kalshi_toolbox.cli "$@"' in body
 
 
 @pytest.mark.parametrize("kind", ["checkout", "worktree", "symlink", "dangling"])

@@ -47,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/ryanfrigo/kalshi-ai-trading-bot/mai
 
 Read the [installer on main](https://github.com/ryanfrigo/kalshi-ai-trading-bot/blob/main/install.sh) before running it. It puts the bot in `~/kalshi-ai-trading-bot` with its own Python environment and writes a `bot` launcher. You don't need Git or an activation step. A machine with no Python 3.12 or 3.13 gets asked before [uv](https://docs.astral.sh/uv/) is installed to fetch one.
 
-Rerunning the installer replaces source files. Back up any local edits, keys and data first. Update a clone, linked worktree or submodule with Git. The [installer in this preview](install.sh) also checks for a `.git` file or link before downloading.
+Rerunning the installer replaces source files. Back up any local edits, keys and data first. Update a clone, linked worktree or submodule with Git. The [installer in this preview](install.sh) checks for a `.git` file or link, validates the download separately and asks for an explicit yes before starting account setup. See [safe updates and recovery](docs/INSTALL.md).
 
 I ran it on macOS and on Ubuntu 24.04. Windows isn't covered: use WSL, the [Railway button](#run-it-on-a-server) or a [git checkout](#from-a-git-checkout).
 
