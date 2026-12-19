@@ -526,6 +526,8 @@ class DatabaseManager(TradingLoggerMixin):
                 UPDATE positions SET exit_request_id = ?, exit_order_id = ?,
                     exit_order_read_failures = 0
                 WHERE {where}
+                  AND stop_loss_price IS ? AND take_profit_price IS ?
+                  AND max_hold_hours IS ? AND target_confidence_change IS ? AND confidence IS ?
                   AND NOT EXISTS (SELECT 1 FROM positions p
                     WHERE p.market_id = positions.market_id AND p.id != positions.id
                       AND (p.status IN ('open','pending') OR p.exit_order_id IS NOT NULL))
@@ -535,7 +537,9 @@ class DatabaseManager(TradingLoggerMixin):
                   AND (exit_request_id IS NULL OR EXISTS (SELECT 1 FROM exit_receipts
                     WHERE client_order_id = positions.exit_request_id
                       AND position_id = positions.id AND state IN ('terminal','rejected')))
-            """, (intent.client_id, pending.exit_order_id, *params, intent.client_id))
+            """, (intent.client_id, pending.exit_order_id, *params,
+                  position.stop_loss_price, position.take_profit_price, position.max_hold_hours,
+                  position.target_confidence_change, position.confidence, intent.client_id))
             if result.rowcount != 1:
                 return False
             await db.execute("""

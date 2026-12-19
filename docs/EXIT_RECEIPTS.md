@@ -14,6 +14,10 @@ The profit and stop helpers compare a held-side bid to the entry price times one
 
 Both helpers check the price and displayed quantity against fresh depth before recording a request. A missing or stale quote, conflicting sizes or a price between whole cents can leave a position open. The live request cannot exceed the matching displayed quantity or the available holding. A stop is a condition for an attempt. It cannot guarantee a maximum loss. The `orders_placed` counter records accepted receipts and can include a zero fill. Check the remaining position and fees separately.
 
+Position-specific and time-based exits use the same depth check. The tracker interprets older naive timestamps as local wall time and compares elapsed time in UTC. Derived defaults preserve an explicit holding period. The SQLite claim compares the original position, confidence and stored targets under the writer lock. An intervening edit can therefore stop the request.
+
+Final settlement follows a separate path. An eligible payout can be zero even when there is no book. The tracker checks the market identity, final outcome and settlement timestamp, leaves unresolved exits open and calculates gross proceeds before recording the result. Reconcile actual settlement fees and receipts independently.
+
 ## Account-wide command
 
 `close-all` reads the account even in preview mode. Its scope includes **every holding**, including manual trades and other systems. Keep it out of unattended workflows and shared accounts. A request can realize a loss. The command has no persistent execution journal and cannot establish who owns inventory.

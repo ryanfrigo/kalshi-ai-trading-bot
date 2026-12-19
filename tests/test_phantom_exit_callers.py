@@ -268,9 +268,7 @@ def _track(tmp_path, client, yes_bid=0.46):
     from kalshi_toolbox.jobs.track import run_tracking
     # default +15%: hits take_profit_price 0.45 but not run_tracking's 20%
     # profit-taking job, so the sell comes from the close loop under test.
-    client.get_market = AsyncMock(return_value={"market": {
-        "status": "active", "result": None, "yes_bid_dollars": yes_bid,
-        "no_bid_dollars": round(1 - yes_bid, 2)}})
+    client.yes_cents = round(yes_bid * 100)
     client.close = AsyncMock()
 
     async def go():

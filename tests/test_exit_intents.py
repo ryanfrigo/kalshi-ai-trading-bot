@@ -419,3 +419,21 @@ async def test_missing_fee_is_unknown_and_an_unfilled_terminal_exit_releases_onl
     ex.send = without_fee
     assert await run((db, held, ex))
     assert all(r["fees"] is None for r in read(db))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "stop_loss_price = 0.15",
+        "take_profit_price = 0.75",
+        "max_hold_hours = 2",
+        "target_confidence_change = 0.25",
+        "confidence = 0.76",
+    ],
+)
+async def test_edits_to_targets_invalidate_a_pending_decision_before_the_claim(case, change):
+    db, pos, ex = case
+    with sqlite3.connect(db.db_path) as conn:
+        conn.execute(f"UPDATE positions SET {change} WHERE id=?", (pos.id,))
+    assert not await run(case)
+    assert ex.sent == [] and read(db) == []

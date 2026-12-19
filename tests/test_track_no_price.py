@@ -1,5 +1,6 @@
 """#97: an empty book (bid 0 / missing / None) must never trigger a stop-loss sell."""
 import pytest
+from tests.market_fixtures import active_market, bid_book
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -83,13 +84,15 @@ async def test_run_tracking_nan_entry_or_stop_skips_that_position_and_continues(
 
     async def get_market(ticker):
         seen.append(ticker)
-        return {"market": {"status": "active", "yes_bid_dollars": 0.30, "no_bid_dollars": 0.60}}
+        return {"market": active_market(ticker, bid="0.30", ask="0.40")}
 
     db = MagicMock()
     db.get_open_live_positions = AsyncMock(return_value=[bad_entry, bad_stop, good])
     db.add_trade_log = AsyncMock()
     db.update_position_status = AsyncMock()
     mock_client.return_value.get_market = get_market
+    mock_client.return_value.get_orderbook = AsyncMock(side_effect=lambda ticker, depth:
+        bid_book(active_market(ticker, bid="0.30", ask="0.40")))
     mock_client.return_value.close = AsyncMock()
     mock_sell.return_value = False
     with patch("kalshi_toolbox.jobs.execute.place_profit_taking_orders", AsyncMock(return_value={"orders_placed": 0})), \
@@ -99,7 +102,7 @@ async def test_run_tracking_nan_entry_or_stop_skips_that_position_and_continues(
 
 
 # ---- issue #49: a $0 exit on a non-resolution path is refused, live or paper ----------
-LIVE_BOOK = {"status": "active", "yes_bid_dollars": 0.55, "no_bid_dollars": 0.45}
+LIVE_BOOK = active_market("NP-1", bid="0.55", ask="0.57")
 
 
 async def _track(mock_client, market, decision, live):
@@ -108,6 +111,7 @@ async def _track(mock_client, market, decision, live):
     db.add_trade_log = AsyncMock()
     db.update_position_status = AsyncMock()
     mock_client.return_value.get_market = AsyncMock(return_value={"market": market})
+    mock_client.return_value.get_orderbook = AsyncMock(return_value=bid_book(market))
     mock_client.return_value.close = AsyncMock()
     paper = MagicMock(return_value=True)
     with patch("kalshi_toolbox.jobs.execute.place_profit_taking_orders", AsyncMock(return_value={"orders_placed": 0})), \
@@ -176,6 +180,7 @@ async def test_paper_exit_that_fails_leaves_the_position_open(mock_client, mock_
     db.add_trade_log = AsyncMock()
     db.update_position_status = AsyncMock()
     mock_client.return_value.get_market = AsyncMock(return_value={"market": LIVE_BOOK})
+    mock_client.return_value.get_orderbook = AsyncMock(return_value=bid_book(LIVE_BOOK))
     mock_client.return_value.close = AsyncMock()
     with patch("kalshi_toolbox.jobs.execute.place_profit_taking_orders", AsyncMock(return_value={"orders_placed": 0})), \
          patch("kalshi_toolbox.jobs.execute.place_stop_loss_orders", AsyncMock(return_value={"orders_placed": 0})), \

@@ -2,6 +2,7 @@ import os
 import pytest
 
 from tests.exit_fixtures import sell_response
+from tests.market_fixtures import active_market, bid_book
 from unittest.mock import patch, AsyncMock
 from datetime import datetime, timezone
 
@@ -138,14 +139,9 @@ async def test_non_resolution_exit_requires_successful_sell(
 
     # Active market; YES price has reached our take-profit target.
     mock_api = mock_kalshi_client.return_value
-    mock_api.get_market = AsyncMock(return_value={
-        "market": {
-            "status": "active",
-            "result": None,
-            "yes_bid_dollars": 0.46,  # +15%: below the 20% profit-taking job
-            "no_bid_dollars": 0.54,
-        }
-    })
+    market = active_market(test_position.market_id, bid="0.46", ask="0.47")
+    mock_api.get_market = AsyncMock(return_value={"market": market})
+    mock_api.get_orderbook = AsyncMock(return_value=bid_book(market))
     mock_api.close = AsyncMock()
 
     # Sell order placement fails — position must stay open.
@@ -206,14 +202,9 @@ async def test_non_resolution_exit_closes_after_successful_sell(
     test_position.id = position_id
 
     mock_api = mock_kalshi_client.return_value
-    mock_api.get_market = AsyncMock(return_value={
-        "market": {
-            "status": "active",
-            "result": None,
-            "yes_bid_dollars": 0.46,  # +15%: below the 20% profit-taking job
-            "no_bid_dollars": 0.54,
-        }
-    })
+    market = active_market(test_position.market_id, bid="0.46", ask="0.47")
+    mock_api.get_market = AsyncMock(return_value={"market": market})
+    mock_api.get_orderbook = AsyncMock(return_value=bid_book(market))
     mock_api.close = AsyncMock()
 
     # Exercise the actual transaction against a fake order response.
@@ -301,16 +292,9 @@ async def test_v2_dollar_bid_drives_take_profit_price(mock_kalshi_client, mock_p
     test_position.id = position_id
 
     mock_api = mock_kalshi_client.return_value
-    mock_api.get_market = AsyncMock(return_value={
-        "market": {
-            "status": "active",
-            "result": None,
-            "yes_bid_dollars": 0.46,  # +15%: below the 20% profit-taking job
-            "yes_ask_dollars": 0.47,
-            "no_bid_dollars": 0.53,
-            "no_ask_dollars": 0.54,
-        }
-    })
+    market = active_market(test_position.market_id, bid="0.46", ask="0.47")
+    mock_api.get_market = AsyncMock(return_value={"market": market})
+    mock_api.get_orderbook = AsyncMock(return_value=bid_book(market))
     mock_api.close = AsyncMock()
     mock_place_sell.return_value = True
 
