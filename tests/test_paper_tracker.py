@@ -311,6 +311,10 @@ def test_appeal_changes_result_before_finalization(settle_run):
 @pytest.mark.parametrize("override", [
     {"ticker": "OTHER"}, {"settlement_value_dollars": "0.0000"},
     {"settlement_value_dollars": True}, {"notional_value_dollars": "20.00"},
+    {"market_ticker": "OTHER"}, {"notional_value": 1}, {"notional_value": 100.0},
+    {"settlement_value": 0}, {"settlement_value": True}, {"settlement_value": "100"},
+    {"result": "scalar", "settlement_value_dollars": "0.3333", "settlement_value": 33},
+    {"result": "void", "settlement_value": 0},
     {"settlement_ts": "wrong"}, {"settlement_ts": None},
     {"settlement_ts": "2000-01-01T00:00:00Z"}, {"settlement_ts": "2999-01-01T00:00:00Z"},
 ])
@@ -319,6 +323,18 @@ def test_uncertain_receipts_stay_pending(settle_run, override):
     assert settle_run({"MKT-A": {"status": "finalized", "result": "yes", **override}}) == 0
     assert row(i)["outcome"] == "pending"
     assert FakeKalshi.closed == 1
+
+
+@pytest.mark.parametrize("result,raw,legacy", [
+    ("yes", None, 100), ("no", "0.00", 0), ("scalar", "0.330000", 33),
+])
+def test_matching_cent_fields_do_not_change_paper_settlement(settle_run, result, raw, legacy):
+    i = sig("YES", .40)
+    market = {"status": "finalized", "result": result, "market_ticker": "MKT-A",
+              "notional_value": 100, "notional_value_dollars": "1.0000",
+              "settlement_value": legacy, "settlement_value_dollars": raw}
+    assert settle_run({"MKT-A": market}) == 1
+    assert row(i)["settlement_price"] == pytest.approx(legacy / 100)
 
 
 def test_scalar_settlement_uses_fractional_payout_on_the_chosen_side(settle_run):

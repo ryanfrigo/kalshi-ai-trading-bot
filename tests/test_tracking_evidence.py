@@ -134,6 +134,33 @@ async def test_scalar_no_settlement_survives_low_decimal_precision_and_needs_no_
     client.place_order.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"notional_value": 50},
+        {"settlement_value": 67},
+        {"settlement_value": 66.67},
+        {"settlement_value": None},
+    ],
+)
+async def test_conflicting_settlement_keeps_inventory_open_without_a_sale(monkeypatch, bad):
+    now = datetime.now(timezone.utc)
+    row = {
+        "ticker": "PRIVATE-MARKER",
+        "status": "finalized",
+        "result": "scalar",
+        "settlement_ts": (now - timedelta(minutes=1)).isoformat(),
+        "notional_value_dollars": "1",
+        "settlement_value_dollars": "0.6667",
+        **bad,
+    }
+    db, client = case(monkeypatch, when=now - timedelta(hours=2), row=row, side="NO")
+    await track.run_tracking(db, live=True)
+    db.record_partial_exit.assert_not_awaited()
+    client.get_orderbook.assert_not_awaited()
+    client.place_order.assert_not_awaited()
+
+
 async def test_dynamic_defaults_keep_a_shorter_stored_holding_period(monkeypatch):
     db, client = case(monkeypatch, when=datetime.now(timezone.utc) - timedelta(hours=2))
     original = db.get_open_live_positions.return_value[0]

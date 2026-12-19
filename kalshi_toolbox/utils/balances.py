@@ -38,6 +38,14 @@ def fixed_amount(raw: object) -> Decimal:
     return Decimal(raw)
 
 
+def require_whole_alias(row: dict, name: str, exact: Decimal, factor: int) -> None:
+    """A supplied legacy integer must agree exactly, even on a sub-cent market."""
+    if name in row:
+        old = row[name]
+        if type(old) is not int or old != money_math().multiply(exact, factor):
+            raise ValueError("Conflicting legacy market amount")
+
+
 def whole_cent_limit(price: object) -> int | None:
     """Accept exact advertised whole-cent ticks independent of caller rounding."""
     if type(price) not in (int, float, Decimal):

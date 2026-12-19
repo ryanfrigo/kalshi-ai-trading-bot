@@ -36,7 +36,7 @@ Both helpers check the price and displayed quantity against fresh depth before r
 
 Position-specific and time-based exits use the same depth check. The tracker interprets older naive timestamps as local wall time and compares elapsed time in UTC. Derived defaults preserve an explicit holding period. The SQLite claim compares the original position, confidence and stored targets under the writer lock. An intervening edit can therefore stop the request.
 
-Final settlement follows a separate path. An eligible payout can be zero even when there is no book. The tracker checks the market identity, final outcome and settlement timestamp, leaves unresolved exits open and calculates gross proceeds before recording the result. Reconcile actual settlement fees and receipts independently.
+Final settlement follows a separate path. An eligible payout can be zero even when there is no book. The tracker checks the market identity, final outcome and settlement timestamp, leaves unresolved exits open and calculates gross proceeds before recording the result. It assumes a one-dollar contract if the notional is absent. A conflicting ticker, notional or legacy cent payout leaves the position open for review. Reconcile actual settlement fees and receipts independently.
 
 ## Account-wide command
 

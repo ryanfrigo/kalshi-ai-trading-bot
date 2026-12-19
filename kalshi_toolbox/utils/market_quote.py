@@ -9,7 +9,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Context, Decimal
 
-from kalshi_toolbox.utils.balances import fixed_amount, fixed_count, whole_cent_limit
+from kalshi_toolbox.utils.balances import (
+    fixed_amount,
+    fixed_count,
+    require_whole_alias,
+    whole_cent_limit,
+)
 from kalshi_toolbox.utils.order_evidence import identifier, order_path_id
 from kalshi_toolbox.utils.orderbook import read_book
 
@@ -27,18 +32,11 @@ def _timestamp(value: object) -> datetime:
     return stamp
 
 
-def _whole_alias(row: dict, name: str, exact: Decimal, factor: int) -> None:
-    if name in row:
-        old = row[name]
-        if type(old) is not int or old != Context(prec=26).multiply(exact, factor):
-            raise ValueError("Conflicting legacy market amount")
-
-
 def _price(row: dict, name: str) -> Decimal:
     value = fixed_amount(row.get(name + "_dollars"))
     if not 0 <= value <= 1 or value.as_tuple().exponent < -4:
         raise ValueError("Invalid dollar quote")
-    _whole_alias(row, name, value, 100)
+    require_whole_alias(row, name, value, 100)
     return value
 
 
@@ -48,7 +46,7 @@ def _size(row: dict, name: str, opposite: str) -> Decimal:
     if other in row and fixed_count(row[other]) != value:
         raise ValueError("Conflicting quote sizes")
     for key in (name, opposite):
-        _whole_alias(row, key + "_size", value, 1)
+        require_whole_alias(row, key + "_size", value, 1)
     return value
 
 
@@ -107,7 +105,7 @@ def active_quote(row: dict, ticker: str, *, started: float | None = None) -> Mar
     ):
         raise ValueError("Expected an active binary dollar market")
     identifier(row.get("event_ticker"))
-    _whole_alias(row, "notional_value", Decimal(1), 100)
+    require_whole_alias(row, "notional_value", Decimal(1), 100)
     close = _timestamp(row.get("close_time"))
     expiry = _timestamp(row.get("latest_expiration_time", row.get("expiration_time")))
     if "open_time" in row and _timestamp(row["open_time"]) > datetime.now(timezone.utc):
