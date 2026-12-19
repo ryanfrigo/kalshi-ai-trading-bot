@@ -71,11 +71,33 @@ async def test_historical_orders_request_shape():
 
 # ---- (3) end to end: get_order 404 -> archived page 2 -> booked once ---------------------
 
-def test_404_then_archived_page_two_books_the_fill_once(tmp_path):
+@pytest.mark.parametrize("present", [True, False], ids=["verified", "missing"])
+def test_404_then_archived_page_two_books_the_fill_once(tmp_path, present):
     calls = []
 
     def handle(req):
-        calls.append((req.url.path, req.url.params.get("cursor")))
+        cursor = req.url.params.get("cursor")
+        calls.append((req.url.path, cursor))
+        assert req.method == "GET"
+        if req.url.path.endswith("/fills"):
+            required = {"subaccount": "0", "ticker": "RX-1", "limit": "1000"}
+            if req.url.path == "/trade-api/v2/portfolio/fills":
+                assert dict(req.url.params) == {**required, "order_id": "o1"}
+                return httpx.Response(200, json={"fills": [], "cursor": ""})
+            assert req.url.path == "/trade-api/v2/historical/fills"
+            if cursor is None:
+                assert dict(req.url.params) == required
+                return httpx.Response(200, json={"fills": [
+                    {"order_id": "other", "fill_id": "other-fill", "ticker": "RX-1"}
+                ], "cursor": "f2"})
+            assert dict(req.url.params) == {**required, "cursor": "f2"}
+            fill = {
+                "order_id": "o1", "ticker": "RX-1", "book_side": "ask",
+                "fill_id": "f1", "trade_id": "t1", "count_fp": "10.00",
+                "yes_price_dollars": "0.62", "no_price_dollars": "0.38",
+                "fee_cost": "0.01", "is_taker": True, "created_time": "2026-01-01T00:00:01Z",
+            }
+            return httpx.Response(200, json={"fills": [fill] if present else [], "cursor": ""})
         if req.url.path == "/trade-api/v2/portfolio/orders/o1":
             return httpx.Response(404, json={"error": "not_found"})
         assert req.method == "GET" and req.url.path == HIST_PATH
@@ -93,7 +115,15 @@ def test_404_then_archived_page_two_books_the_fill_once(tmp_path):
         result = await reconcile_resting_exit(pos, _client(handle), db)
         return result, await _row(db), await db.get_all_trade_logs()
     result, row, logs = asyncio.run(go())
+    lookup = [("/trade-api/v2/portfolio/orders/o1", None), (HIST_PATH, None), (HIST_PATH, "c2")]
+    assert calls == lookup + [
+        ("/trade-api/v2/portfolio/fills", None),
+        ("/trade-api/v2/historical/fills", None),
+        ("/trade-api/v2/historical/fills", "f2"),
+    ] + lookup
+    if not present:
+        assert result == "unchanged" and row == ("open", 10, "o1", 0.0) and logs == []
+        return
     assert result == "closed" and row == ("closed", 10, None, None)
-    assert len(logs) == 1 and logs[0].quantity == 10 and logs[0].pnl == pytest.approx(2.0)
-    assert calls == [("/trade-api/v2/portfolio/orders/o1", None), (HIST_PATH, None),
-                     (HIST_PATH, "c2")]
+    # Gross proceeds use the 62-cent execution, never the 60-cent limit.
+    assert len(logs) == 1 and logs[0].quantity == 10 and logs[0].pnl == pytest.approx(2.2)
