@@ -30,9 +30,13 @@ DEPENDENCIES = {
 
 def _reports() -> bool:
     # Resolving sim by package name would import the simulated exchange.
-    assets = files("kalshi_toolbox").joinpath("sim")
-    for name, token in (("review", "__REVIEW_DATA__"), ("investigation", "__CASE__")):
-        template = assets.joinpath(name + ".html").read_text(encoding="utf-8")
+    assets = files("kalshi_toolbox")
+    for package, name, token in (
+        ("sim", "review", "__REVIEW_DATA__"),
+        ("sim", "investigation", "__CASE__"),
+        ("data", "depth", "__LADDER__"),
+    ):
+        template = assets.joinpath(package).joinpath(name + ".html").read_text(encoding="utf-8")
         if template.count(token) != 1 or not template.rstrip().endswith("</html>"):
             return False
     return True
@@ -141,7 +145,7 @@ def run(*, as_json: bool) -> None:
         labels = {
             "python": "Python 3.12 or later",
             "dependencies": "Required modules discoverable",
-            "reports": "Both offline report templates",
+            "reports": "Three offline report templates",
             "quote": "Fictional fee and payoff",
             "receipt": "Partial fill and conflicting receipt",
             "sqlite": "SQLite rollback in memory",

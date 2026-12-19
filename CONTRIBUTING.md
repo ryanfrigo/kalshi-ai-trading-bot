@@ -47,7 +47,7 @@ Exit code 0 means the six checks passed. Exit code 1 means at least one failed. 
 | --- | --- |
 | `python` | Use a Python 3.12 or newer virtual environment. |
 | `dependencies` | Run `python -m pip check` or `uv pip check` in that environment. The offline check discovers modules without importing or checking versions. |
-| `reports` | Reinstall from a clean checkout. Both HTML templates must ship in the wheel. |
+| `reports` | Reinstall from a clean checkout. All three HTML templates must ship in the wheel. |
 | `quote` or `receipt` | Keep trading paused. Try a fresh installation and report the failing fictional check. |
 | `sqlite` | Check that the interpreter includes SQLite. The test uses an in-memory database and never opens the trading database. |
 

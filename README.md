@@ -40,7 +40,7 @@ Then see it work, with no account:
 ~/kalshi-ai-trading-bot/bot demo --quiet --html
 ~/kalshi-ai-trading-bot/bot attribution --demo --html
 ~/kalshi-ai-trading-bot/bot quote --price-cents 40 --contracts 10
-~/kalshi-ai-trading-bot/bot depth --demo
+~/kalshi-ai-trading-bot/bot depth --demo --html
 ```
 
 Open `~/kalshi-ai-trading-bot/data/reports/demo.html` in a browser. The file works offline. The default example uses a deliberately selected seed and 30 snapshots. The signal model gets a noisy reading of each generated probability. It earns $53.41 on a simulated $1,000, yet its forecast improvement interval includes zero. A profitable month can still leave the question open.
@@ -53,7 +53,7 @@ A fictional account earned **$10.28**. How much belongs in the trading journal? 
 
 ### What if the whole order cannot fill?
 
-Walk a [fictional order book](docs/DEPTH.md) with `kalshi-bot depth --demo`. An ask of 40.15¢ covers just 1.25 contracts. At a 43¢ limit, 6.50 of ten fit across three prices. Compare the net cost, then rerun with `--limit 0.4500` to see what a larger fill costs.
+Walk a [fictional order book](docs/DEPTH.md) with `kalshi-bot depth --demo --html`. Open `data/reports/book-lab.html`. An ask of 40.15¢ covers just 1.25 contracts. At a 43¢ limit, 6.50 of ten fit across three prices. Move the limit to 45¢ and compare the cost of filling all ten.
 
 Run `kalshi-bot practice --starter my_strategy.py --html` from the development environment. Open `data/reports/practice.html` and switch between ample and displayed size. Change the starter's order size and [repeat the experiment](docs/PRACTICE.md). The markets, sizes and outcomes are fictional.
 
@@ -349,7 +349,7 @@ Tests marked `live` talk to the real API and stay skipped unless you set `RUN_LI
 
 ## Troubleshooting
 
-Start with `kalshi-bot self-test` or `python cli.py self-test`. It checks Python, required module discovery, two bundled HTML reports, a fictional quote, partial fills and a SQLite rollback in memory. It skips credentials, account state and the network. A pass says nothing about your account or live readiness. If the command is missing, check that you installed the branch you are reading.
+Start with `kalshi-bot self-test` or `python cli.py self-test`. It checks Python, required module discovery, three bundled HTML reports, a fictional quote, partial fills and a SQLite rollback in memory. It skips credentials, account state and the network. A pass says nothing about your account or live readiness. If the command is missing, check that you installed the branch you are reading.
 
 For installation questions, run `self-test --json` with the same launcher. Review this short summary before sharing it. [Contributor diagnostics](CONTRIBUTING.md#bugs-and-questions) explains failure codes and safe reports. Keep health output, logs, screenshots and account details private.
 

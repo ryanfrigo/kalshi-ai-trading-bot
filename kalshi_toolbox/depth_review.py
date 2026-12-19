@@ -53,7 +53,39 @@ def _display(report: dict) -> None:
     )
 
 
+def render_lesson() -> str:
+    """Build only the fixed fictional scenarios. No user data enters the HTML."""
+    import base64
+    import hashlib
+    from importlib.resources import files
+
+    from kalshi_toolbox.utils.orderbook import read_book
+
+    book = demo_book()
+    cases = []
+    for side, floor in (("yes", "0.3900"), ("no", "0.6000")):
+        limits = [floor, *(str(price) for price, _ in read_book(book).asks(side))]
+        for quantity in ("1", "2.5", "5", "10", "15", "25"):
+            for limit in limits:
+                cases.append(review_depth(book, side=side, contracts=quantity, limit=limit))
+    data = json.dumps(cases, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    template = (
+        files("kalshi_toolbox").joinpath("data").joinpath("depth.html").read_text(encoding="utf-8")
+    )
+    page = template.replace("__LADDER__", data.replace("<", "\\u003c"))
+    script = page.split("<script>", 1)[1].split("</script>", 1)[0]
+    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+    return page.replace("__SCRIPT_HASH__", digest)
+
+
 def run(args) -> None:
+    if args.html is not None and (
+        not args.demo
+        or (args.side, args.contracts, args.limit, args.multiplier) != ("yes", "10", "0.4300", "1")
+    ):
+        raise SystemExit(
+            "Use depth --demo --html for the fixed lesson. Change controls on the page."
+        )
     if args.demo:
         snapshot = demo_book()
     else:
@@ -79,7 +111,26 @@ def run(args) -> None:
     report.update(
         source="fictional" if args.demo else "local_unverified", model="one_taker_fill_per_level"
     )
+    if args.html is not None:
+        from kalshi_toolbox.utils.local_html import write_local_html
+
+        try:
+            write_local_html(args.html, render_lesson())
+        except (ValueError, OSError, RuntimeError):
+            raise SystemExit(
+                "Could not write HTML. Check the installation and use a new .html file."
+            ) from None
+        report["html_written"] = True
     if args.json:
         print(json.dumps(report, sort_keys=True))
     else:
         _display(report)
+        if report.get("html_written"):
+            print(
+                "Open the interactive book in "
+                + (
+                    "data/reports/book-lab.html"
+                    if args.html == "data/reports/book-lab.html"
+                    else "your chosen HTML file."
+                )
+            )

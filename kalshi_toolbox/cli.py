@@ -1973,6 +1973,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_depth.add_argument("--limit", default="0.4300", help="Limit in dollars, e.g. 0.4300 (default)")
     p_depth.add_argument("--multiplier", default="1", help="General taker fee multiplier (default 1)")
     p_depth.add_argument("--json", action="store_true", help="Include levels and rounding details")
+    p_depth.add_argument(
+        "--html", metavar="FILE", nargs="?", const="data/reports/book-lab.html",
+        help="With --demo, write the fixed interactive example (default data/reports/book-lab.html)",
+    )
     p_depth.set_defaults(func=cmd_depth)
 
     p_costs = subparsers.add_parser(

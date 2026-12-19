@@ -4,12 +4,15 @@ A displayed price applies to the contracts at that level. Simulate a limited buy
 
 ```bash
 kalshi-bot depth --demo
+kalshi-bot depth --demo --html
 kalshi-bot depth --demo --limit 0.4015
 kalshi-bot depth --demo --limit 0.4500 --json
 kalshi-bot depth --demo --side no --contracts 3.50 --limit 0.6400
 ```
 
 Use `python cli.py` in place of `kalshi-bot` from a checkout. The limit is a dollar amount, with up to four decimals. Size is in contracts, with up to two decimals. All scenarios assume a binary dollar payout, a new buy and zero initial rounding carry.
+
+Open `data/reports/book-lab.html` to move the price limit, try different sizes or switch sides. The slider works with arrow keys. Each row also sets the limit to that price. Both balance grids use the same precomputed Python results as the command. HTML export accepts the fixed demo only. Omit `--html` for custom inputs or local files.
 
 ## Why a 40.15¢ quote can need 43.73% to break even
 
