@@ -84,9 +84,8 @@ def test_held_is_left_open_and_logged(db):
     with patch("kalshi_toolbox.jobs.execute.get_trading_logger", return_value=log):
         assert run(reconcile_stale_failed_rows(db, client(ex))) == 0
     assert status(db, pid) == ("open", 0)  # not voided, not adopted as live
-    errs = [c.args[0] for c in log.error.call_args_list if "NOT RECONCILED" in c.args[0]]
-    assert len(errs) == 1
-    assert "MKT-1" in errs[0] and "side=YES" in errs[0] and "held=7" in errs[0]
+    log.error.assert_called_once_with("Stale entry held for review. Check holdings and resting orders.")
+    assert "MKT-1" not in repr(log.error.call_args_list)
 
 
 def test_resting_order_is_left_open_and_logged(db):
@@ -96,8 +95,8 @@ def test_resting_order_is_left_open_and_logged(db):
     with patch("kalshi_toolbox.jobs.execute.get_trading_logger", return_value=log):
         run(reconcile_stale_failed_rows(db, client(ex)))
     assert status(db, pid) == ("open", 0)
-    errs = [c.args[0] for c in log.error.call_args_list if "NOT RECONCILED" in c.args[0]]
-    assert len(errs) == 1 and "side=NO" in errs[0] and "resting_qty=4" in errs[0]
+    log.error.assert_called_once_with("Stale entry held for review. Check holdings and resting orders.")
+    assert "MKT-1" not in repr(log.error.call_args_list)
 
 
 @pytest.mark.parametrize("fail_on", ["/portfolio/positions", "/portfolio/orders"])
@@ -243,15 +242,16 @@ def test_resting_orders_on_other_tickers_do_not_count(db):
 
 @pytest.mark.parametrize("order, qty", [
     ({"ticker": "MKT-1", "remaining_count_fp": "4.00"}, 4.0),
-    ({"ticker": "MKT-1", "remaining_count_fp": "junk", "remaining_count": 3}, 3.0),
+    ({"ticker": "MKT-1", "remaining_count_fp": "junk", "remaining_count": 3}, None),
     ({"ticker": "MKT-1", "remaining_count": 2}, 2.0),
-    ({"ticker": "MKT-1"}, 0.0),
-    ("garbage", 0.0),
+    ({"ticker": "MKT-1"}, None),
+    ("garbage", None),
 ])
-def test_unreadable_order_entries_still_count_as_orders(db, order, qty):
+def test_resting_and_unreadable_orders_both_preserve_the_hold(db, order, qty):
     pid = add_row(db, 11)
     ex = Exchange(orders=[order])
-    assert run(_read_ticker_state(client(ex), "MKT-1", MagicMock())) == (0.0, 1, qty)
+    expected = None if qty is None else (0.0, 1, qty)
+    assert run(_read_ticker_state(client(ex), "MKT-1", MagicMock())) == expected
     assert run(reconcile_stale_failed_rows(db, client(ex))) == 0
     assert status(db, pid) == ("open", 0)
 

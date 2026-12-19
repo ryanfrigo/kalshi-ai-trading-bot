@@ -396,12 +396,12 @@ def test_well_formed_row_for_another_ticker_is_ignored(tmp_path):
     assert res["ok"] is True and res["count"] == 88
 
 
-def test_position_fp_wins_over_legacy_position(tmp_path):
-    # fp says 1 contract held, legacy says 88: at 90c the cap leaves room for 87.
+def test_conflicting_position_counts_cannot_open_room_under_the_cap(tmp_path):
+    # A discrepancy between one and 88 contracts must never free up capacity.
     client = _ExposureClient(positions={None: {"market_positions": [
         {"ticker": "KXT", "position_fp": "-1.00", "position": -88}]}})
     res = _buy(client, tmp_path)
-    assert res["ok"] is True and res["count"] == 87
+    assert res["ok"] is False and res["reason"] == "exposure_unreadable"
 
 
 # ---------------------------------------------------------------------------

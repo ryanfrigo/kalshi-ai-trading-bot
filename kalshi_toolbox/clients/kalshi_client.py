@@ -767,14 +767,15 @@ class KalshiClient(TradingLoggerMixin):
     async def _held_on_side(self, ticker: str, side: str) -> Optional[Decimal]:
         """Contracts currently held on ``side`` of ``ticker``; None if unconfirmable."""
         try:
+            from kalshi_toolbox.utils.exposure import position_for
             from kalshi_toolbox.utils.pagination import fetch_all_pages
             page_rows = await fetch_all_pages(
                 self.get_positions, "market_positions", ticker=ticker, page_size=None
             )
-            rows = [r for r in page_rows if r["ticker"] == ticker]
-            if len(rows) != 1:
+            row = position_for(page_rows, ticker)
+            if row is None or side.lower() not in ("yes", "no"):
                 return None
-            pos = position_size(rows[0], ticker)
+            pos = position_size(row, ticker)
             return max(pos if side.lower() == "yes" else -pos, Decimal(0))
         except Exception:
             return None

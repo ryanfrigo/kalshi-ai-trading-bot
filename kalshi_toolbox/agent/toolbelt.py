@@ -28,6 +28,8 @@ from kalshi_toolbox.utils.balances import (
     amount_cents, balance_cents, fixed_amount, fixed_count, signed_count,
 )
 from kalshi_toolbox.utils.fees import affordable_contracts
+from kalshi_toolbox.utils.exposure import holding_cost, matches_market, position_for, resting_cost, resting_terms
+from kalshi_toolbox.utils.order_evidence import position_size
 from kalshi_toolbox.utils.records import RecordError
 from kalshi_toolbox.utils.pagination import PageLimitReached, fetch_all_pages, iter_pages
 
@@ -101,14 +103,6 @@ def cap_count(
 _EXPOSURE_MAX_PAGES = 20
 
 
-def _contracts(row: Dict[str, Any], fp_key: str, legacy_key: str) -> Decimal:
-    """Trust the legacy count only if the fixed-point field was absent."""
-    raw = str(row.get(fp_key, row.get(legacy_key)))
-    if fp_key == "position_fp":
-        return abs(signed_count(raw))
-    return fixed_count(raw)
-
-
 def _journal_refusal(error: Exception) -> dict:
     code = str(error) if isinstance(error, SubmissionHold) else "journal_unavailable"
     return {"ok": False, "reason": code, "journaled": False}
@@ -179,33 +173,17 @@ async def _committed_cents(kalshi_client, ticker: str, price_cents: int) -> int:
     limit. Count the full contract face when the cost is unavailable.
     Include both sides and never net a resting exit against a holding.
     """
-    from kalshi_toolbox.jobs.execute import _order_outcome
-
     options = dict(ticker=ticker, page_size=None, max_pages=_EXPOSURE_MAX_PAGES)
     held = await fetch_all_pages(kalshi_client.get_positions, "market_positions", **options)
     resting = await fetch_all_pages(kalshi_client.get_orders, "orders", status="resting", **options)
+    position = position_for(held, ticker)
     total = Decimal(0)
-    for is_order, rows in [(False, held), (True, resting)]:
-        for row in rows:
-            if not isinstance(row, dict) or not isinstance(row.get("ticker"), str) or not row["ticker"].strip():
-                raise ValueError("unidentified exposure")
-            if row["ticker"] != ticker:
-                continue
-            if is_order:
-                size = _contracts(row, "remaining_count_fp", "remaining_count")
-                if not size:
-                    raise ValueError("zero resting quantity")
-                outcome = _order_outcome(row)
-                field = f"{outcome}_price_dollars"
-                limit = Decimal(str(row[field])) if field in row else Decimal(1)
-                if not limit.is_finite() or not 0 < limit <= 1:
-                    raise ValueError("invalid resting price")
-                cost = size * limit
-            else:
-                size = _contracts(row, "position_fp", "position")
-                cost = Decimal(str(row.get("market_exposure_dollars", size)))
-                if not cost.is_finite() or not 0 <= cost <= size:
-                    raise ValueError("invalid held cost basis")
+    if position is not None:
+        size, cost = holding_cost(position, ticker)
+        total += max(cost * 100, size * price_cents)
+    for order in resting:
+        if matches_market(order, ticker):
+            size, cost = resting_cost(order)
             total += max(cost * 100, size * price_cents)
     return math.ceil(total)
 
@@ -258,7 +236,7 @@ async def account_brief(kalshi_client, governor=None) -> Dict[str, Any]:
                     continue
                 tickers.add(ticker)
                 try:
-                    fp = signed_count(str(mp["position_fp"]))
+                    fp = position_size(mp, ticker)
                 except (KeyError, ValueError):
                     read_errors.append(f"position {ticker}")
                     continue
@@ -291,6 +269,7 @@ async def account_brief(kalshi_client, governor=None) -> Dict[str, Any]:
                 try:
                     if not fixed_count(remaining):
                         raise ValueError
+                    resting_terms(order)
                 except ValueError:
                     remaining = None
                     read_errors.append("resting_orders: unreadable count")
@@ -550,10 +529,8 @@ async def close_position(
     try:
         rows = await fetch_all_pages(kalshi_client.get_positions, "market_positions",
                                      ticker=ticker, page_size=None)
-        mine = [p for p in rows if p["ticker"] == ticker]
-        if len(mine) > 1 or (mine and isinstance(mine[0]["position_fp"], bool)):
-            raise ValueError
-        fp = signed_count(str(mine[0]["position_fp"])) if mine else Decimal(0)
+        mine = position_for(rows, ticker)
+        fp = position_size(mine, ticker) if mine is not None else Decimal(0)
     except Exception:
         return {"ok": False, "reason": "position_unreadable", "ticker": ticker}
     side, n = resolve_sell(fp, count)

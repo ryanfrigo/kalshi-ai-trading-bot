@@ -285,6 +285,10 @@ An interruption, an unclear response or a failed record write stops the batch. A
 
 The working-directory database, application logs, paper ledger and model budget trackers are separate from `KALSHI_RUNTIME_DIR`. A missing SQLite file is allowed for journal-only workflows. Check each actual launch directory. Keep logs private. They can include activity, prompts, filenames and exception messages. Use separate directories and databases for paper and live activity.
 
+## Conflicting account evidence
+
+An unreadable portfolio row can block a sale, an entry or reconciliation. A quantity in the current fixed-point field and a legacy count must agree when both are supplied. Check the market identifier, account partition, pricing units and [order direction](https://docs.kalshi.com/getting_started/order_direction) before resolving the discrepancy. The guarded entry cap can still use older single-count records. A resting order with no price is charged at full face value. A sale needs a verified holding and direction.
+
 ## Diagnostic privacy
 
 The client automatically retries only reads. For an uncertain order creation it can look up the existing request ID. For another unconfirmed write, including cancellation, reconcile current and historical exchange records before deciding what to do next. A local refusal returns a reason code, for example `RISK_GATE_UNAVAILABLE`, `RISK_HALT: MANUAL_HALT` or `POSITION_CAP`. Inspect the private risk state for details. Error messages omit the operator's note, equity, position value and provider exception text.

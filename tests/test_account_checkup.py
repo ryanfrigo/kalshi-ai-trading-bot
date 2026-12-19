@@ -146,6 +146,23 @@ async def test_matches_signed_size_on_a_partial_close_without_changing_the_book(
         {"orders": [], "cursor": 0},
         {"orders": [None]},
         {"orders": [{"ticker": "A", "order_id": "o", "remaining_count_fp": "NaN"}]},
+        {
+            "orders": [
+                {"ticker": "A", "order_id": "o", "remaining_count_fp": "1", "remaining_count": 2}
+            ]
+        },
+        {"orders": [{"ticker": "A", "order_id": "o", "remaining_count_fp": "1", "subaccount": 4}]},
+        {
+            "orders": [
+                {
+                    "ticker": "A",
+                    "order_id": "o",
+                    "remaining_count_fp": "1",
+                    "book_side": "ask",
+                    "outcome_side": "yes",
+                }
+            ]
+        },
         {"orders": [{"ticker": "A", "order_id": "o", "remaining_count_fp": 1}] * 2},
     ],
 )
@@ -155,6 +172,32 @@ async def test_bad_pages_never_report_clear(book, reply):
 
     book.get_orders = orders
     assert "orders" in await checkup(book, today=TODAY)
+
+
+@pytest.mark.parametrize(
+    "change, issue",
+    [
+        ({"market_ticker": "OTHER"}, "positions"),
+        ({"position": -1}, "positions"),
+        ({"market_exposure": 1}, "basis"),
+        ({"subaccount_number": 1}, "positions"),
+    ],
+)
+async def test_inconsistent_holdings_block_an_account_check(book, change, issue):
+    async def positions(**kw):
+        return {
+            "market_positions": [
+                {
+                    "ticker": CANARY,
+                    "position_fp": "-2.75",
+                    "market_exposure_dollars": "1.50",
+                    **change,
+                }
+            ]
+        }
+
+    book.get_positions = positions
+    assert issue in await checkup(book, today=TODAY)
 
 
 @pytest.mark.parametrize("reply", [{}, {"balance": True, "portfolio_value": 100}, {"balance": 100}])

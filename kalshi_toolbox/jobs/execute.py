@@ -24,8 +24,9 @@ from kalshi_toolbox.utils.exit_receipts import (
     PENDING_EXIT_PREFIX, ExitIntent, ExitReceipt, contracts, direct_exit,
 )
 from kalshi_toolbox.utils.fees import affordable_contracts
+from kalshi_toolbox.utils.exposure import matches_market, position_for, resting_terms
 from kalshi_toolbox.utils.order_evidence import (
-    find_order_by_request, identifier, side_limit,
+    direction, find_order_by_request, identifier, position_size, side_limit,
     verify_identity, verify_progress, verify_quantity,
 )
 from kalshi_toolbox.utils.pagination import fetch_all_pages
@@ -318,16 +319,10 @@ def _order_outcome(o: Dict) -> Optional[str]:
     buy-no and sell-yes produce 'no'"), book_side ('bid' = yes, 'ask' = no), and
     the deprecated side + action (https://docs.kalshi.com/api-reference/orders/get-orders).
     """
-    outcome = str(o.get("outcome_side") or "").lower()
-    if outcome in ("yes", "no"):
-        return outcome
-    book = str(o.get("book_side") or "").lower()
-    if book in ("bid", "ask"):
-        return "yes" if book == "bid" else "no"
-    side, action = str(o.get("side") or "").lower(), str(o.get("action") or "").lower()
-    if side in ("yes", "no") and action in ("buy", "sell"):
-        return side if action == "buy" else ("no" if side == "yes" else "yes")
-    return None
+    try:
+        return direction(o)
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return None
 
 
 async def _sellable_contracts(kalshi_client: KalshiClient, ticker: str,
@@ -337,43 +332,39 @@ async def _sellable_contracts(kalshi_client: KalshiClient, ticker: str,
     A resting order counts against a YES holding when it is positioned for NO
     (sell YES, or buy NO, which nets the same contracts), and vice versa. None
     when an exchange read fails or a resting order can't be read, so the caller
-    sends nothing (fail closed); an unreadable order is logged by its fields.
+    sends nothing. Never include account details in diagnostics.
     """
-    from kalshi_toolbox.utils.pagination import fetch_all_pages
-
     logger = get_trading_logger("sellable_guard")
-    held = await kalshi_client._held_on_side(ticker, side)
-    if type(held) not in (int, float, Decimal) or not math.isfinite(held) or held < 0:
-        logger.error("Exit blocked because the holding could not be verified.")
-        return None
     try:
+        if side.lower() not in ("yes", "no"):
+            return None
+        held = await kalshi_client._held_on_side(ticker, side)
+        if type(held) not in (int, float, Decimal) or not math.isfinite(held) or held < 0:
+            logger.error("Exit blocked because the holding could not be verified.")
+            return None
         orders = await fetch_all_pages(
             kalshi_client.get_orders, "orders", page_size=None, ticker=ticker, status="resting"
         )
-    except Exception as e:
-        logger.error(f"Exit blocked on {ticker}: resting-orders read failed ({e}).")
+        against = "no" if side.lower() == "yes" else "yes"
+        resting = Decimal(0)
+        for order in orders:
+            if not matches_market(order, ticker):
+                continue
+            outcome, left = resting_terms(order)
+            if outcome is None:
+                raise ValueError("missing order direction")
+            if outcome == against:
+                resting += left
+        net = Decimal(str(held)) - resting
+        # The compatibility return type is float. A reservation must never
+        # disappear when that value is converted back for submission.
+        as_float = float(net)
+        if Decimal(str(as_float)) != net:
+            return None
+        return as_float
+    except Exception:
+        logger.error(RESTING_UNVERIFIED)
         return None
-    against = "no" if side.lower() == "yes" else "yes"
-    resting = Decimal(0)
-    for o in orders:
-        if not isinstance(o, dict) or not isinstance(o.get("ticker"), str) or not o["ticker"].strip():
-            logger.error(f"Exit blocked on {ticker}: unidentified resting order.")
-            return None
-        if o["ticker"] != ticker:
-            continue
-        outcome = _order_outcome(o)
-        if outcome is None:
-            logger.error(RESTING_UNVERIFIED)
-            return None
-        if outcome != against:
-            continue
-        try:
-            left = fixed_count(str(o.get("remaining_count_fp", o.get("remaining_count"))))
-        except ValueError:
-            logger.error("Exit blocked because a resting order has an unreadable quantity.")
-            return None
-        resting += left
-    return float(Decimal(str(held)) - resting)
 
 
 async def _read_ticker_state(kalshi_client: KalshiClient, ticker: str, logger):
@@ -386,38 +377,20 @@ async def _read_ticker_state(kalshi_client: KalshiClient, ticker: str, logger):
         rows = await fetch_all_pages(
             kalshi_client.get_positions, "market_positions", ticker=ticker, page_size=None
         )
-        if any(not isinstance(r, dict) or not isinstance(r.get("ticker"), str)
-               or not r["ticker"].strip() for r in rows):
-            return None
-        mine = [r for r in rows if r["ticker"] == ticker]
-        if len(mine) > 1:
-            logger.error(f"{ticker}: {len(mine)} position rows.")
-            return None
-        if mine and isinstance(mine[0]["position_fp"], bool):
-            return None
-        held = float(mine[0]["position_fp"]) if mine else 0.0
-        if not math.isfinite(held):
-            logger.error(f"{ticker}: exchange position {held!r} is not finite.")
-            return None
+        mine = position_for(rows, ticker)
+        held = float(position_size(mine, ticker)) if mine is not None else 0.0
         orders = await fetch_all_pages(
             kalshi_client.get_orders, "orders", ticker=ticker, status="resting", page_size=None
         )
-        n, qty = 0, 0.0
-        for o in orders:
-            if isinstance(o, dict) and isinstance(o.get("ticker"), str) and o["ticker"].strip() and o["ticker"] != ticker:
-                continue
-            n += 1  # an unreadable entry still counts as an order
-            for key in ("remaining_count_fp", "remaining_count"):
-                try:
-                    q = float(o.get(key))  # type: ignore[union-attr]
-                except (TypeError, ValueError, AttributeError):
-                    continue
-                if math.isfinite(q):
-                    qty += q
-                break
-        return held, n, qty
-    except Exception as e:
-        logger.error(f"{ticker}: exchange read failed ({e}).")
+        n, qty = 0, Decimal(0)
+        for order in orders:
+            if matches_market(order, ticker):
+                _, left = resting_terms(order)
+                n += 1
+                qty += left
+        return held, n, float(qty)
+    except Exception:
+        logger.error("Could not verify the portfolio snapshot. Stale row left open.")
         return None
 
 
@@ -439,8 +412,8 @@ async def reconcile_stale_failed_rows(db_manager: DatabaseManager, kalshi_client
     voided = 0
     try:
         rows = await db_manager.get_open_non_live_positions()
-    except Exception as e:
-        logger.error(f"Stale-row pass skipped: could not read rows ({e}).")
+    except Exception:
+        logger.error("Could not read stale entries. Review the ledger.")
         return 0
     cutoff = datetime.now() - timedelta(minutes=min_age_minutes)
     for row in rows:
@@ -450,20 +423,17 @@ async def reconcile_stale_failed_rows(db_manager: DatabaseManager, kalshi_client
             state = await _read_ticker_state(kalshi_client, row.market_id, logger)
             if state is None:
                 continue  # unknown: leave open
-            held, n_orders, resting_qty = state
+            held, n_orders, _ = state
             if held == 0 and not n_orders:
                 if await db_manager.void_stale_entry(row.id):
                     voided += 1
-                    logger.info(f"Voided stale failed row {row.id} on {row.market_id}: exchange flat.")
+                    logger.info("Voided a stale entry after a flat exchange read.")
                 else:
                     logger.warning("Stale entry changed or has an unresolved receipt. Review manually.")
             else:
-                logger.error(
-                    f"STALE FAILED ROW NOT RECONCILED: {row.market_id} side={row.side} "
-                    f"exchange held={held:g} resting_orders={n_orders} resting_qty={resting_qty:g}; "
-                    f"row {row.id} (live=0) left open for the owner.")
-        except Exception as e:
-            logger.error(f"Stale-row check failed for row {getattr(row, 'id', None)}: {e}")
+                logger.error("Stale entry held for review. Check holdings and resting orders.")
+        except Exception:
+            logger.error("Stale entry could not be verified. Review the ledger.")
     return voided
 
 

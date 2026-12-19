@@ -13,7 +13,8 @@ from kalshi_toolbox.agent.order_terms import verify_saved_terms
 from kalshi_toolbox.agent.policy import load_policy, policy_is_well_formed
 from kalshi_toolbox.risk.risk_governor import RiskGovernor, evaluate_risk, roll_state, runtime_file
 from kalshi_toolbox.utils.balances import balance_cents, fixed_amount, fixed_count, signed_count
-from kalshi_toolbox.utils.order_evidence import identifier, require_primary
+from kalshi_toolbox.utils.exposure import holding_cost, matches_market, resting_terms
+from kalshi_toolbox.utils.order_evidence import identifier, position_size, require_primary
 from kalshi_toolbox.utils.daily_receipts import DailyReceipts
 from kalshi_toolbox.utils.pagination import fetch_all_pages
 from kalshi_toolbox.utils.records import read_records
@@ -53,10 +54,13 @@ def _face(rows: list, *, resting: bool) -> dict[str, Decimal]:
         ):
             raise ValueError("missing or duplicate identity")
         seen.add(identity)
-        raw = row["remaining_count_fp" if resting else "position_fp"]
-        count = fixed_count(raw) if resting else signed_count(raw)
-        if resting and count <= 0:
-            raise ValueError("invalid contract count")
+        matches_market(row, ticker)
+        if resting:
+            # The account check requires the current fixed-point field.
+            fixed_count(row["remaining_count_fp"])
+            _, count = resting_terms(row)
+        else:
+            count = position_size(row, ticker)
         if count:
             totals[ticker] += abs(count)
     return dict(totals)
@@ -138,7 +142,9 @@ def _basis_above(rows: list, holdings: dict[str, Decimal], cap: Decimal) -> bool
     above = False
     for row in rows:
         if row["ticker"] in holdings:
-            cost = fixed_amount(row["market_exposure_dollars"])
+            if "market_exposure_dollars" not in row:
+                raise ValueError("missing cost basis")
+            _, cost = holding_cost(row, row["ticker"])
             if cost > holdings[row["ticker"]]:
                 raise ValueError("invalid cost basis")
             above |= cost > cap

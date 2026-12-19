@@ -56,7 +56,8 @@ async def holds_or_rests_opposite_side(
 
     Fails closed: an unreadable positions or resting-orders read counts as "yes".
     """
-    from kalshi_toolbox.jobs.execute import _order_outcome
+    from kalshi_toolbox.utils.exposure import matches_market, position_for, resting_terms
+    from kalshi_toolbox.utils.order_evidence import position_size
     from kalshi_toolbox.utils.pagination import fetch_all_pages
     opposite = "NO" if intended_side == "YES" else "YES"
     try:
@@ -66,29 +67,21 @@ async def holds_or_rests_opposite_side(
         # and "read failed", which would let a read error pass as not held.
         rows = await fetch_all_pages(kalshi_client.get_positions, "market_positions",
                                      ticker=market_id, page_size=None)
-        mine = [r for r in rows if r["ticker"] == market_id]
-        if len(mine) > 1:
-            return True
-        if mine:
-            if isinstance(mine[0]["position_fp"], bool):
-                return True
-            signed = float(mine[0]["position_fp"])
-            if not math.isfinite(signed):
-                return True
+        mine = position_for(rows, market_id)
+        if mine is not None:
+            signed = position_size(mine, market_id)
             if (signed < 0 if opposite == "NO" else signed > 0):
                 return True
         orders = await fetch_all_pages(kalshi_client.get_orders, "orders", ticker=market_id,
                                        status="resting", page_size=None)
         for o in orders:
-            if o["ticker"] == market_id:
-                outcome = _order_outcome(o)
+            if matches_market(o, market_id):
+                outcome, _ = resting_terms(o)
                 if outcome is None or outcome == opposite.lower():
                     return True
         return False
-    except Exception as e:
-        get_trading_logger("immediate_trading").warning(
-            f"Opposite-side check failed for {market_id} ({e}); skipping"
-        )
+    except Exception:
+        get_trading_logger("immediate_trading").warning("Cannot verify opposite exposure. Skipping entry.")
         return True
 
 
