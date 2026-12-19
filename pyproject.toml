@@ -63,6 +63,7 @@ mcp = [
 kalshi-bot = "kalshi_toolbox.cli:main"
 kalshi-mcp = "kalshi_toolbox.mcp_server:main"
 kalshi-review-mcp = "kalshi_toolbox.review_server:main"
+kalshi-lab-mcp = "kalshi_toolbox.lab_server:main"
 
 [project.urls]
 Homepage = "https://github.com/ryanfrigo/kalshi-ai-trading-bot"

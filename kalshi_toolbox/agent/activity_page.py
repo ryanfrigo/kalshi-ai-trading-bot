@@ -20,7 +20,7 @@ def _mismatch(example: str, expected: str) -> int:
 
 
 @exact_amounts()
-def render_replay() -> str:
+def fictional_replay() -> dict:
     """Take no input paths. Run the same verifier behind all three example states."""
     demo = activity_example.DEMO
     metrics = activity.review_jsonl(demo)
@@ -58,6 +58,10 @@ def render_replay() -> str:
     change = Decimal(points[-1]["adjusted"]) - Decimal(points[0]["adjusted"])
     if len(points) != 4 or change != Decimal(metrics["net_pnl_usd"]):
         raise ValueError("Inconsistent fictional account change")
-    lesson = {"example": demo, "points": points, "metrics": metrics, "errors": errors}
+    return {"example": demo, "points": points, "metrics": metrics, "errors": errors}
+
+
+def render_replay() -> str:
+    lesson = fictional_replay()
     template = files("kalshi_toolbox.agent").joinpath("activity.html").read_text(encoding="utf-8")
     return render_lesson(template, "__LESSON__", lesson)

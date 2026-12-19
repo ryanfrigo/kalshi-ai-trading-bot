@@ -14,6 +14,10 @@ Choose an answer, or use **Show the math**. You can change your choice or skip s
 
 **Field guide** includes a print view of the solutions and a separate download button for each extended exercise. Open the saved HTML in your browser. All three also work on their own. A browser that blocks downloads can still run the questions. Tab moves between controls and Enter or Space chooses one.
 
+## Try it with an assistant
+
+The [AI lab](AI_LAB.md) exposes the same examples as four practice tools. Compare the assistant's answer with the field guide, including whether it withholds results when the statement fails to reconcile. Use the fictional cases without sending any account data.
+
 ## If the file opens as text
 
 Check that the filename ends in `.html`. Open the downloaded copy in a browser with JavaScript enabled. An editor or GitHub's code view shows the source. If your device blocks local scripts, the linked written guides cover the same examples. Keep your device's security settings in place.

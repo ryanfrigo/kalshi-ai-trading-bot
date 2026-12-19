@@ -1,11 +1,20 @@
 # Kalshi MCP servers
 
-This package has two local [Model Context Protocol](https://modelcontextprotocol.io) servers.
-The review server supports manual decisions. The trading server can submit real orders.
+This package offers three local [Model Context Protocol](https://modelcontextprotocol.io) servers. Start with one server in a dedicated workspace. The tools available to your assistant depend on which server you connect.
 
 ## Choose the server before connecting
 
-**For manual execution, connect only the review server.** It registers exactly two tools. Neither accepts a ticker or a confirmation flag. The model cannot ask this server to place or cancel an order.
+| Server | Useful for | Exchange access |
+| --- | --- | --- |
+| [`kalshi-lab-mcp`](AI_LAB.md) | Learn with four fictional examples and test an assistant's answers | None |
+| [`kalshi-review-mcp`](#review-server) | Calculate a payoff or check for issues on a configured account | Reads and local evidence |
+| [`kalshi-mcp`](#trading-server-trust-model) | Inspect markets and operate a trading account | Can submit live orders |
+
+The [AI lab guide](AI_LAB.md) includes a client configuration and expected answers. Running `kalshi-lab-mcp --check` needs no credentials or model. If you see `trade`, `close` or `checkup` in an exercise session, check what else is connected.
+
+## Review server
+
+**For manual execution with account checks, connect only the review server.** It registers exactly two tools. Neither accepts a ticker or a confirmation flag. The model cannot ask this server to place or cancel an order.
 
 | Tool | What the client can see | Connection |
 |---|---|---|

@@ -6,7 +6,7 @@
 
 Test an idea on fictional Kalshi markets, measure the cost of getting filled and check what the bot actually earned. Bring your own Python strategy or work with an AI assistant.
 
-**[Try three fictional decisions](docs/start.html)** · [How to open the tour](docs/TOUR.md) · [Install](#install) · [Connect an AI assistant](docs/MCP.md) · [Review risk](#risk-controls)
+**[Try three fictional decisions](docs/start.html)** · [How to open the tour](docs/TOUR.md) · [Install](#install) · [Try the AI lab](docs/AI_LAB.md) · [Review risk](#risk-controls)
 
 On GitHub, open the tour link and select **Download raw file**. Open `start.html` in a browser. It works offline without Python, an account or an API key.
 
@@ -99,6 +99,7 @@ Run `kalshi-bot practice --starter my_strategy.py --html` from the development e
 | Edge Policy | Turns your settled trades into a pre-trade gate | `kalshi_toolbox/agent/policy.py` |
 | Market scan and corpus | Capture active markets from public event pages and check saved files offline | [Capture guide](docs/CORPUS.md) |
 | Simulated exchange and replay | Run a `decide` function through generated or captured snapshots, behind the same guards as live orders | `kalshi_toolbox/sim/` |
+| Practice MCP server | [Ask an AI assistant about four fictional examples](docs/AI_LAB.md) without an exchange client | `kalshi_toolbox/lab_server.py` |
 | Review MCP server | Two tools for payoff arithmetic and account review codes, with no order tools | `kalshi_toolbox/review_server.py` |
 | Trading MCP server | 11 tools including two capable of sending orders | `kalshi_toolbox/mcp_server.py` |
 | Agent skill | A written trading process for Claude Code | `.claude/skills/kalshi-trade/` |
@@ -236,7 +237,9 @@ Seven runnable scripts live in [`examples/`](examples/):
 
 ## Use it from an agent
 
-For manual execution, connect **only** `kalshi-review-mcp`. It offers `quote` and `checkup`. The separate `kalshi-mcp` server can trade and can expose private account information to the client. A model can supply `confirm=true` itself. Choose the server deliberately using the [MCP setup guide](docs/MCP.md).
+**Start with the [AI lab](docs/AI_LAB.md).** After the preview install, run `kalshi-lab-mcp --check`. The four practice tools cover order depth, payoff, shared accounts and cash flows. Try matching a missing receipt and ask the assistant why the journal sample changes sign. The lab uses fictional examples and accepts no account, file or order inputs.
+
+For a read-only check of a configured account, connect **only** `kalshi-review-mcp`. It offers `quote` and `checkup`. The separate `kalshi-mcp` server can trade and can expose private account information to the client. A model can supply `confirm=true` itself. Choose the server deliberately using the [MCP setup guide](docs/MCP.md).
 
 `.claude/skills/kalshi-trade/SKILL.md` is a step-by-step process an agent can follow: assess, scan, research, decide, execute, journal, measure.
 
@@ -365,6 +368,7 @@ kalshi_toolbox/
   cli.py        command-line interface
   mcp_server.py MCP server
   review_server.py  review-only MCP server
+  lab_server.py     fictional exercises over MCP
 examples/       runnable scripts
 scripts/        account utilities (positions, sync, risk report, exit preview)
 deploy/         launchd job, container entry script
