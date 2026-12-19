@@ -240,6 +240,13 @@ def cmd_quote(args: argparse.Namespace) -> None:
     print("Illustration only. One fill held to a binary payout. Check actual fees and depth.")
 
 
+def cmd_depth(args: argparse.Namespace) -> None:
+    """Simulate a limited buy against one local book, including partial fills."""
+    from kalshi_toolbox.depth_review import run
+
+    run(args)
+
+
 def cmd_equity(args: argparse.Namespace) -> None:
     """Check offline cash and performance arithmetic. Keep private inputs quiet."""
     import json
@@ -1953,6 +1960,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_quote.add_argument("--extra-cents", type=int, default=1, help="Stress cost per contract")
     p_quote.add_argument("--json", action="store_true")
     p_quote.set_defaults(func=cmd_quote)
+
+    p_depth = subparsers.add_parser(
+        "depth", help="Walk a fictional or saved order book offline",
+        description="Estimate available size at a dollar limit, cost and break-even. No network or orders.",
+    )
+    depth_source = p_depth.add_mutually_exclusive_group(required=True)
+    depth_source.add_argument("--demo", action="store_true", help="Use the fictional ladder")
+    depth_source.add_argument("--file", metavar="FILE", help="One private orderbook_fp JSON response")
+    p_depth.add_argument("--side", choices=("yes", "no"), default="yes")
+    p_depth.add_argument("--contracts", default="10", help="Requested size (default 10)")
+    p_depth.add_argument("--limit", default="0.4300", help="Limit in dollars, e.g. 0.4300 (default)")
+    p_depth.add_argument("--multiplier", default="1", help="General taker fee multiplier (default 1)")
+    p_depth.add_argument("--json", action="store_true", help="Include levels and rounding details")
+    p_depth.set_defaults(func=cmd_depth)
 
     p_costs = subparsers.add_parser(
         "costs", help="Compare local AI spending counters offline", allow_abbrev=False

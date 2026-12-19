@@ -40,6 +40,7 @@ Then see it work, with no account:
 ~/kalshi-ai-trading-bot/bot demo --quiet --html
 ~/kalshi-ai-trading-bot/bot attribution --demo --html
 ~/kalshi-ai-trading-bot/bot quote --price-cents 40 --contracts 10
+~/kalshi-ai-trading-bot/bot depth --demo
 ```
 
 Open `~/kalshi-ai-trading-bot/data/reports/demo.html` in a browser. The file works offline. The default example uses a deliberately selected seed and 30 snapshots. The signal model gets a noisy reading of each generated probability. It earns $53.41 on a simulated $1,000, yet its forecast improvement interval includes zero. A profitable month can still leave the question open.
@@ -51,6 +52,8 @@ The reckless bot asks to buy 100,000 YES contracts at a time. The guards limit s
 A fictional account earned **$10.28**. How much belongs in the trading journal? Open `data/reports/investigation.html` in the project folder. Inspect a manual order, match a missing receipt and see what higher costs would change. The [five-minute case](docs/INVESTIGATION.md) works offline with no keys.
 
 ### What if the whole order cannot fill?
+
+Walk a [fictional order book](docs/DEPTH.md) with `kalshi-bot depth --demo`. An ask of 40.15¢ covers just 1.25 contracts. At a 43¢ limit, 6.50 of ten fit across three prices. Compare the net cost, then rerun with `--limit 0.4500` to see what a larger fill costs.
 
 Run `kalshi-bot practice --starter my_strategy.py --html` from the development environment. Open `data/reports/practice.html` and switch between ample and displayed size. Change the starter's order size and [repeat the experiment](docs/PRACTICE.md). The markets, sizes and outcomes are fictional.
 
