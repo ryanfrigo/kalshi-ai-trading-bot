@@ -528,6 +528,7 @@ async def test_close_without_confirm_sends_no_order(ex):
     out = await server.close(ticker="T-A")
     assert out["ok"] is True and out["dry"] is True and out["count"] == 10
     assert (out["side"], out["price_cents"]) == ("yes", 48)  # at the YES bid
+    assert out["reduce_only_ioc"] is True and out["execution_status"] == "preview"
     assert ex.posts == [] and ex.gets_only() and _journal_lines() == []
 
 
@@ -538,8 +539,11 @@ async def test_close_confirm_sells_the_held_side_at_the_bid(ex):
     p = ex.posts[0]
     # sell NO at the 50c NO bid = bid the YES leg at 50c
     assert (p["side"], p["price"], p["count"]) == ("bid", "0.5000", "6.00")
+    assert not ex.resting and p["reduce_only"] is True and p["time_in_force"] == "immediate_or_cancel"
+    assert out["execution_status"] == "unfilled" and out["fill_count"] == 0
     assert len(_journal_lines()) == 1
     assert json.loads(_journal_lines()[0])["submission_route"] == "mcp"
+    assert json.loads(_journal_lines()[0])["reduce_only_ioc"] is True
     assert "submission_route" not in p
 
 
@@ -599,9 +603,35 @@ async def test_close_nets_resting_sells_against_the_holding(ex):
     """D3: holding 10 YES with a 10-lot sell resting, a second close sends nothing
     (before the fix it sent another 10 and could flip the account to 10 NO)."""
     ex.positions["T-A"] = "10.00"
-    await server.close(ticker="T-A", confirm=True)    # rests (fake exchange never fills)
-    await server.close(ticker="T-A", confirm=True)
-    assert sum(float(p["count"]) for p in ex.posts) <= 10
+    ex.resting.append({"order_id": "R-0", "ticker": "T-A", "book_side": "ask",
+                       "remaining_count_fp": "10.00", "status": "resting"})
+    out = await server.close(ticker="T-A", confirm=True)
+    assert not out["ok"] and not ex.posts and len(ex.resting) == 1
+    assert ex.gets_only() and _journal_lines() == []
+
+
+@pytest.mark.parametrize("event", ["shrunk", "new order", "opposite"])
+async def test_close_detects_a_portfolio_change_after_journaling(ex, event):
+    ex.positions["T-A"] = "10.00"
+    original = KalshiClient.place_order
+
+    async def changed(client, **kw):
+        assert json.loads(_journal_lines()[0])["status"] == "pending"
+        if event == "new order":
+            ex.resting.append({"order_id": "R", "ticker": "T-A", "book_side": "ask",
+                               "remaining_count_fp": "0.01", "status": "resting"})
+        else:
+            ex.positions["T-A"] = "-10.00" if event == "opposite" else "9.99"
+        return await original(client, **kw)
+
+    with patch.object(KalshiClient, "place_order", changed), pytest.raises(
+        KalshiAPIError, match="EXIT_QUANTITY_CHANGED"
+    ):
+        await server.close(ticker="T-A", confirm=True)
+    assert not ex.posts and ex.gets_only()
+    saved = json.loads(_journal_lines()[0])
+    assert saved["reduce_only_ioc"] is True and saved["status"] == "rejected"
+    assert saved.get("order_id") is None
 
 
 async def test_close_sells_only_the_part_not_already_resting(ex):

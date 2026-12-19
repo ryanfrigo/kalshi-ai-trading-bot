@@ -163,6 +163,15 @@ def test_an_id_only_identifies_an_order_it_does_not_establish_any_fill():
     both_refuse(
         {"order_id": "order", "fill_count": "5", "remaining_count": "0", "status": "resting"}
     )
+
+
+def test_large_fill_cannot_round_up_to_a_complete_close():
+    request = dict(terms("yes", "sell"), reduce_only=True, count=10**16)
+    row = dict(order_id="sale", reduce_only_ioc=True, fill_count="9999999999999999.99")
+    with pytest.raises(ValueError):
+        _acknowledged_order(row, request)
+    row["fill_count"] = "9999999999999999.00"
+    assert _acknowledged_order(row, request) == ("sale", 10**16 - 1)
     both_refuse(
         {"order_id": "order", "fill_count": "3", "remaining_count": "0", "status": "executed"}
     )

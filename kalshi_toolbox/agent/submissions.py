@@ -91,13 +91,14 @@ class SubmissionJournal:
         else:
             if identifier(order_id) in orders:
                 raise SubmissionHold("journal_conflict")
+            if reduce_only_ioc is not pending.get("reduce_only_ioc", False):
+                raise SubmissionHold("journal_conflict")
             updated = {k: v for k, v in pending.items() if k not in ("status", "order_outcome")}
             updated["order_id"] = order_id
             if reduce_only_ioc:
                 if (reduce_only_ioc is not True or pending.get("action") != "sell"
                         or "expiration_ts" in pending):
                     raise SubmissionHold("journal_conflict")
-                updated["reduce_only_ioc"] = True
         after = rows.copy()
         after[matches[0]] = updated
         replace_records(self.path, after, expected=rows)

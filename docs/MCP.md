@@ -40,6 +40,22 @@ Treat tool inputs and replies as visible to your MCP client and potentially its 
 - **The trading server can place orders.** Its two order tools default to preview. They require JSON booleans for `confirm` and `override_policy`. Strings such as `"yes"` and numeric flags are rejected. A JSON `true` can come from a model. Use the separate review server whenever execution belongs to a human.
 - **Preview has limits.** Recheck prices, fills, commitments and risk just before acting. A close preview skips the final order client gate. Only the exchange can establish execution.
 
+### How to read a close
+
+The Python, CLI and MCP single-position `close` helpers now request [reduce-only, immediate-or-cancel sales](https://docs.kalshi.com/api-reference/orders/create-order-v2) in ordinary operation as well as under a loss-only halt. Any unsold portion of this request expires immediately. Older resting orders can still exist. The helper leaves them alone. A manual stop blocks submission.
+
+For example, a fictional holding of 8.50 YES with an earlier order able to consume 3 YES leaves 5 whole contracts available. A reported fill of 2 leaves 6.50 YES if nothing else changed. Verify that remainder on the exchange. An account total cannot establish which contracts belong to a particular person or agent.
+
+| `execution_status` | Meaning |
+| --- | --- |
+| `preview` | No order sent. The proposed amount can change. |
+| `unverified` | No reliable execution count. Check the original request before doing anything else. |
+| `unfilled` | The acknowledgement reported zero execution. |
+| `partial` | The acknowledgement reported fewer contracts than requested. |
+| `filled` | The acknowledgement reported the entire submitted quantity. Holdings may remain. |
+
+Always inspect `ok`, `dry`, `journaled`, warnings and `fill_count`. Even with `ok=true`, a live request can leave every contract open. The journal records `reduce_only_ioc` with the request **before** dispatch. Adapters must forward `reduce_only=True` and confirm those submitted terms with `reduce_only_ioc=true` on the outer reply. A conflicting response keeps the request pending. Preserve the journal and reconcile actual [orders](https://docs.kalshi.com/api-reference/orders/get-order) and [fills](https://docs.kalshi.com/api-reference/portfolio/get-fills) by exact IDs. Never retry automatically.
+
 ### When a market check refuses
 
 The CLI and MCP `trade` and `close` helpers require a matching [market response](https://docs.kalshi.com/api-reference/market/get-market) even with an explicit limit. A missing ticker, an inactive or expired contract, an inconsistent book or a conflicting legacy field can return `market_not_tradeable`. Check that the requested side has a visible bid for a sale or an ask for a purchase. The helpers accept whole-cent limits only. They never round a sub-cent price into a different order.
@@ -122,8 +138,8 @@ Once the console script is installed (`pip install -e '.[mcp]'`), you can instea
 
 ## Safety reminders
 
-- A `trade` / `close` call with `confirm` unset (or `false`) **never places an order** —
-  it returns the dry-run preview (guard checks + the size after the 10% cap).
+- A `trade` or `close` call with `confirm` unset (or `false`) **never places an order**.
+  It previews the guarded entry size or the available whole-contract exit.
 - The governor halt, manual kill switch (`data/runtime/TRADING_HALTED`, or `$KALSHI_RUNTIME_DIR/TRADING_HALTED` if KALSHI_RUNTIME_DIR is set), and 10% cap are
   authoritative for live orders. The MCP layer cannot and does not bypass them.
 - This server uses real money when you confirm a trade. Treat `confirm=true` like the

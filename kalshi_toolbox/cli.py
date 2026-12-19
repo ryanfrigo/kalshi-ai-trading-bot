@@ -2093,11 +2093,12 @@ def build_parser() -> argparse.ArgumentParser:
     # --- close (agent's guarded sell/exit tool) ---
     p_close = subparsers.add_parser(
         "close",
-        help="Close (sell) ONE position with a marketable limit. Dry by default.",
+        help="Preview a reduce-only immediate-or-cancel sale for ONE position.",
         description=(
-            "Sell the side actually held for a ticker (capped to held count) at "
-            "the current bid, and journal it. Allowed even when the governor is "
-            "halted (selling reduces risk). Defaults to dry-run; pass --live."
+            "Preview a price-limited, reduce-only IOC sale. Check ownership first. "
+            "The live client rechecks whole contracts available after resting orders. "
+            "A manual halt blocks dispatch. An accepted order may fill partially or "
+            "remain unfilled. Review actual fills before any further action."
         ),
     )
     p_trade.add_argument(
@@ -2106,7 +2107,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_close.add_argument("--ticker", required=True, help="Market ticker to close")
     p_close.add_argument("--count", type=int, default=None,
-                         help="Contracts to sell (default: all held)")
+                         help="Whole contracts to sell (default: all available after resting orders)")
     p_close.add_argument("--price", type=float, default=None,
                          help="Limit sell price in dollars (default: current bid)")
     p_close.add_argument("--rationale", default="", help="Why you're closing (journaled)")

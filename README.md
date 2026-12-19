@@ -231,6 +231,8 @@ mkdir -p "$runtime" && touch "$runtime/TRADING_HALTED"
 
 The manual halt blocks new buys and sells through this client. It leaves resting orders and existing positions in place. A halt caused solely by loss limits allows a verified reduce-only immediate-or-cancel exit. Check how many contracts actually filled. Removing a manual halt should be a deliberate operator decision.
 
+The guarded single-position `close` helper always requests a price-limited reduce-only immediate-or-cancel sale. [Read the execution status](docs/MCP.md#how-to-read-a-close) before assuming a position changed. A shared account balance cannot show who owns the inventory.
+
 The client rechecks the halt flag and the governor's saved baseline after signing, immediately before starting the order request. A changed file or runtime can stop a pending submission. An order already sent may still execute. Check the exchange before considering another request.
 
 `place_guarded_order` starts with a 10% per-market cap and accepts tighter limits. It counts held and resting commitments. The default AI run sets a maximum of 3% and preserves a tighter local limit. The example strategies use [different execution paths](docs/STRATEGY_REVIEW.md#which-controls-apply). A per-market limit cannot measure combined risk across related contracts.

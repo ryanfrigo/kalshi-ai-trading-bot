@@ -322,15 +322,13 @@ async def close(
     rationale: str = "close position",
     confirm: StrictBool = False,
 ) -> Dict[str, Any]:
-    """Close (sell) an existing position with a marketable limit at the bid.
+    """Preview a reduce-only immediate-or-cancel sale with a limit at the bid or price.
 
-    SAFETY: defaults to a DRY-RUN preview (``confirm=False``) — reads the live
-    holding and returns the sell it WOULD place, placing NO order. Only
-    ``confirm=True`` places the live sell via ``close_position``, which sells at
-    most the holding net of our resting orders. Under a governor halt the client
-    gate decides: a MANUAL_HALT (or any non-limit halt) blocks every sell; a
-    DAILY_LOSS / DRAWDOWN halt allows a reduce-only IOC sell up to the contracts
-    held. The dry-run preview does not run that gate.
+    The DRY-RUN preview reads the account. Only ``confirm=True`` requests a live
+    sale. Verify ownership separately. The client rechecks whole contracts after
+    resting orders. A manual halt blocks dispatch. Check ``execution_status`` and
+    actual fills. An accepted order can fill partially or leave the holding intact.
+    Never automatically resubmit an uncertain outcome.
     """
     from kalshi_toolbox.agent.toolbelt import close_position
 

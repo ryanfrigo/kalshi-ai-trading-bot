@@ -431,7 +431,8 @@ class _FillClient(_MarketClient):
         return 5.0
     async def place_order(self, **kw):
         self.placed.append(kw)
-        return {"order": self.order, **self.order}
+        flags = {"reduce_only_ioc": True} if kw.get("reduce_only") is True else {}
+        return {"order": self.order, **flags, **self.order}
 
 
 @pytest.mark.parametrize("order,expected", [
@@ -576,10 +577,70 @@ async def test_crash_after_dispatch_leaves_one_intent_and_blocks_both_routes(act
     assert all(row[k] == kw[k] for k in ("client_order_id", "ticker", "action", "side", "count"))
     assert row["order_type"] == "limit" and row["price"] * 100 == kw[kw["side"] + "_price"]
     assert row.get("expiration_ts") == kw.get("expiration_ts")
+    if action == "sell":
+        assert kw["reduce_only"] is True and row["reduce_only_ioc"] is True
+        assert "expiration_ts" not in row
+    else:
+        assert "reduce_only" not in kw and "reduce_only_ioc" not in row
     for attempt in ("sell", "buy"):
         again = await _submit(attempt, client, tmp_path, submission_route="simulation")
         assert not again["ok"] and again["reason"] == "pending_order"
     assert client.placed == [kw]
+    if action == "sell":
+        from kalshi_toolbox.agent.pending import apply_receipt
+
+        receipt = dict(
+            ticker=row["ticker"], order_id="sale", client_order_id=row["client_order_id"],
+            book_side="ask", initial_count_fp="5.00", remaining_count_fp="0.00",
+            fill_count_fp="2.00", status="canceled", time_in_force="immediate_or_cancel",
+            reduce_only=True, yes_price_dollars="0.40", no_price_dollars="0.60",
+            taker_fill_cost_dollars="0", maker_fill_cost_dollars="0", average_fill_price="0.41",
+        )
+        for conflict in (dict(time_in_force="good_till_canceled"), dict(reduce_only=False),
+                         dict(status="resting", remaining_count_fp="3.00")):
+            assert apply_receipt(row, dict(receipt, **conflict)) == (row, "")
+        restored, changed = apply_receipt(row, receipt)
+        assert changed and restored["count"] == 2 and restored["original_count"] == 5
+        assert restored["price"] == 0.41 and restored["reduce_only_ioc"] is True
+
+
+@pytest.mark.parametrize("fields,expected", [
+    ({}, "unverified"),
+    ({"fill_count": "0.00"}, "unfilled"),
+    ({"fill_count_fp": "2.50"}, "partial"),
+    ({"fill_count": "5.00"}, "filled"),
+])
+async def test_close_acknowledgement_separates_order_from_execution(tmp_path, fields, expected):
+    client = _FillClient({"order_id": "sale", **fields})
+    out = await _submit("sell", client, tmp_path)
+    assert out["ok"] and out["journaled"] and out["execution_status"] == expected
+    assert out["reduce_only_ioc"] is True and out["count"] == 5
+    assert len(client.placed) == 1 and client.placed[0]["reduce_only"] is True
+    saved = json.loads((tmp_path / "j.jsonl").read_text())
+    assert saved["reduce_only_ioc"] is True and saved["order_id"] == "sale"
+    assert saved["count"] == 5 and "terminal_receipt" not in saved
+
+
+@pytest.mark.parametrize("fields", [
+    {"reduce_only_ioc": False}, {"reduce_only_ioc": 1}, {"reduce_only": False},
+    {"time_in_force": "good_till_canceled"}, {"expiration_time": 2_000_000_000},
+    {"remaining_count": "5.00", "status": "resting"}, {},
+])
+async def test_missing_or_inconsistent_close_terms_leave_a_hold(tmp_path, fields):
+    class Adapter(_FillClient):
+        async def place_order(self, **kw):
+            self.placed.append(kw)
+            return {"order_id": "sale", "fill_count": "0", **(
+                {"reduce_only_ioc": True, **fields} if fields else {})}
+
+    client = Adapter({})
+    result = await _submit("sell", client, tmp_path)
+    assert not result["ok"] and result["reason"] == "outcome_unknown"
+    assert result["execution_status"] == "unverified"
+    saved = json.loads((tmp_path / "j.jsonl").read_text())
+    assert saved["reduce_only_ioc"] is True and saved["status"] == "pending"
+    assert (await _submit("sell", client, tmp_path))["reason"] == "pending_order"
+    assert len(client.placed) == 1
 
 
 @pytest.mark.parametrize("action", ["buy", "sell"])
@@ -650,7 +711,7 @@ async def test_parallel_workers_do_not_spend_the_same_snapshot_twice(tmp_path, p
             if pause == "dispatch":
                 ready.set()
                 await release.wait()
-            return {"order_id": "slow"}
+            return {"order_id": "slow", "reduce_only_ioc": kw["reduce_only"]}
 
     slow, fast = Slow({}), _FillClient({"order_id": "fast"})
     task = asyncio.create_task(_submit("sell", slow, tmp_path))

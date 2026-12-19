@@ -30,7 +30,9 @@ from kalshi_toolbox.utils.balances import (
 )
 from kalshi_toolbox.utils.fees import affordable_contracts
 from kalshi_toolbox.utils.market_quote import MarketQuote, fetch_active_quote
-from kalshi_toolbox.utils.exposure import holding_cost, matches_market, position_for, resting_cost, resting_terms
+from kalshi_toolbox.utils.exposure import (
+    available_to_sell, holding_cost, matches_market, position_for, resting_cost, resting_terms,
+)
 from kalshi_toolbox.utils.order_evidence import position_size
 from kalshi_toolbox.utils.records import RecordError
 from kalshi_toolbox.utils.pagination import PageLimitReached, fetch_all_pages, iter_pages
@@ -111,11 +113,18 @@ def _journal_refusal(error: Exception) -> dict:
     return {"ok": False, "reason": code, "journaled": False}
 
 
-def _acknowledged_order(resp: dict, request: dict) -> tuple[str, float | None]:
+def _acknowledged_order(resp: dict, request: dict) -> tuple[str, int | float | None]:
     """An exact direct acknowledgement can identify an order without proving a fill."""
-    reduced = resp.get("reduce_only_ioc") is True and request["action"] == "sell"
-    evidence = verify_acknowledgement(resp, build_order_v2_payload(**request, reduce_only=reduced))
-    return evidence.order_id, float(evidence.filled) if evidence.filled is not None else None
+    if request.get("reduce_only") is True and resp.get("reduce_only_ioc") is not True:
+        raise ValueError("Missing reduction confirmation")
+    evidence = verify_acknowledgement(resp, build_order_v2_payload(**request))
+    raw = evidence.filled
+    if raw is None:
+        return evidence.order_id, None
+    filled = int(raw) if raw == int(raw) else float(raw)
+    if Decimal(str(filled)) != raw:
+        raise ValueError("Unrepresentable fill count")
+    return evidence.order_id, filled
 
 
 async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
@@ -129,6 +138,8 @@ async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
         return {"ok": False, "reason": "invalid_order", "journaled": False}
     pending = mark_outcome_unknown(decision, coid)
     pending["order_type"] = request["type_"]
+    if request.get("reduce_only") is True:
+        pending["reduce_only_ioc"] = True
     if "expiration_ts" in request:
         pending["expiration_ts"] = request["expiration_ts"]
     try:
@@ -155,7 +166,7 @@ async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
         if isinstance(exc, KalshiOrderBlocked):
             # Keep the typed risk veto without exposing a private halt note or balance.
             codes = ("RISK_HALT: MANUAL_HALT", "RISK_HALT", "RISK_GATE_UNAVAILABLE",
-                     "POSITION_CAP", "MARKET_STALE")
+                     "POSITION_CAP", "MARKET_STALE", "EXIT_QUANTITY_CHANGED")
             code = next((c for c in codes if str(exc).startswith(c)), "ORDER_BLOCKED")
             raise KalshiOrderBlocked(code) from None
         return dict(unknown, reason="order_rejected")
@@ -164,6 +175,9 @@ async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
         oid, filled = _acknowledged_order(response, request)
     except Exception:
         return unknown
+    if request.get("reduce_only") is True and filled is not None:
+        state = "unfilled" if not filled else "filled" if filled == request["count"] else "partial"
+        result = dict(result, execution_status=state)
     try:
         journal.finish(pending, oid, reduce_only_ioc=response.get("reduce_only_ioc") is True)
     except SubmissionHold:
@@ -527,13 +541,12 @@ async def close_position(
     *,
     submission_route: str = "python",
 ) -> Dict[str, Any]:
-    """Sell (close) an existing position with a marketable limit at the bid.
+    """Preview or request a reduce-only IOC sale with a whole-cent price floor.
 
-    Reads the live holding, sells the side held (capped to held count net of our
-    resting orders; nothing if those can't be read), at the current bid for that
-    side (or `price` if given). Journals the close. Under a governor halt,
-    ``KalshiClient.place_order`` blocks the sell on MANUAL_HALT and allows a
-    reduce-only IOC sell up to held on DAILY_LOSS / DRAWDOWN.
+    Limit quantity to whole contracts held net of prior orders. The caller
+    must establish ownership separately. A manual stop blocks dispatch. An
+    acknowledgement can report zero or partial execution. Reconcile fills
+    and residual inventory independently before taking any further action.
     """
     if submission_route not in SUBMISSION_ROUTES:
         return {"ok": False, "reason": "invalid submission route"}
@@ -565,11 +578,9 @@ async def close_position(
     if n < 1:
         return {"ok": False, "reason": "fractional holding only", "ticker": ticker}
 
-    # Net our resting orders against the holding (same rules as the exit jobs),
-    # so a repeated close cannot sell past the position. Unreadable -> sell nothing.
-    from kalshi_toolbox.jobs.execute import _sellable_contracts
-    sellable = await _sellable_contracts(kalshi_client, ticker, side)
-    if sellable is None:
+    try:
+        sellable = await available_to_sell(kalshi_client, ticker, side)
+    except Exception:
         return {"ok": False, "reason": "sellable_unreadable", "ticker": ticker, "side": side}
     n = min(n, math.floor(sellable))
     if n < 1:
@@ -591,12 +602,13 @@ async def close_position(
                 "ticker": ticker, "side": side, "count": n}
 
     result = {"ok": True, "dry": dry, "ticker": ticker, "side": side, "action": "sell",
+              "reduce_only_ioc": True, "execution_status": "preview" if dry else "unverified",
               "count": n, "price_cents": price_cents, "order_id": None, "journaled": False}
     if dry:
         return result
 
     kwargs = {"ticker": ticker, "client_order_id": str(uuid.uuid4()), "side": side,
-              "action": "sell", "count": n, "type_": "limit"}
+              "action": "sell", "count": n, "type_": "limit", "reduce_only": True}
     kwargs["yes_price" if side == "yes" else "no_price"] = price_cents
     record = make_decision_record(
         ticker=ticker, side=side, count=n, price=price_cents / 100.0, action="sell",
