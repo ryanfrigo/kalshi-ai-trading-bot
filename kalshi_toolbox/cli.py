@@ -380,7 +380,7 @@ def cmd_attribution(args: argparse.Namespace) -> None:
                 if destination is None:
                     report = example()
                 else:
-                    from kalshi_toolbox.sim.investigation import write_investigation
+                    from kalshi_toolbox.agent.investigation import write_investigation
 
                     error = "html"
                     report = write_investigation(destination)

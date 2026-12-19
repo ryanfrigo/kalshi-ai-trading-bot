@@ -225,6 +225,6 @@ def load_rows(path: str) -> list[dict]:
 
 def example() -> dict:
     """Use the same opening evidence as the offline investigation."""
-    from kalshi_toolbox.sim.investigation import fictional_case
+    from kalshi_toolbox.agent.investigation import fictional_case
 
     return fictional_case()["before"]["sources"]

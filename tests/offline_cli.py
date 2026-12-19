@@ -7,17 +7,26 @@ import sys
 from kalshi_toolbox import cli
 
 
-def offline_cli(tmp_path, *args, code=0):
-    # No site packages, API client, credentials, writes, sockets or config.
+def offline_cli(tmp_path, *args, code=0, export=False):
+    # No site packages, API client, credentials, sockets or config.
+    # Permit opt-in export only inside the temporary working directory.
     entry = Path(cli.__file__).resolve().parents[1]
     script = """
 import os, sys
 sys.path.insert(0, sys.argv.pop(1))
+allow_export = sys.argv.pop(1) == "export"
 def guard(event, args):
     if event.startswith('socket.') or event in ('subprocess.Popen', 'os.system'):
         raise AssertionError(event)
-    if event == 'open' and (str(args[0]).endswith('.env') or args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT)):
-        raise AssertionError('unexpected file access')
+    if event == 'open':
+        file = str(args[0])
+        if file.endswith('.env'):
+            raise AssertionError('unexpected file access')
+        if args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
+            if file == os.devnull or isinstance(args[0], int):
+                return
+            if not allow_export or not os.path.realpath(file).startswith(os.getcwd() + os.sep):
+                raise AssertionError('unexpected write')
 sys.addaudithook(guard)
 from kalshi_toolbox.cli import main
 try:
@@ -27,7 +36,17 @@ finally:
     assert 'kalshi_toolbox.config.settings' not in sys.modules
 """
     result = subprocess.run(
-        [sys.executable, "-I", "-B", "-S", "-c", script, str(entry), *args],
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-S",
+            "-c",
+            script,
+            str(entry),
+            "export" if export else "check",
+            *args,
+        ],
         cwd=tmp_path,
         capture_output=True,
         text=True,

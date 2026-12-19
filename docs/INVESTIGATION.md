@@ -4,15 +4,13 @@ A fictional account made $10.28 across three settled markets. A person traded fr
 
 ## Try the case
 
-From an [installed checkout](../README.md#from-a-git-checkout), run either command.
+From the repository root, Python 3.12 or newer can build the exercise using only its standard library. No package installation is needed for this command.
 
 ```sh
-kalshi-bot attribution --demo --html
-# The checkout also supports this form.
-python cli.py attribution --demo --html
+python3.12 -B -S cli.py attribution --demo --html
 ```
 
-Open `data/reports/investigation.html` relative to your working directory. No login, API key, server or external assets are required. You can supply a different destination after `--html`. Choose a new file ending in `.html`. A repeat run can refresh a prior copy of this case. Other files and symbolic links are protected.
+With the [package installed](../README.md#from-a-git-checkout), use `kalshi-bot attribution --demo --html`. Open `data/reports/investigation.html` in a browser. No login, API key, server or external assets are required. You can supply a different destination after `--html`. Choose a new file ending in `.html`. A repeat run can refresh a prior copy of this case. Other files and symbolic links are protected.
 
 ![The fictional investigation opens with a shared ferry win, an unassigned train loss and one matched beacon settlement](assets/order-investigation.png)
 
@@ -40,7 +38,7 @@ The journal initially matches only the beacon. Recovering the train receipt chan
 
 ## Follow the code
 
-[The example](../kalshi_toolbox/sim/investigation.py) calls [order attribution](../kalshi_toolbox/agent/attribution.py), [receipt validation](../kalshi_toolbox/agent/pending.py), [settlement accounting](../kalshi_toolbox/agent/settle.py), [outcome matching](../kalshi_toolbox/agent/learnings.py) and [the verdict check](../kalshi_toolbox/agent/edge.py). The HTML contains a fixed before-and-after snapshot. JavaScript switches between them and calculates the optional cost adjustment in integer cents.
+[The example](../kalshi_toolbox/agent/investigation.py) calls [order attribution](../kalshi_toolbox/agent/attribution.py), [receipt validation](../kalshi_toolbox/agent/pending.py), [settlement accounting](../kalshi_toolbox/agent/settle.py), [outcome matching](../kalshi_toolbox/agent/learnings.py) and [the verdict check](../kalshi_toolbox/agent/edge.py). The HTML contains a fixed before-and-after snapshot. JavaScript switches between them and calculates the optional cost adjustment in integer cents.
 
 `kalshi-bot attribution --demo --json` prints the opening evidence flags. The HTML command refuses files and account sources. For real records, follow the [private review guide](STRATEGY_REVIEW.md#review-a-shared-account). Keep all real receipts, IDs and results out of issues, screenshots and pull requests.
 

@@ -16,7 +16,7 @@ def run(*opts):
 
 
 def test_recovering_a_partial_changes_the_sample_never_the_account():
-    from kalshi_toolbox.sim.investigation import fictional_case
+    from kalshi_toolbox.agent.investigation import fictional_case
 
     case = fictional_case()
     before, after = case["before"], case["after"]
@@ -71,7 +71,7 @@ def test_offline_investigation_is_deterministic_without_keys_or_account_reads(
     digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
     assert "script-src 'sha256-" + digest + "'" in source
     embedded = json.loads(script.split("const example = ", 1)[1].split(";\n", 1)[0])
-    from kalshi_toolbox.sim.investigation import fictional_case
+    from kalshi_toolbox.agent.investigation import fictional_case
 
     assert embedded == fictional_case()
     assert embedded["before"]["sources"]["orders"] == output["orders"]
@@ -122,7 +122,7 @@ def test_export_protects_other_reports_even_with_similar_headers(tmp_path, capsy
 
 
 def test_cli_and_page_share_a_single_case(tmp_path, monkeypatch, capsys):
-    from kalshi_toolbox.sim import investigation
+    from kalshi_toolbox.agent import investigation
     from unittest.mock import Mock
 
     monkeypatch.chdir(tmp_path)
@@ -132,3 +132,14 @@ def test_cli_and_page_share_a_single_case(tmp_path, monkeypatch, capsys):
     report = json.loads(capsys.readouterr().out)
     make.assert_called_once_with()
     assert report["source"] == "fictional" and report["investigation_written"]
+
+
+def test_fictional_receipts_need_no_client_or_dependencies(tmp_path):
+    from tests.offline_cli import offline_cli
+
+    (tmp_path / ".env").write_bytes(b"\xff")
+    output = offline_cli(tmp_path, "attribution", "--demo", "--json")
+    assert json.loads(output)["source"] == "fictional"
+    output = offline_cli(tmp_path, "attribution", "--demo", "--html", "--json", export=True)
+    assert json.loads(output)["investigation_written"]
+    assert (tmp_path / "data/reports/investigation.html").is_file()
