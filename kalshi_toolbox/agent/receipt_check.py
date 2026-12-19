@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import datetime, timezone
+from decimal import Decimal
+from itertools import groupby
 from pathlib import Path
 
 from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_count
@@ -12,6 +14,7 @@ from kalshi_toolbox.utils.exit_receipts import (
     ExitReceipt,
     PENDING_EXIT_PREFIX,
     UNRESOLVED_EXIT_POSITION,
+    contracts,
     stored_total,
 )
 from kalshi_toolbox.utils.order_evidence import identifier
@@ -71,17 +74,58 @@ def _unique_requests(db: sqlite3.Connection, *, sales: bool) -> bool:
     )
 
 
+def _entry_position_matches(row: sqlite3.Row) -> bool:
+    # Closed positions can be replaced. Never join by market or timestamp.
+    if row["held_id"] is None:
+        return True
+    if (
+        row["market_id"] != row["held_market"]
+        or row["side"] != row["held_side"]
+        or type(row["live"]) is not int
+    ):
+        return False
+    quantity = contracts(row["quantity"])
+    if row["state"] in ("rejected", "unfilled"):
+        return (
+            row["live"] == 0
+            and row["status"] in ("open", "voided")
+            and quantity == row["requested_count"]
+        )
+    filled = fixed_count(row["fill_count"])
+    return (
+        row["live"] == 1
+        and row["status"] in ("open", "closed")
+        and type(row["entry_price"]) in (float, int)
+        and Decimal(str(row["entry_price"])) == fixed_amount(row["average_price"])
+        and 0 < quantity <= filled
+        and (row["status"] != "open" or row["exit_id"] is not None or quantity == filled)
+    )
+
+
 def _entries(db: sqlite3.Connection) -> bool:
     if not _unique_requests(db, sales=False):
         return False
     rows = db.execute(
         """
-        SELECT client_order_id, market_id, side, requested_count, limit_cents,
-               state, order_id, fill_count, average_price, average_fee
-        FROM entry_receipts
+        SELECT e.position_id, e.client_order_id, e.market_id, e.side, e.requested_count,
+               e.limit_cents, e.state, e.order_id, e.fill_count, e.average_price, e.average_fee,
+               p.id AS held_id, p.market_id AS held_market, p.side AS held_side,
+               p.live, p.status, p.entry_price, p.quantity, x.position_id AS exit_id
+        FROM entry_receipts AS e LEFT JOIN positions AS p ON e.position_id = p.id
+        LEFT JOIN (SELECT DISTINCT position_id FROM exit_receipts) AS x
+            ON e.position_id = x.position_id
+        ORDER BY e.position_id
     """
     )
-    return all(_entry_complete(row) for row in rows)
+    previous = 0
+    for row in rows:
+        position = row["position_id"]
+        if type(position) is not int or position <= previous:
+            return False
+        if not _entry_complete(row) or not _entry_position_matches(row):
+            return False
+        previous = position
+    return True
 
 
 def _fill(row: sqlite3.Row, start: datetime, limit: int) -> SaleFill:
@@ -159,6 +203,80 @@ def _exit_complete(db: sqlite3.Connection, row: dict) -> bool:
     return True
 
 
+@exact_amounts()
+def _sale_sequence(db: sqlite3.Connection, position_id: int, rows) -> bool:
+    """Reconcile one position ID even after the position cache is replaced."""
+    terms = None
+    changes = []
+    for row in rows:
+        if not _exit_complete(db, dict(row)):
+            return False
+        current = (
+            row["market_id"],
+            row["side"],
+            Decimal(str(row["entry_price"])),
+            datetime.fromisoformat(row["entry_time"]),
+        )
+        if terms is not None and terms != current:
+            return False
+        terms = current
+        # The database clock has second precision. Within a tie, inventory
+        # only decreases. Verify nonfills before any sale of the same size.
+        changes.append(
+            (
+                datetime.strptime(row["created_at"], "%Y-%m-%d %H:%M:%S"),
+                -fixed_count(row["starting_quantity"]),
+                fixed_count(row["filled"]),
+            )
+        )
+
+    entry = db.execute(
+        """SELECT state, market_id, side, average_price, fill_count
+           FROM entry_receipts WHERE position_id=?""",
+        (position_id,),
+    ).fetchone()
+    remaining = None
+    if entry is not None:
+        if (
+            entry["state"] not in ("filled", "partial")
+            or (entry["market_id"], entry["side"], fixed_amount(entry["average_price"]))
+            != terms[:3]
+        ):
+            return False
+        remaining = fixed_count(entry["fill_count"])
+
+    for _, negative_start, sold in sorted(changes):
+        start = -negative_start
+        if remaining is not None and remaining != start:
+            return False
+        remaining = start - sold
+
+    held = db.execute(
+        """SELECT market_id, side, entry_price, timestamp, live, status, quantity
+           FROM positions WHERE id=?""",
+        (position_id,),
+    ).fetchone()
+    if held is None:
+        return True
+    if (
+        held["live"] != 1
+        or held["status"] not in ("open", "closed")
+        or (
+            held["market_id"],
+            held["side"],
+            Decimal(str(held["entry_price"])),
+            datetime.fromisoformat(held["timestamp"]),
+        )
+        != terms
+    ):
+        return False
+    # A close can include a separate settlement. Closed rows retain historical
+    # quantity in this schema, so only open rows can prove a remaining size.
+    return held["status"] == "closed" or (
+        remaining > 0 and contracts(held["quantity"]) == remaining
+    )
+
+
 def _exits(db: sqlite3.Connection) -> bool:
     if not _unique_requests(db, sales=True):
         return False
@@ -193,9 +311,13 @@ def _exits(db: sqlite3.Connection) -> bool:
         SELECT client_order_id, position_id, market_id, side, entry_time, entry_price,
                starting_quantity, requested_count, limit_cents, state, order_id,
                ioc, filled, remaining, proceeds, fees, created_at, {evidence} FROM exit_receipts
+        ORDER BY position_id
     """
     )
-    return all(_exit_complete(db, dict(row)) for row in rows)
+    return all(
+        _sale_sequence(db, position_id, group)
+        for position_id, group in groupby(rows, key=lambda row: row["position_id"])
+    )
 
 
 def _review(db: sqlite3.Connection) -> list[str]:

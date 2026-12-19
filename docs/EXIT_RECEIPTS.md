@@ -67,6 +67,16 @@ With `--database`, the command reads **only this copy** and skips the account, s
 | `entries` | Review request identity, order status, quantity, limit, execution price and fees. Account mode also uses this code for an unreadable default database. |
 | `exits` | Review pending and resting exits, position references, reused IDs, quantities, gross proceeds, fees and any saved fill details. |
 
+### Follow the remaining contracts
+
+Consider a fictional purchase of 10 contracts and sales of 2.25 and 1.50. The second sale must start from 7.75 contracts and the open position must contain 6.25. Two different order IDs cannot both sell from an unchanged ten-contract position.
+
+The checker groups receipts by local position ID and checks the market, held side, entry basis and original position time. It starts with the recorded entry fill if present. Otherwise it can only check continuity from the first recorded exit. Within one recorded second it tests the largest starting quantity first and includes zero fills before reductions at the same quantity. This checks whether the amounts can fit together. It cannot recover the exchange's exact sequence within that second.
+
+The position cache can replace closed rows. A later position on the same market has its own ID. A closed row can retain a historical quantity after a sale or settlement, so only an open row supplies a current balance. Missing older activity, manual adjustments and settlements still require independent evidence. Keep any discrepancy under review.
+
+### Check individual fills
+
 When the tracker saves individual fills, it stores their row count and a SHA-256 checksum with the receipt in the same transaction. A later reconciliation verifies the saved set before adding more fills. Reordered pages are fine. A changed fill identifier or the loss of **all** saved rows requires review, even when the totals still agree.
 
 | `fill_evidence` | What the checker can verify |
