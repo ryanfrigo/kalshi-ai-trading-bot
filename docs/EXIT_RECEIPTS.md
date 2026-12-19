@@ -10,6 +10,16 @@ Stop every writer and preserve a private, consistent database backup. Test the m
 
 **Existing exits can remain open.** Previous versions could cancel an older resting order and try to replace it when a lower exit price was requested. The sale helper now stops at any stored exit ID, including a pending marker. It cannot determine who owns that order. A stop or profit threshold can therefore pass without a new sale. Keep the position under owner review. Verify outstanding orders, history, fills and remaining inventory independently. A missing reply or an unrelated price change cannot establish that the old order is gone.
 
+## When another market stops
+
+One unresolved order now holds **all new SQLite entries and exits sharing that file**. A second market can draw on the same cash. A new sale can also conflict with an older request. The hold covers pending or review entries, pending or resting exits, and outstanding or inconsistent position references. It includes legacy orders that have only a stored ID. A protective sale may therefore be skipped. Review open exposure promptly.
+
+The bot checks the whole ledger inside the same SQLite write transaction as each new claim. A competing writer cannot pass the check while the first claim is unresolved. A confirmed refusal, nonfill or terminal fill can release that request. Partial fills still require checking the remaining position. A restart, elapsed time or a flat snapshot cannot settle a missing response.
+
+Keep the file and its evidence intact. Review a consistent copy with `kalshi-bot checkup --database COPY` and reconcile original requests, order status, fills, fees and the entire account privately. Existing reconciliation and read operations remain available. An uncertain entry can require manual investigation. There is no automatic unlock. Never delete a row or switch databases to clear a warning.
+
+The check only coordinates callers using this SQLite path and these claim methods. Separate journals, direct clients, other programs and manual activity remain outside it. It provides no account-wide allocation, ownership proof or authorization to trade.
+
 ## Gross price thresholds
 
 The profit and stop helpers compare a held-side bid to the entry price times one plus the signed threshold. They use the same exact comparison in preview and live modes. At a 40-cent entry and a 20% profit target, a 48-cent bid qualifies. A sell limit below 48 cents could give back part of that gain. The old profit path discounted its floor by 2%. The new limit preserves the triggering bid. Fees can still turn a gross gain into a net loss.

@@ -12,7 +12,9 @@ from typing import Optional, List, Dict
 from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin
 from kalshi_toolbox.utils.balances import money_math
 from kalshi_toolbox.utils.entry_receipts import EntryReceipt
-from kalshi_toolbox.utils.exit_receipts import ExitIntent, ExitReceipt, contracts, validate_delta
+from kalshi_toolbox.utils.exit_receipts import (
+    ExitIntent, ExitReceipt, UNRESOLVED_EXIT_POSITION, contracts, validate_delta,
+)
 from kalshi_toolbox.utils.exit_fills import SaleFill, check_fills, persist_fills
 
 
@@ -536,12 +538,34 @@ class DatabaseManager(TradingLoggerMixin):
              position.confidence, position.strategy),
         )
 
+    @staticmethod
+    async def _has_open_request(db: aiosqlite.Connection) -> bool:
+        """Check the whole ledger inside the same writer lock as the claim.
+
+        Another market shares the account budget. A receipt can outlive a
+        replaceable position, and legacy exits may have only a position marker.
+        Reads, imports and settlement of existing requests remain available.
+        """
+        cursor = await db.execute(f"""
+            SELECT 1 FROM entry_receipts
+                WHERE state IS NULL OR state NOT IN ('filled','partial','unfilled','rejected')
+            UNION ALL
+            SELECT 1 FROM exit_receipts
+                WHERE state IS NULL OR state NOT IN ('terminal','rejected')
+            UNION ALL
+            {UNRESOLVED_EXIT_POSITION}
+            LIMIT 1
+        """)
+        return await cursor.fetchone() is not None
+
     async def begin_exit(self, position: Position, intent: ExitIntent) -> bool:
         """Claim a snapshot and the exact proposed order before any dispatch."""
         pending = intent.pending(position)
         where, params = self._claim_precondition(position)
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("BEGIN IMMEDIATE")
+            if await self._has_open_request(db):
+                return False
             result = await db.execute(f"""
                 UPDATE positions SET exit_request_id = ?, exit_order_id = ?,
                     exit_order_read_failures = 0
@@ -1155,9 +1179,12 @@ class DatabaseManager(TradingLoggerMixin):
             return cursor.rowcount == 1
 
     async def begin_entry(self, position: Position, client_order_id: str, limit_cents: int) -> bool:
-        """Claim an unchanged row exactly once, even across opposite-side writers."""
+        """Claim an unchanged row only when the shared budget has no open request."""
         where, params = self._claim_precondition(position)
         async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("BEGIN IMMEDIATE")
+            if await self._has_open_request(db):
+                return False
             cursor = await db.execute(f"""
                 INSERT OR IGNORE INTO entry_receipts
                     (position_id, client_order_id, market_id, side, requested_count, limit_cents, state)
@@ -1168,11 +1195,7 @@ class DatabaseManager(TradingLoggerMixin):
                     AND NOT EXISTS (SELECT 1 FROM positions p
                         WHERE p.market_id = positions.market_id AND p.id != positions.id
                           AND (p.status NOT IN ('closed','voided') OR p.exit_order_id IS NOT NULL))
-                    AND NOT EXISTS (SELECT 1 FROM entry_receipts r
-                        WHERE r.market_id = positions.market_id AND r.state IN ('pending','review'))
-                    AND NOT EXISTS (SELECT 1 FROM exit_receipts e
-                        WHERE e.client_order_id = ?
-                           OR (e.market_id = positions.market_id AND e.state IN ('pending','resting')))
+                    AND NOT EXISTS (SELECT 1 FROM exit_receipts e WHERE e.client_order_id = ?)
             """, (client_order_id, limit_cents, *params, client_order_id))
             await db.commit()
             return cursor.rowcount == 1
@@ -1266,18 +1289,8 @@ class DatabaseManager(TradingLoggerMixin):
         async with aiosqlite.connect(self.db_path) as db:
             # Serialize the market reservation with replacement. Imports stay per side.
             await db.execute("BEGIN IMMEDIATE")
-            if reserve_market:
-                # Receipts can outlive the replaceable position row.
-                unresolved = await db.execute("""
-                    SELECT 1 FROM entry_receipts
-                        WHERE market_id = ? AND state IN ('pending','review')
-                    UNION ALL
-                    SELECT 1 FROM exit_receipts
-                        WHERE market_id = ? AND state IN ('pending','resting')
-                    LIMIT 1
-                """, (position.market_id, position.market_id))
-                if await unresolved.fetchone():
-                    return None
+            if reserve_market and await self._has_open_request(db):
+                return None
             cursor = await db.execute("""
                 SELECT 1 FROM positions p WHERE p.market_id = ? AND (? OR p.side = ?)
                 AND (p.status NOT IN ('closed', 'voided') OR p.exit_order_id IS NOT NULL OR EXISTS (

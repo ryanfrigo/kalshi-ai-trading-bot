@@ -12,6 +12,18 @@ from kalshi_toolbox.utils.order_evidence import identifier
 
 PENDING_EXIT_PREFIX = "coid:"
 
+# A position can be replaced. Verify any reference it still carries without
+# requiring superseded positions to exist forever. Shared by checkup and claims.
+UNRESOLVED_EXIT_POSITION = """
+    SELECT 1 FROM positions AS p
+    LEFT JOIN exit_receipts AS r ON p.exit_request_id = r.client_order_id
+    WHERE p.exit_order_id IS NOT NULL OR p.exit_order_filled IS NOT NULL
+       OR COALESCE(p.exit_order_read_failures, 0) != 0
+       OR (p.exit_request_id IS NOT NULL AND (
+              r.position_id IS NOT p.id OR r.market_id IS NOT p.market_id
+              OR r.side IS NOT p.side OR r.entry_price IS NOT p.entry_price))
+"""
+
 
 def contracts(value: object) -> Decimal:
     if type(value) not in (int, float, Decimal):

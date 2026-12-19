@@ -8,7 +8,12 @@ from pathlib import Path
 
 from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_count
 from kalshi_toolbox.utils.exit_fills import FILL_ROWS, SaleFill, check_fills, verify_saved_fills
-from kalshi_toolbox.utils.exit_receipts import ExitReceipt, PENDING_EXIT_PREFIX, stored_total
+from kalshi_toolbox.utils.exit_receipts import (
+    ExitReceipt,
+    PENDING_EXIT_PREFIX,
+    UNRESOLVED_EXIT_POSITION,
+    stored_total,
+)
 from kalshi_toolbox.utils.order_evidence import identifier
 from kalshi_toolbox.utils.sqlite_snapshot import read_snapshot
 
@@ -163,20 +168,7 @@ def _exits(db: sqlite3.Connection) -> bool:
     """
     ).fetchone()[0]:
         return False
-    # The position cache can be replaced. Check references it still carries
-    # without requiring superseded positions to exist forever.
-    if db.execute(
-        """
-        SELECT 1 FROM positions AS p
-        LEFT JOIN exit_receipts AS r ON p.exit_request_id = r.client_order_id
-        WHERE p.exit_order_id IS NOT NULL OR p.exit_order_filled IS NOT NULL
-           OR COALESCE(p.exit_order_read_failures, 0) != 0
-           OR (p.exit_request_id IS NOT NULL AND (
-                  r.position_id IS NOT p.id OR r.market_id IS NOT p.market_id
-                  OR r.side IS NOT p.side OR r.entry_price IS NOT p.entry_price))
-        LIMIT 1
-    """
-    ).fetchone():
+    if db.execute(UNRESOLVED_EXIT_POSITION + " LIMIT 1").fetchone():
         return False
     if db.execute(
         """
