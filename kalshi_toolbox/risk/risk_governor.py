@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from kalshi_toolbox.utils.balances import balance_cents
-from kalshi_toolbox.utils.records import RecordError, writer_lock
+from kalshi_toolbox.utils.records import RecordError, open_record, writer_lock
 
 # Anchored to the repo root (kalshi_toolbox/risk/ -> repo), not the cwd: a process started
 # from anywhere must read the same baseline and the same kill switch.
@@ -78,6 +78,41 @@ def resolve_halt_flag_path() -> Path:
 def resolve_audit_path() -> Path:
     d = _env_runtime_dir()
     return d / "governor_audit.jsonl" if d else Path(DEFAULT_AUDIT_PATH)
+
+
+@dataclass(frozen=True, repr=False)
+class DispatchState:
+    """Read-only evidence for detecting a local stop or a competing baseline writer."""
+
+    paths: tuple[Path, Path]
+    runtime: str | None
+    version: tuple[int, ...] | None
+
+    @staticmethod
+    def locations() -> tuple[Path, Path]:
+        return resolve_state_path().absolute(), resolve_halt_flag_path().absolute()
+
+    @classmethod
+    def capture(cls, paths: tuple[Path, Path] | None = None) -> "DispatchState":
+        runtime = os.environ.get(RUNTIME_DIR_ENV)
+        paths = paths or cls.locations()
+        try:
+            info = paths[0].lstat()
+        except FileNotFoundError:
+            return cls(paths, runtime, None)
+        version = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        return cls(paths, runtime, version)
+
+    def unchanged(self) -> bool:
+        return self == self.capture(self.paths)
+
+    def stopped(self) -> bool:
+        """Inspect the original flag without opening it or exposing the operator's note."""
+        try:
+            self.paths[1].lstat()
+        except FileNotFoundError:
+            return False
+        return True
 
 
 class RiskStateCorrupt(Exception):
@@ -248,6 +283,7 @@ class RiskGovernor:
     ):
         # Resolved at call time (not bound at def time) so the defaults can be redirected.
         self.kalshi_client = kalshi_client
+        self.dispatch_state: DispatchState | None = None
         self.state_path = Path(state_path) if state_path is not None else resolve_state_path()
         self.halt_flag_path = Path(halt_flag_path) if halt_flag_path is not None else resolve_halt_flag_path()
         # One source for every caller: settings, unless a limit is passed explicitly.
@@ -325,6 +361,7 @@ class RiskGovernor:
 
     # --- the check ----------------------------------------------------------
     async def check(self, current_equity_cents: Optional[int] = None) -> GovernorDecision:
+        self.dispatch_state = None
         if current_equity_cents is None:
             current_equity_cents = await self.current_equity_cents()
 
@@ -376,6 +413,13 @@ class RiskGovernor:
             )
         state = roll_state(prev, current_equity_cents, today)
         self.save_state(state)
+        # Pin the exact file while the writer lock is still held. Never grant
+        # the next writer's baseline the authority of the prior decision.
+        self.dispatch_state = DispatchState.capture(
+            (self.state_path.absolute(), self.halt_flag_path.absolute())
+        )
+        if self.dispatch_state.version is None:
+            raise RecordError("Missing risk baseline")
 
         decision = evaluate_risk(
             current_equity_cents,
@@ -387,10 +431,12 @@ class RiskGovernor:
 
         if self.is_manually_halted():
             try:
-                if self.halt_flag_path.is_symlink():
-                    raise OSError("Unexpected halt flag link")
-                reason = self.halt_flag_path.read_text().strip() or "manual halt flag present"
-            except (OSError, UnicodeError):
+                with open_record(self.halt_flag_path) as flag:
+                    note = flag.read(4097)
+                if len(note) > 4096:
+                    raise RecordError("Unexpected halt flag size")
+                reason = note.decode("utf-8").strip() or "manual halt flag present"
+            except (RecordError, OSError, UnicodeError):
                 reason = "manual halt flag present"
             decision.halted = True
             decision.reasons = [f"MANUAL_HALT: {reason}"] + decision.reasons

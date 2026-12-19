@@ -231,6 +231,8 @@ mkdir -p "$runtime" && touch "$runtime/TRADING_HALTED"
 
 The manual halt blocks new buys and sells through this client. It leaves resting orders and existing positions in place. A halt caused solely by loss limits allows a verified reduce-only immediate-or-cancel exit. Check how many contracts actually filled. Removing a manual halt should be a deliberate operator decision.
 
+The client rechecks the halt flag and the governor's saved baseline after signing, immediately before starting the order request. A changed file or runtime can stop a pending submission. An order already sent may still execute. Check the exchange before considering another request.
+
 `place_guarded_order` starts with a 10% per-market cap and accepts tighter limits. It counts held and resting commitments. The default AI run sets a maximum of 3% and preserves a tighter local limit. The example strategies use [different execution paths](docs/STRATEGY_REVIEW.md#which-controls-apply). A per-market limit cannot measure combined risk across related contracts.
 
 Orders in the Kalshi app or another client can change exposure independently. Run `python cli.py checkup` to review the configured account locally. Confirm actual fills and fees with the exchange. Treat a missing order ID, interrupted submission or failed journal write as a reason to reconcile before retrying.

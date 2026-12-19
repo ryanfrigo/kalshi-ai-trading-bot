@@ -43,6 +43,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Execution summaries distinguish plans from new entries. The legacy `TradingSystemResults.portfolio_expected_return` and `expected_annual_return` fields now return `None`. Maker profit estimates in dollars and directional forecasts over different horizons have no common return denominator.
 
 ### Fixed
+- The client rechecks the halt flag, runtime and baseline file after signing. Broken links and non-regular halt flags stop new orders. A local refusal before dispatch never enters exchange recovery.
 - Paper and position tracking wait for a finalized, timestamped market payout. The paper runner unwraps the REST market response, handles fractional payouts and records the settlement time. Position closes and their logs now commit together. Historical rows stay unchanged.
 - Concurrent readers of a tracked exit can book each new fill only once. A stale snapshot cannot clear a replacement order. A failed log insert rolls back the position update.
 - Exit reconciliation keeps the original request when receipts disagree. Invalid order IDs, partition or direction mismatches, regressing counts, overfills and inconsistent prices block booking and replacement.

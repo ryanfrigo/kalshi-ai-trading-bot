@@ -296,6 +296,40 @@ def test_schema_invalid_state_halts_and_leaves_file_untouched(tmp_path, payload)
 
 # --- manual halt flag edge cases ---------------------------------------------
 
+def test_explicit_simulation_files_do_not_depend_on_the_default_runtime(tmp_path, monkeypatch):
+    monkeypatch.setenv("KALSHI_RUNTIME_DIR", "not-an-absolute-directory")
+    decision = asyncio.run(_gov(tmp_path).check(100_000))
+    assert not decision.halted
+
+
+@pytest.mark.parametrize("kind", ["oversized", "alias", "fifo"])
+def test_special_halt_file_stops_without_following_or_reading_its_contents(tmp_path, monkeypatch, kind):
+    from pathlib import Path
+
+    gov = _gov(tmp_path)
+    flag = gov.halt_flag_path
+    if kind == "alias":
+        other = tmp_path / "unrelated"
+        other.write_text("not an operator note")
+        os.link(other, flag)
+    elif kind == "oversized":
+        flag.write_bytes(b"x" * 4097)
+    else:
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("requires FIFO support")
+        os.mkfifo(flag)
+        original = Path.read_text
+
+        def safe_read(self, *args, **kwargs):
+            assert self != flag, "refuse a blocking read on a pipe"
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", safe_read)
+    decision = asyncio.run(gov.check(100_000))
+    assert decision.halted
+    assert decision.reasons == ["MANUAL_HALT: manual halt flag present"]
+
+
 def test_an_empty_halt_flag_still_halts_with_a_default_reason(tmp_path):
     gov = _gov(tmp_path)
     (tmp_path / "TRADING_HALTED").write_text("   \n")

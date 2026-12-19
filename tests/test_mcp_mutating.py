@@ -198,6 +198,41 @@ async def test_expiry_after_the_last_account_check_prevents_dispatch(ex, monkeyp
     assert not any("historical" in path for _, path, _ in ex.log)
 
 
+@pytest.mark.parametrize("action", ["trade", "close"])
+@pytest.mark.parametrize("change", ["halt", "broken_link", "runtime", "replaced", "removed"])
+async def test_risk_evidence_must_survive_signing(ex, monkeypatch, tmp_path, action, change):
+    from kalshi_toolbox.risk.risk_governor import resolve_halt_flag_path, resolve_state_path
+
+    def sign(self, timestamp, method, endpoint):
+        if method == "POST":
+            state = resolve_state_path()
+            assert state.is_file()
+            if change == "halt":
+                _halt_flag("sensitive stop note")
+            elif change == "broken_link":
+                resolve_halt_flag_path().symlink_to(tmp_path / "missing")
+            elif change == "runtime":
+                monkeypatch.setenv("KALSHI_RUNTIME_DIR", str(tmp_path / "other"))
+            elif change == "replaced":
+                copy = state.with_suffix(".new")
+                copy.write_bytes(state.read_bytes())
+                copy.replace(state)
+            else:
+                state.unlink()
+        return "sig"
+
+    ex.positions["T-A"] = "5.00"
+    args = {"side": "yes"} if action == "trade" else {}
+    with patch.object(KalshiClient, "_sign_request", sign), pytest.raises(KalshiAPIError) as stop:
+        await getattr(server, action)(ticker="T-A", count=1, confirm=True, **args)
+    manual = change in ("halt", "broken_link")
+    assert str(stop.value) == ("RISK_HALT: MANUAL_HALT" if manual else "RISK_GATE_UNAVAILABLE")
+    assert not ex.posts and ex.gets_only()
+    assert not any("historical" in path for _, path, _ in ex.log)
+    [line] = _journal_lines()
+    assert json.loads(line)["status"] == "rejected" and "sensitive stop note" not in line
+
+
 async def test_trade_confirm_true_places_exactly_one_gated_order(ex):
     out = await server.trade(ticker="T-A", side="yes", count=10, confirm=True)
     assert out["ok"] is True and out["dry"] is False and out["order_id"] == "O-1"
@@ -208,6 +243,28 @@ async def test_trade_confirm_true_places_exactly_one_gated_order(ex):
     assert json.loads(_journal_lines()[0])["submission_route"] == "mcp"
     assert "submission_route" not in p
     assert "guarded_quote" not in p and "guarded_quote" not in _journal_lines()[0]
+    assert "dispatch_state" not in p and "dispatch_state" not in _journal_lines()[0]
+
+
+async def test_competing_write_immediately_after_the_baseline_lock_is_not_a_new_approval(ex, monkeypatch):
+    from kalshi_toolbox.risk.risk_governor import RiskGovernor
+
+    original = RiskGovernor.check
+
+    async def switch_baseline(self, *args, **kwargs):
+        decision = await original(self, *args, **kwargs)
+        if decision.halted is False:
+            copy = self.state_path.with_suffix(".new")
+            copy.write_bytes(self.state_path.read_bytes())
+            copy.replace(self.state_path)
+        return decision
+
+    ex.positions["T-A"] = "3.0"
+    monkeypatch.setattr(RiskGovernor, "check", switch_baseline)
+    with pytest.raises(KalshiAPIError, match="RISK_GATE_UNAVAILABLE"):
+        await server.close(ticker="T-A", count=1, confirm=True)
+    assert not ex.posts and ex.gets_only()
+    assert json.loads(_journal_lines()[0])["status"] == "rejected"
 
 
 async def test_trade_buy_no_maps_to_yes_leg_ask(ex):

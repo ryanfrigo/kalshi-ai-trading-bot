@@ -22,6 +22,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.config.trading_mode import run_blocks_write
+from kalshi_toolbox.risk.risk_governor import DispatchState
 from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin
 from kalshi_toolbox.utils.market_quote import MarketQuote
 from kalshi_toolbox.utils.direct_receipts import verify_acknowledgement
@@ -283,6 +284,7 @@ class KalshiClient(TradingLoggerMixin):
         ambiguous_order_create: bool = False,
         *,
         guarded_quote: Optional[MarketQuote] = None,
+        dispatch_state: Optional[DispatchState] = None,
     ) -> Dict[str, Any]:
         """
         Make authenticated request to Kalshi API with retry logic.
@@ -329,6 +331,11 @@ class KalshiClient(TradingLoggerMixin):
                 identifier(json_data["ticker"])
             except (KeyError, TypeError, ValueError):
                 raise KalshiOrderBlocked("Missing order request identity") from None
+            if dispatch_state is None:
+                try:
+                    dispatch_state = DispatchState.capture()
+                except Exception:
+                    raise KalshiOrderBlocked("RISK_GATE_UNAVAILABLE") from None
         last_exception = None
         attempts = 1 if mutating or order_create else self.max_retries
         for attempt in range(attempts):
@@ -365,6 +372,16 @@ class KalshiClient(TradingLoggerMixin):
                 or not guarded_quote.current()
             ):
                 raise KalshiOrderBlocked("MARKET_STALE")
+            if order_create:
+                try:
+                    unchanged = dispatch_state.unchanged()
+                    stopped = dispatch_state.stopped()
+                except Exception:
+                    raise KalshiOrderBlocked("RISK_GATE_UNAVAILABLE") from None
+                if stopped:
+                    raise KalshiOrderBlocked("RISK_HALT: MANUAL_HALT")
+                if not unchanged:
+                    raise KalshiOrderBlocked("RISK_GATE_UNAVAILABLE")
             try:
                 response = await self.client.request(
                     method=method,
@@ -696,10 +713,15 @@ class KalshiClient(TradingLoggerMixin):
             daily_pct, drawdown_pct = configured_limits()
             if not daily_pct or not drawdown_pct:
                 raise ValueError("Invalid risk settings")
+            locations = DispatchState.locations()
             gov = RiskGovernor(kalshi_client=self,
                                max_daily_loss_pct=daily_pct,
                                max_drawdown_pct=drawdown_pct)
             decision = await gov.check()
+            observed = getattr(gov, "dispatch_state", None)
+            dispatch = observed if isinstance(observed, DispatchState) else DispatchState.capture()
+            if DispatchState.locations() != locations or not dispatch.unchanged():
+                raise ValueError("Risk runtime changed during review")
             if (type(decision.halted) is not bool or type(decision.reasons) is not list
                     or any(type(r) is not str for r in decision.reasons)
                     or (not decision.halted and decision.reasons)
@@ -753,7 +775,7 @@ class KalshiClient(TradingLoggerMixin):
         opts = {"guarded_quote": guarded_quote} if guarded_quote is not None else {}
         resp = await self._make_authenticated_request(
             "POST", "/trade-api/v2/portfolio/events/orders", json_data=payload,
-            ambiguous_order_create=True, **opts,
+            ambiguous_order_create=True, dispatch_state=dispatch, **opts,
         )
         # Backward-compat: legacy callers read resp["order"]["order_id"]. The v2
         # response is flat ({order_id, fill_count, ...}), so expose it both ways.
