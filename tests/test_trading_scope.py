@@ -233,3 +233,143 @@ def test_invalid_context_never_implicitly_selects_a_mode(value):
     with pytest.raises(ValueError):
         with trading_scope(value):
             pytest.fail("implicit trading mode accepted")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["timeout", "conflict", "invalid", "server", "recovered"])
+async def test_unclear_submission_blocks_siblings_before_history_lookup(client, mode):
+    from kalshi_toolbox.clients.kalshi_client import KalshiOrderOutcomeUnknown
+    from kalshi_toolbox.config.trading_mode import trading_scope, entry_mode
+    from tests.test_order_post_retry import receipt
+
+    configure(True)
+    release = asyncio.Event()
+    blocked_at_lookup = []
+
+    async def transport(**kwargs):
+        if kwargs["method"] == "POST":
+            if mode in ("timeout", "recovered"):
+                raise httpx.ReadTimeout("simulation")
+            code = {"server": 503, "conflict": 409, "invalid": 200}[mode]
+            return httpx.Response(
+                code, json={}, request=httpx.Request("POST", "https://example.invalid")
+            )
+        return httpx.Response(
+            200, json={"balance": 123}, request=httpx.Request("GET", "https://example.invalid")
+        )
+
+    async def history(*args):
+        blocked_at_lookup.append(entry_mode() is None)
+        release.set()
+        return receipt() if mode == "recovered" else None
+
+    async def sibling():
+        await release.wait()
+        with pytest.raises(KalshiOrderBlocked):
+            await client.cancel_order("another-order")
+        assert (await client.get_balance())["balance"] == 123
+
+    client.client.request.side_effect = transport
+    with trading_scope(True), patch(
+        "kalshi_toolbox.clients.kalshi_client.asyncio.sleep", AsyncMock()
+    ), patch("kalshi_toolbox.clients.kalshi_client.find_order_by_request", history):
+        watcher = asyncio.create_task(sibling())
+        try:
+            create = client._make_authenticated_request("POST", POST_PATH, json_data=BODY)
+            if mode == "recovered":
+                assert (await create)["recovered_by_client_order_id"]
+            else:
+                with pytest.raises(KalshiOrderOutcomeUnknown):
+                    await create
+            assert blocked_at_lookup == [True]
+            assert entry_mode() is None
+            await asyncio.wait_for(watcher, 2)
+        finally:
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
+    assert entry_mode() is True
+    assert [c.kwargs["method"] for c in client.client.request.await_args_list] == ["POST", "GET"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["POST", "DELETE"])
+@pytest.mark.parametrize("outcome", ["cancelled", "timeout", "bad reply", "refused"])
+async def test_only_a_definite_refusal_allows_another_scoped_write(client, method, outcome):
+    from kalshi_toolbox.clients.kalshi_client import KalshiAPIError
+    from kalshi_toolbox.config.trading_mode import trading_scope, entry_mode
+
+    configure(True)
+    if outcome == "cancelled":
+        client.client.request.side_effect = asyncio.CancelledError
+    elif outcome == "timeout":
+        client.client.request.side_effect = httpx.ReadTimeout("simulation")
+    else:
+        client.client.request.return_value = httpx.Response(
+            400 if outcome == "refused" else 200,
+            content=b"[",
+            request=httpx.Request(method, "https://example.invalid"),
+        )
+    with trading_scope(True), patch(
+        "kalshi_toolbox.clients.kalshi_client.asyncio.sleep", AsyncMock()
+    ), patch(
+        "kalshi_toolbox.clients.kalshi_client.find_order_by_request", AsyncMock(return_value=None)
+    ):
+        with pytest.raises(asyncio.CancelledError if outcome == "cancelled" else KalshiAPIError):
+            await client._make_authenticated_request(method, POST_PATH, json_data=BODY)
+        assert entry_mode() is (True if outcome == "refused" else None)
+    assert client.client.request.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_already_queued_order_never_leaves_after_another_orders_timeout(client):
+    from kalshi_toolbox.clients.kalshi_client import KalshiOrderOutcomeUnknown
+    from kalshi_toolbox.config.trading_mode import trading_scope
+
+    configure(True)
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def pause_first(*args):
+        if not waiting.is_set():
+            waiting.set()
+            await release.wait()
+
+    client.client.request.side_effect = httpx.ReadTimeout("simulation")
+    with trading_scope(True), patch(
+        "kalshi_toolbox.clients.kalshi_client.asyncio.sleep", pause_first
+    ), patch(
+        "kalshi_toolbox.clients.kalshi_client.find_order_by_request", AsyncMock(return_value=None)
+    ):
+        queued = asyncio.create_task(
+            client._make_authenticated_request(
+                "POST",
+                POST_PATH,
+                json_data={**BODY, "ticker": "SECOND", "client_order_id": "queued"},
+            )
+        )
+        try:
+            await asyncio.wait_for(waiting.wait(), 2)
+            with pytest.raises(KalshiOrderOutcomeUnknown):
+                await client._make_authenticated_request("POST", POST_PATH, json_data=BODY)
+        finally:
+            release.set()
+            (result,) = await asyncio.gather(queued, return_exceptions=True)
+        assert isinstance(result, KalshiOrderBlocked)
+    client.client.request.assert_awaited_once()
+    client._sign_request.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_an_unrelated_read_error_does_not_invent_an_ambiguous_write(client):
+    from kalshi_toolbox.clients.kalshi_client import KalshiAPIError
+    from kalshi_toolbox.config.trading_mode import trading_scope, entry_mode
+
+    configure(True)
+    client.client.request.side_effect = httpx.ReadTimeout("simulation")
+    with trading_scope(True), patch(
+        "kalshi_toolbox.clients.kalshi_client.asyncio.sleep", AsyncMock()
+    ):
+        with pytest.raises(KalshiAPIError):
+            await client.get_balance()
+        assert entry_mode() is True
+    client.client.request.assert_awaited_once()

@@ -37,6 +37,13 @@ def run_blocks_write() -> bool:
     return _run.get() is not None and entry_mode() is not True
 
 
+def stop_current_run() -> None:
+    """Revoke writes in this run and its sibling tasks. Reads stay available."""
+    active = _run.get()
+    if active is not None:
+        active.stopped = True
+
+
 @contextmanager
 def trading_scope(live: bool) -> Iterator[None]:
     """Share revocation with child tasks, even if they outlive the caller."""

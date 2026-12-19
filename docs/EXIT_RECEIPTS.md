@@ -20,6 +20,12 @@ Keep the file and its evidence intact. Review a consistent copy with `kalshi-bot
 
 The check only coordinates callers using this SQLite path and these claim methods. Separate journals, direct clients, other programs and manual activity remain outside it. It provides no account-wide allocation, ownership proof or authorization to trade.
 
+## When the running bot stops sending
+
+If an exchange write has an uncertain response, the example bot revokes writes in that run, including work already queued by sibling tasks. It does this before the first order-history lookup. The bot can still read. A matching order ID alone cannot establish the remaining budget or remove this stop. A request already sent could still fill.
+
+A definite refusal is different from a timeout, conflicting ID, interrupted request or unreadable acknowledgment. Never resend a request just because the connection ended. Verify the exchange record before considering a new run. The in-memory stop ends with that run. SQLite holds survive it. Independent clients outside the run need their own controls.
+
 ## Gross price thresholds
 
 The profit and stop helpers compare a held-side bid to the entry price times one plus the signed threshold. They use the same exact comparison in preview and live modes. At a 40-cent entry and a 20% profit target, a 48-cent bid qualifies. A sell limit below 48 cents could give back part of that gain. The old profit path discounted its floor by 2%. The new limit preserves the triggering bid. Fees can still turn a gross gain into a net loss.

@@ -21,7 +21,7 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kalshi_toolbox.config.settings import settings
-from kalshi_toolbox.config.trading_mode import run_blocks_write
+from kalshi_toolbox.config.trading_mode import run_blocks_write, stop_current_run
 from kalshi_toolbox.risk.risk_governor import DispatchState
 from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin
 from kalshi_toolbox.utils.market_quote import MarketQuote
@@ -402,6 +402,10 @@ class KalshiClient(TradingLoggerMixin):
                     raise ValueError("Incomplete response")
                 return exchange_object(response.content)
                 
+            except asyncio.CancelledError:
+                if mutating:
+                    stop_current_run()
+                raise
             except httpx.HTTPStatusError as e:
                 last_exception = e
                 if order_create:
@@ -411,6 +415,8 @@ class KalshiClient(TradingLoggerMixin):
                     return await self._resolve_order_create(json_data)
                 if mutating:
                     code = e.response.status_code
+                    if not 400 <= code < 500 or code in (408, 409):
+                        stop_current_run()
                     raise KalshiAPIError(
                         f"Exchange change not confirmed (HTTP {code}). Verify before retrying.",
                         status_code=code,
@@ -433,6 +439,7 @@ class KalshiClient(TradingLoggerMixin):
                 if order_create:
                     return await self._resolve_order_create(json_data)
                 if mutating:
+                    stop_current_run()
                     raise KalshiAPIError("Exchange change not confirmed. Verify before retrying.") from None
                 if isinstance(e, (ValueError, RecursionError, httpx.DecodingError)):
                     # A contradictory page cannot be repaired by trying until a
@@ -451,6 +458,9 @@ class KalshiClient(TradingLoggerMixin):
         Keep the recovery marker so consumers can require execution evidence.
         https://docs.kalshi.com/api-reference/orders/get-orders
         """
+        # Freeze sibling tasks before the first lookup. Even a recovered ID
+        # cannot tell the run what funds and inventory are still available.
+        stop_current_run()
         self.logger.warning("Order acknowledgement uncertain. Checking order history.")
         try:
             found = await find_order_by_request(submitted["client_order_id"], submitted["ticker"], self)
