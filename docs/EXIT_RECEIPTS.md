@@ -12,6 +12,8 @@ Stop every writer and preserve a private, consistent database backup. Test the m
 
 `close-all` reads the account even in preview mode. Its scope includes **every holding**, including manual trades and other systems. Keep it out of unattended workflows and shared accounts. A request can realize a loss. The command has no persistent execution journal and cannot establish who owns inventory.
 
+The initial [positions listing](https://docs.kalshi.com/api-reference/portfolio/get-positions) must be complete. A missing final cursor, unreadable row, repeated ticker, incompatible account scope or conflicting count blocks the whole attempt. The command previously continued with partial inventory. Even a complete listing can change during review.
+
 The live option now requires each request to be a price-limited [reduce-only immediate-or-cancel order](https://docs.kalshi.com/api-reference/orders/create-order-v2). Unfilled quantity cannot become a new resting order. Existing orders remain untouched and may change exposure later.
 
 The old `Placed` count could include an acknowledgement without a fill. `Full receipts` counts only complete matching responses covering the listed quantity. A partial execution, zero fill, smaller available holding or unverifiable response gives exit code 1. A local veto or ambiguous submission stops further attempts. Check the exchange for fills, fees, positions and open orders before taking any further action. Never rerun the command to resolve an unknown outcome. A successful response cannot establish that the account is flat.

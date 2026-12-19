@@ -1548,23 +1548,30 @@ def cmd_history(args: argparse.Namespace) -> None:
 
 
 def open_positions_from_v2(rows: list[dict]) -> list[tuple[str, float]]:
-    """Return (ticker, signed_position) for every non-zero Kalshi position row.
+    """Read every position once, preserving signed hundredths and account scope.
 
-    v2 rows carry a signed string ``position_fp`` ("-40.00" = 40 NO, + = YES).
-    Legacy rows carry a numeric ``position``. Zero rows are dropped. A row with no
-    ticker or no usable count raises: it may be a position, so it can't count as flat.
+    Legacy integer positions are supported. Reject ambiguous even-zero rows
+    and counts the client cannot represent exactly.
     """
+    from kalshi_toolbox.utils.order_evidence import order_path_id, position_size
+
     positions = []
+    seen = set()
     for row in rows:
-        ticker = row.get("ticker")
-        raw = row.get("position_fp", row.get("position"))
-        if not isinstance(ticker, str) or not ticker.strip() or raw is None or isinstance(raw, bool):
-            raise ValueError(f"no ticker or no count: {row!r}")
-        signed = float(raw)
-        if not math.isfinite(signed):
-            raise ValueError(f"count isn't finite: {row!r}")
-        if abs(signed) > 0:
-            positions.append((ticker, signed))
+        if not isinstance(row, dict):
+            raise ValueError("invalid position")
+        ticker = order_path_id(row.get("ticker"))
+        if ticker in seen:
+            raise ValueError("repeated position")
+        seen.add(ticker)
+        if "position_fp" not in row and type(row.get("position")) is int:
+            row = dict(row, position_fp=str(row["position"]))
+        signed = position_size(row, ticker)
+        quantity = float(signed)
+        if Decimal(str(quantity)) != signed or Decimal(f"{quantity:.2f}") != signed:
+            raise ValueError("unrepresentable position")
+        if signed:
+            positions.append((ticker, quantity))
     return positions
 
 
@@ -1628,69 +1635,64 @@ def cmd_close_all(args: argparse.Namespace) -> None:
         from kalshi_toolbox.utils.exit_receipts import direct_exit
         from kalshi_toolbox.utils.pagination import fetch_all_pages
         client = KalshiClient()
-        rows: list = []
 
         async def positions_page(**kw) -> dict:
-            # A null list can't be told from a bad reply: never report "no positions" on one.
+            from kalshi_toolbox.utils.order_evidence import require_primary
+
             resp = await client.get_positions(**kw)
-            if not isinstance(resp, dict) or not isinstance(resp.get("market_positions"), list):
-                raise RuntimeError("positions reply has no market_positions list")
-            rows.extend(resp["market_positions"])
+            if (not isinstance(resp, dict) or resp.get("error") is not None
+                    or not isinstance(resp.get("cursor"), str)):
+                raise ValueError("unverified position page")
+            require_primary(resp)
             return resp
 
         try:
             receipts: set[str] = set()
             placed = 0
             failed = 0
-            market_positions = []
             try:
-                await fetch_all_pages(positions_page, "market_positions")
-            except Exception as exc:
-                if not rows:
-                    raise
-                # Each sell is capped by a fresh read of that ticker, so a stop can
-                # still sell what it did read. What it didn't read counts as failed.
-                print(f"  ❌ more positions may exist, not read — {exc}")
-                failed += 1
-            for row in rows:
-                try:
-                    market_positions.extend(open_positions_from_v2([row]))
-                except (AttributeError, TypeError, ValueError) as exc:
-                    print(f"  ❌ unreadable position row — {exc}")
-                    failed += 1
+                rows = await fetch_all_pages(positions_page, "market_positions")
+            except Exception:
+                print("  Error: incomplete positions. No orders sent. Failed: 1")
+                return 1
+            try:
+                market_positions = open_positions_from_v2(rows)
+            except (ValueError, ArithmeticError):
+                print("  Error: unreadable position row. No orders sent. Failed: 1")
+                return 1
 
-            if not market_positions and not failed:
+            if not market_positions:
                 print("  No open positions on Kalshi.")
                 return 0
 
             print(f"  Found {len(market_positions)} open position(s).")
             print()
 
-            # One sell per ticker, even if a repeated page listed it twice.
-            for ticker, contracts in dict(market_positions).items():   # signed: + YES, - NO
+            for ticker, contracts in market_positions:
                 side = "yes" if contracts > 0 else "no"
-                quantity = round(abs(contracts), 2)    # v2 counts are 2-dp decimals; never truncate
-                if quantity <= 0:
-                    print(f"  ⚠️  {ticker}: position {contracts} rounds to 0 contracts — skipping")
-                    failed += 1
-                    continue
+                quantity = abs(contracts)
 
                 # Net resting orders against the holding, as `close` does, so a
                 # second run can't sell past the position and open the other side.
                 try:
                     sellable = await _sellable_contracts(client, ticker, side)
-                except Exception as exc:
-                    print(f"  ❌ {ticker}: resting-orders check failed — {exc}")
+                except Exception:
+                    print(f"  ❌ {ticker}: resting-orders check failed")
                     failed += 1
                     continue
                 if sellable is None:
                     print(f"  ❌ {ticker}: can't read what's held or resting — sent nothing")
                     failed += 1
                     continue
-                quantity = min(quantity, math.floor(sellable * 100 + 1e-9) / 100)
+                if (type(sellable) not in (int, float) or not math.isfinite(sellable)
+                        or Decimal(f"{sellable:.2f}") != Decimal(str(sellable))):
+                    print("  Unverified available quantity. No sale sent.")
+                    failed += 1
+                    continue
+                quantity = min(quantity, sellable)
                 if quantity <= 0:
                     print(f"  ⚠️  {ticker}: resting orders cover the holding, so it stays open "
-                          "until they fill. Cancel them on Kalshi to sell at the bid.")
+                          "until they fill. Check the outstanding commitments.")
                     failed += 1
                     continue
 
@@ -1701,8 +1703,8 @@ def cmd_close_all(args: argparse.Namespace) -> None:
                         print(f"  ⚠️  {ticker}: no {side.upper()} bids in book — skipping")
                         failed += 1
                         continue
-                except Exception as exc:
-                    print(f"  ❌ {ticker}: orderbook fetch failed — {exc}")
+                except Exception:
+                    print(f"  ❌ {ticker}: orderbook fetch failed")
                     failed += 1
                     continue
 
@@ -1783,13 +1785,13 @@ def cmd_close_all(args: argparse.Namespace) -> None:
                 unread = sorted({o["ticker"] for o in on_held if _order_outcome(o) is None})
                 if add_back:
                     print(f"  ⚠️  Resting orders can add back to: {', '.join(add_back)}. "
-                          "close-all doesn't cancel them. Cancel them on Kalshi.")
+                          "Existing orders are untouched. Verify them separately.")
                 if unread:
                     print(f"  ❌ Resting orders it can't read on: {', '.join(unread)}.")
                     failed += 1
-            except Exception as exc:
+            except Exception:
                 # An unverified stop isn't a verified one: this exits 1 too.
-                print(f"  ❌ Couldn't check for resting orders that add back — {exc}")
+                print("  ❌ Couldn't check for resting orders that add back.")
                 failed += 1
 
             print(f"  {'Full receipts' if live_mode else 'Would place'}: {placed} | Failed: {failed}")
@@ -1804,8 +1806,8 @@ def cmd_close_all(args: argparse.Namespace) -> None:
 
     try:
         failed = asyncio.run(_close())
-    except Exception as exc:
-        print(f"  Error: {exc}")
+    except Exception:
+        print("  Error: account review incomplete. Check the exchange before further action.")
         sys.exit(1)
     if failed:
         sys.exit(1)

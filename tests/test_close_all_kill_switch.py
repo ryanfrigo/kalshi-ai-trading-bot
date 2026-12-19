@@ -100,7 +100,7 @@ def run(monkeypatch, capsys):
 
 
 def _rows(*pairs):
-    return {"market_positions": [{"ticker": t, "position_fp": p} for t, p in pairs]}
+    return {"market_positions": [{"ticker": t, "position_fp": p} for t, p in pairs], "cursor": ""}
 
 
 # ---- the v2 book: every position used to read as "no bids" and nothing sold ----
@@ -205,22 +205,22 @@ def test_a_bad_positions_reply_is_never_reported_as_no_positions(run, reply):
 
 def test_a_null_positions_list_says_the_reply_was_bad(run):
     _, out = run({"market_positions": None})
-    assert "positions reply has no market_positions list" in out
+    assert "incomplete positions" in out
 
 
 @pytest.mark.parametrize("page2", [{}, {"market_positions": None}, RuntimeError("503")])
-def test_a_bad_later_page_sells_what_it_read_and_exits_1(run, page2):
+def test_a_bad_later_page_blocks_every_submission(run, page2):
     code, out = run({**_rows(("A", "1.00")), "cursor": "c1"}, page2)
-    assert code == 1 and [o["ticker"] for o in Fake.placed] == ["A"]
-    assert "more positions may exist, not read" in out and "Failed: 1" in out
+    assert code == 1 and not Fake.placed
+    assert "incomplete positions" in out and "Failed: 1" in out
     assert "No open positions" not in out
 
 
-def test_a_repeated_cursor_sells_each_ticker_once_and_exits_1(run):
+def test_a_repeated_cursor_blocks_the_listing(run):
     page = {**_rows(("A", "1.00")), "cursor": "same"}
     code, out = run(page, page, page)
-    assert code == 1 and [o["ticker"] for o in Fake.placed] == ["A"]
-    assert "more positions may exist, not read" in out
+    assert code == 1 and not Fake.placed
+    assert "incomplete positions" in out
 
 
 def test_an_empty_first_page_then_a_bad_page_is_not_no_positions(run):
@@ -229,13 +229,14 @@ def test_an_empty_first_page_then_a_bad_page_is_not_no_positions(run):
     assert "No open positions" not in out and "Error:" in out
 
 
-def test_a_ticker_listed_twice_in_one_reply_sells_once(run):
-    code, _ = run(_rows(("A", "1.00"), ("A", "1.00")))
-    assert code == 0 and [o["ticker"] for o in Fake.placed] == ["A"]
+@pytest.mark.parametrize("again", ["1.00", "-2.00", "0"])
+def test_repeated_ticker_blocks_the_listing(run, again):
+    code, _ = run(_rows(("A", "1.00"), ("A", again)))
+    assert code == 1 and not Fake.placed
 
 
 def test_a_real_empty_account_says_so_and_exits_0(run):
-    code, out = run({"market_positions": []})
+    code, out = run({"market_positions": [], "cursor": ""})
     assert code == 0 and "No open positions" in out and Fake.placed == []
 
 
@@ -244,7 +245,7 @@ def test_all_zero_rows_read_as_no_positions(run):
     assert code == 0 and "No open positions" in out and Fake.placed == []
 
 
-# ---- a bad row can't pass as flat, and can't stop the others ----
+# ---- no action on a partial or ambiguous inventory ----
 
 @pytest.mark.parametrize("row", [
     {"ticker": "BAD"}, {"ticker": "BAD", "position_fp": None}, {"ticker": "BAD", "position_fp": ""},
@@ -253,10 +254,9 @@ def test_all_zero_rows_read_as_no_positions(run):
     {"ticker": "BAD", "position_fp": []}, {"position_fp": "5.00"}, {"ticker": "", "position_fp": "5.00"},
     "not a row", None,
 ])
-def test_an_unreadable_row_fails_and_the_good_row_still_sells(run, row):
-    code, out = run({"market_positions": [row, {"ticker": "GOOD", "position_fp": "1.00"}]})
-    assert code == 1
-    assert [o["ticker"] for o in Fake.placed] == ["GOOD"]
+def test_an_unreadable_row_blocks_the_listing(run, row):
+    code, out = run({"market_positions": [row, {"ticker": "GOOD", "position_fp": "1.00"}], "cursor": ""})
+    assert code == 1 and not Fake.placed
     assert "unreadable position row" in out and "Failed: 1" in out
 
 
@@ -318,11 +318,11 @@ def test_unsupported_precision_in_a_resting_order_blocks_the_exit(run):
     assert code == 1 and Fake.placed == []
 
 
-def test_fractional_remainder_rounds_down_never_up(run, monkeypatch):
+def test_unsupported_reservation_precision_blocks_dispatch(run, monkeypatch):
     from unittest.mock import AsyncMock
     monkeypatch.setattr("kalshi_toolbox.jobs.execute._sellable_contracts", AsyncMock(return_value=0.496))
-    run(_rows(("A", "1.00")))
-    assert Fake.placed[0]["count"] == 0.49
+    code, _ = run(_rows(("A", "1.00")))
+    assert code == 1 and not Fake.placed
 
 
 def test_a_second_run_sends_nothing_and_says_the_position_is_open(run):
@@ -515,3 +515,41 @@ def test_reused_order_identity_stops_the_run(run):
     Fake.place_reply = lambda request: sell_response(request, oid="reused")
     code, out = run(_rows(("A", "1.00"), ("B", "1.00"), ("C", "1.00")))
     assert code == 1 and "unverified" in out and len(Fake.placed) == 2
+
+
+@pytest.mark.parametrize("changed", [
+    {"error": "private-marker"}, {"exchange_index": True}, {"subaccount_number": 1},
+    {"cursor": None}, {"cursor": False}, {"cursor": "  "},
+])
+def test_ambiguous_page_refuses_all_activity(run, changed):
+    code, out = run({**_rows(("A", "1.00")), **changed})
+    assert code == 1 and Fake.placed == [] and "private-marker" not in out
+
+
+def test_missing_cursor_is_not_terminal_evidence(run):
+    code, _ = run({"market_positions": [{"ticker": "A", "position_fp": "1.00"}]})
+    assert code == 1 and not Fake.placed
+
+
+@pytest.mark.parametrize("changed", [
+    {"position": -1}, {"position": True}, {"position_fp": "0.999"},
+    {"position_fp": "1e3"}, {"position_fp": "9007199254740993"},
+    {"market_ticker": "B"}, {"ticker": "private-marker/child"},
+    {"ticker": "private-marker\n"}, {"subaccount": False}, {"exchange_index": 2},
+])
+def test_conflicting_and_unrepresentable_positions_do_not_reach_the_client(run, changed):
+    listing = _rows(("A", "1.00"), ("GOOD", "1.00"))
+    listing["market_positions"][0].update(changed)
+    code, out = run(listing)
+    assert code == 1 and not Fake.placed and "private-marker" not in out
+
+
+@pytest.mark.parametrize("source", ["positions", "book", "resting"])
+def test_failures_do_not_print_private_response_bodies(run, source):
+    bad = RuntimeError("private-marker")
+    if source == "book":
+        Fake.books = {"A": bad}
+    if source == "resting":
+        Fake.all_resting = bad
+    code, out = run(bad if source == "positions" else _rows(("A", "1.00")))
+    assert code == 1 and "private-marker" not in out

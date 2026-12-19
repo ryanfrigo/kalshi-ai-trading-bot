@@ -58,7 +58,7 @@ class _FakeKalshiClient:
         pass
 
     async def get_positions(self, **kw):
-        return {"market_positions": self.rows}
+        return {"market_positions": self.rows, "cursor": ""}
 
     async def _held_on_side(self, ticker, side):
         signed = dict(open_positions_from_v2(self.rows)).get(ticker, 0.0)
