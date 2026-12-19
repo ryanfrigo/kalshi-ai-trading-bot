@@ -4,8 +4,14 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+[Try the preview and review migration steps](docs/PREVIEW.md) before using a working installation.
+
 ### Added
 
+- [Three checks before you trust a bot](docs/TOUR.md) runs as a single offline HTML file. `kalshi-bot tour` rebuilds it. The optional [AI lab](docs/AI_LAB.md) exposes four fictional exercises over MCP.
+- [`depth --demo --html`](docs/DEPTH.md) walks a fictional order book. Vary the limit and quantity to see unfilled size, cash rounding and estimated fees.
+- [`self-test`](README.md#troubleshooting) checks the package, templates and basic calculations without keys. [`costs --demo`](docs/AI_COSTS.md) demonstrates why local model charge records can disagree.
+- [`equity --demo-ledger --html`](docs/ACTIVITY.md) plots account value before and after transfers. A missing or conflicting record withholds the result.
 - [`equity --demo-ledger`](docs/ACTIVITY.md) replays four fictional fills, two settlements and two external transfers. `--ledger COPY` compares each signed holding and cash checkpoint offline. Totals stay hidden unless explicitly requested.
 - `checkup --database COPY` reviews SQLite entry and exit receipts offline. A missing or busy copy, pending sale, conflicting ID or incomplete fee needs review. Account checkup also inspects exits when an optional local database exists.
 - `settle --check-file COPY` checks a private JSONL copy offline. It reports up to 12 issues by line number. `settle --demo` shows how a fictional 250-cent payout becomes $2.50 in the local log.
@@ -23,6 +29,9 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The SQLite tracker now waits for open requests across the whole ledger. Unresolved entries and exits can prevent other sales. All four claim and receipt methods must confirm commits with `True`. [Upgrade notes](docs/EXIT_RECEIPTS.md).
+- In the example bot, an uncertain exchange write or unconfirmed receipt stops other tasks from submitting or canceling orders. A history lookup remains available. An order ID alone cannot restore the current run.
+- The [preview installer](docs/INSTALL.md) checks a separate copy of the download and reuses a verified environment. Pressing Enter skips account setup and installing uv. Git worktrees must be updated with Git.
 - Single-position CLI and MCP closes and new SQLite tracker sales now request price-limited reduce-only immediate-or-cancel execution. [Check the reported quantity](docs/MCP.md#how-to-read-a-close). A partial fill leaves inventory open. The tracker [leaves existing orders alone](docs/EXIT_RECEIPTS.md) and skips another sale for the same market within one tracking pass.
 - Private settlement history now needs count, side, result, dollar cost, payout, fee and net amount together. A discrepancy stops the append and policy update. New multi-order estimates keep six decimal places and distribute rounding consistently. [Review prior files before upgrading](docs/STRATEGY_REVIEW.md#when-a-settlement-can-be-linked).
 - [Settlement history](docs/STRATEGY_REVIEW.md#when-a-settlement-can-be-linked) requests the primary subaccount on every page. Verify older logs before upgrading. Changed timestamps stop reconciliation. Two-sided positions retain their P&L and leave the directional score and policy sample. Per-side totals now sum unrounded amounts.
@@ -47,6 +56,9 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Execution summaries distinguish plans from new entries. The legacy `TradingSystemResults.portfolio_expected_return` and `expected_annual_return` fields now return `None`. Maker profit estimates in dollars and directional forecasts over different horizons have no common return denominator.
 
 ### Fixed
+- Account integration tests require explicit selection. The order integration files refuse standalone execution. See [test safety](SECURITY.md#test-suite-safety).
+- [Stream recovery](docs/STREAM_RECOVERY.md) invalidates affected books after sequence gaps and requires replacement snapshots.
+- Entry and exit price checks include displayed size. Stale or conflicting quotes block guarded dispatch. [SQLite review](docs/EXIT_RECEIPTS.md) now checks the saved set of individual exit fills when available.
 - The client rechecks the halt flag, runtime and baseline file after signing. Broken links and non-regular halt flags stop new orders. A local refusal before dispatch never enters exchange recovery.
 - Paper and position tracking wait for a finalized, timestamped market payout. The paper runner unwraps the REST market response, handles fractional payouts and records the settlement time. Position closes and their logs now commit together. Historical rows stay unchanged.
 - Concurrent readers of a tracked exit can book each new fill only once. A stale snapshot cannot clear a replacement order. A failed log insert rolls back the position update.

@@ -25,6 +25,8 @@ Pick an answer to see the math. Then separate a manual trade from a bot's record
 
 ### Try this preview
 
+[Try one change in the order book](docs/PREVIEW.md) or [review the migration notes](docs/PREVIEW.md#coming-from-an-earlier-version) if you already have a trading database or journal.
+
 Use a separate folder so existing settings, keys and trading records stay untouched. The following commands open a fresh checkout of the preview branch and rebuild the [tour](docs/TOUR.md) with Python 3.12 or newer.
 
 ```bash
