@@ -1194,7 +1194,7 @@ class DatabaseManager(TradingLoggerMixin):
                 WHERE id = ?
             """, (entry_price, position_id))
             await db.commit()
-        self.logger.info(f"Updated position {position_id} to live.")
+        self.logger.info("Updated local position status.")
 
     async def add_position(self, position: Position) -> Optional[int]:
         """
@@ -1235,7 +1235,7 @@ class DatabaseManager(TradingLoggerMixin):
             await db.execute("UPDATE markets SET has_position = 1 WHERE market_id = ?", (position.market_id,))
             await db.commit()
 
-            self.logger.info(f"Added position for market {position.market_id}", position_id=cursor.lastrowid)
+            self.logger.info("Saved a local position.")
             return cursor.lastrowid
 
     async def get_open_positions(self) -> List[Position]:

@@ -328,7 +328,9 @@ def test_bad_reads_never_drop_the_id_or_the_baseline(tmp_path, bad, capsys, capl
                                                 bad, bad, bad])
     assert [o[1] for o in out] == [("o1", n) for n in range(1, 7)]
     assert all(o[0] == "unchanged" for o in out)
-    assert "late fills of o1 are NOT booked yet" in _logged(capsys, caplog)
+    alerts = _logged(capsys, caplog)
+    assert alerts.count("Late fills remain unbooked. New exits stay blocked.") == 2
+    assert "RX-1" not in alerts and "of o1" not in alerts
     assert sent is False and sent_counts == []  # fail closed while the order is unreadable
 
 

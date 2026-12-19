@@ -13,7 +13,7 @@ from typing import Optional, Dict
 from kalshi_toolbox.config.trading_mode import entry_mode, run_blocks_write, trading_scope
 from kalshi_toolbox.utils.database import DatabaseManager, Position, TradeLog
 from kalshi_toolbox.jobs.exit_review import read_exit_order, reconcile_claim
-from kalshi_toolbox.utils.logging_setup import get_trading_logger
+from kalshi_toolbox.utils.logging_setup import EXIT_READ_ALERT, RESTING_UNVERIFIED, get_trading_logger
 from kalshi_toolbox.clients.kalshi_client import (
     KalshiClient, KalshiOrderBlocked, build_order_v2_payload, order_definitely_rejected,
 )
@@ -363,8 +363,7 @@ async def _sellable_contracts(kalshi_client: KalshiClient, ticker: str,
             continue
         outcome = _order_outcome(o)
         if outcome is None:
-            logger.error(f"Exit blocked on {ticker}: resting order {o.get('order_id')} has no "
-                         f"readable outcome_side, book_side or side+action; keys={sorted(o)}.")
+            logger.error(RESTING_UNVERIFIED)
             return None
         if outcome != against:
             continue
@@ -508,9 +507,7 @@ async def _exit_read_failed(position: Position, db_manager: DatabaseManager, log
     ):
         return "stale"
     if failures % _EXIT_READ_ALERT_EVERY == 0:
-        logger.error(f"Exit order {oid} on {position.market_id} unreadable {failures} times "
-                     f"in a row: late fills of {oid} are NOT booked yet and new exits are "
-                     f"blocked; still retrying, check the order on Kalshi.")
+        logger.error(EXIT_READ_ALERT)
     return "unchanged"
 
 
@@ -583,7 +580,7 @@ async def reconcile_resting_exit(position: Position, kalshi_client: KalshiClient
         if done:
             if not await db_manager.set_exit_order(position.id, None, None, expected=position):
                 return "stale"
-            logger.info(f"Exit order {oid} on {ticker} {status} with no new fill; cleared.")
+            logger.info("Cleared the completed exit without any additional fill.")
             return "cleared"
         if coid is not None or position.exit_order_read_failures:
             if not await db_manager.set_exit_order(position.id, oid, filled, expected=position):
@@ -604,9 +601,9 @@ async def reconcile_resting_exit(position: Position, kalshi_client: KalshiClient
         logger.warning("Exit review stopped. Another writer changed the position.")
         return "stale"
     if complete:
-        logger.info(f"Exit order {oid} on {ticker} filled; position closed.")
+        logger.info("Recorded the remaining exit fill and closed the position.")
         return "closed"
-    logger.info(f"Exit order {oid} on {ticker} filled {new} more; position shrunk.")
+    logger.info("Partial sale recorded. The unsold quantity remains open.")
     return "shrunk"
 
 

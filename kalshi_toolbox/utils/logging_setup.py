@@ -39,11 +39,18 @@ class _PrivateFileHandler(logging.FileHandler):
         return open(self.baseFilename, self.mode, encoding="utf-8", opener=_private_log)
 
 
+EXIT_READ_ALERT = "Repeated exit read failure. Late fills remain unbooked. New exits stay blocked."
+RESTING_UNVERIFIED = "Exit blocked. Check outcome_side, book_side and remaining order counts."
+
 # Free-form messages in the legacy strategies can contain account values,
 # market data, prompts or provider errors. Only reviewed static text passes.
 _SAFE_EVENTS = frozenset(
     {
         "Logging system initialized",
+        EXIT_READ_ALERT,
+        RESTING_UNVERIFIED,
+        "Exit receipt could not be verified. Position unchanged.",
+        "Incomplete or conflicting exit history. The request remains on hold.",
         "Trading bot started",
         "Trading bot shut down gracefully",
         "Initializing database manager",

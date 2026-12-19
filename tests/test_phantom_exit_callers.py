@@ -218,7 +218,8 @@ def test_unreadable_resting_order_logs_the_missing_fields(tmp_path, capsys, capl
     _sell(tmp_path, client)
     out = _logged(capsys, caplog)
     assert client.sent == []
-    assert "Exit blocked on PH-1" in out and "r9" in out and "outcome_side" in out
+    assert "Exit blocked." in out and "outcome_side" in out and "book_side" in out
+    assert "PH-1" not in out and "r9" not in out
 
 
 @pytest.mark.parametrize("client", [
