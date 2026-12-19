@@ -291,6 +291,8 @@ An unreadable portfolio row can block a sale, an entry or reconciliation. A quan
 
 ## Diagnostic privacy
 
+REST reads require an HTTP 200 response with a JSON object. Duplicate fields, non-finite numbers, more than 64 nested containers, empty bodies or partial success responses stop the read. Reconcile the source before starting a fresh review. An incomplete snapshot cannot establish that holdings or orders are absent. When retrying a temporary outage, the client signs each authenticated read again.
+
 The client automatically retries only reads. For an uncertain order creation it can look up the existing request ID. For another unconfirmed write, including cancellation, reconcile current and historical exchange records before deciding what to do next. A local refusal returns a reason code, for example `RISK_GATE_UNAVAILABLE`, `RISK_HALT: MANUAL_HALT` or `POSITION_CAP`. Inspect the private risk state for details. Error messages omit the operator's note, equity, position value and provider exception text.
 
 In a fresh CLI process, short account and review commands send diagnostics to standard error. They leave `logs/latest.log` and the longer-running bot's log files alone. The bot's configured handlers keep UTC time, severity, a package source location when available, a limited set of fixed messages and common error types. Other messages show “Details withheld”. For a bug report, record the installed version, the source location and a minimal fictional reproduction.

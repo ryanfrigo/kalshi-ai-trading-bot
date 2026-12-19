@@ -26,7 +26,7 @@ from kalshi_toolbox.utils.direct_receipts import verify_acknowledgement
 from kalshi_toolbox.utils.order_evidence import (
     find_order_by_request, identifier, order_path_id, position_size, verify_submission,
 )
-from kalshi_toolbox.utils.strict_json import loads as strict_loads
+from kalshi_toolbox.utils.strict_json import exchange_object
 
 
 class KalshiAPIError(Exception):
@@ -306,20 +306,6 @@ class KalshiClient(TradingLoggerMixin):
             "Accept": "application/json"
         }
         
-        # Add authentication headers if required
-        if require_auth:
-            # Get current timestamp in milliseconds
-            timestamp = str(int(time.time() * 1000))
-            
-            # Create signature
-            signature = self._sign_request(timestamp, method, endpoint)
-            
-            headers.update({
-                "KALSHI-ACCESS-KEY": self.api_key,
-                "KALSHI-ACCESS-TIMESTAMP": timestamp,
-                "KALSHI-ACCESS-SIGNATURE": signature
-            })
-        
         # Prepare body
         body = None
         if json_data:
@@ -347,6 +333,17 @@ class KalshiClient(TradingLoggerMixin):
             await asyncio.sleep(0.2)
             if mutating and run_blocks_write():
                 raise KalshiOrderBlocked("Bot mode changed before dispatch")
+            # A retry is a new read. Sign the original path again after the
+            # wait, keeping query parameters out of the signed bytes.
+            if require_auth:
+                timestamp = str(int(time.time() * 1000))
+                headers.update({
+                    "KALSHI-ACCESS-KEY": self.api_key,
+                    "KALSHI-ACCESS-TIMESTAMP": timestamp,
+                    "KALSHI-ACCESS-SIGNATURE": self._sign_request(timestamp, method, endpoint),
+                })
+            if mutating and run_blocks_write():
+                raise KalshiOrderBlocked("Bot mode changed before dispatch")
             try:
                 self.logger.debug(
                     "Making API request",
@@ -364,16 +361,15 @@ class KalshiClient(TradingLoggerMixin):
                 
                 response.raise_for_status()
                 if order_create:
-                    data = strict_loads(response.content)
+                    data = exchange_object(response.content)
                     verify_acknowledgement(data, json_data)
                     return data
-                if not response.content.strip():
-                    # 201/200 with empty body (e.g. api_usage_level upgrade):
-                    # treat as success rather than a JSON parse error
+                if mutating and not response.content.strip():
+                    # Some successful non-order writes have no response body.
                     return {"status_code": response.status_code, "empty_body": True}
-                if "/orders" in endpoint or "/fills" in endpoint:
-                    return strict_loads(response.content)
-                return response.json()
+                if not mutating and response.status_code != 200:
+                    raise ValueError("Incomplete response")
+                return exchange_object(response.content)
                 
             except httpx.HTTPStatusError as e:
                 last_exception = e
@@ -407,17 +403,16 @@ class KalshiClient(TradingLoggerMixin):
                     return await self._resolve_order_create(json_data)
                 if mutating:
                     raise KalshiAPIError("Exchange change not confirmed. Verify before retrying.") from None
-                if (method.upper() == "GET" and ("/orders" in endpoint or "/fills" in endpoint)
-                        and isinstance(e, (ValueError, RecursionError))):
+                if isinstance(e, (ValueError, RecursionError, httpx.DecodingError)):
                     # A contradictory page cannot be repaired by trying until a
                     # different snapshot parses. Start a new review later.
-                    raise KalshiAPIError("Invalid order or fill evidence") from None
+                    raise KalshiAPIError("Invalid or incomplete exchange response") from None
                 self.logger.warning("Request failed. Retrying.", error_type=type(e).__name__)
                 sleep_time = self.backoff_factor * (2 ** attempt)
                 await asyncio.sleep(sleep_time)
         
         raise KalshiAPIError(f"API request failed after {attempts} attempts ({type(last_exception).__name__})")
-    
+
     async def _resolve_order_create(self, submitted: Dict) -> Dict[str, Any]:
         """One submission only. Recover identity across both complete order lists.
 
