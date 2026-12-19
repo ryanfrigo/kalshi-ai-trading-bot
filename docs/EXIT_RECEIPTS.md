@@ -8,6 +8,12 @@ Stop every writer and preserve a private, consistent database backup. Test the m
 
 **Existing exits can remain open.** Previous versions could cancel an older resting order and try to replace it when a lower exit price was requested. The sale helper now stops at any stored exit ID, including a pending marker. It cannot determine who owns that order. A stop or profit threshold can therefore pass without a new sale. Keep the position under owner review. Verify outstanding orders, history, fills and remaining inventory independently. A missing reply or an unrelated price change cannot establish that the old order is gone.
 
+## Gross price thresholds
+
+The profit and stop helpers compare a held-side bid to the entry price times one plus the signed threshold. They use the same exact comparison in preview and live modes. At a 40-cent entry and a 20% profit target, a 48-cent bid qualifies. A sell limit below 48 cents could give back part of that gain. The old profit path discounted its floor by 2%. The new limit preserves the triggering bid. Fees can still turn a gross gain into a net loss.
+
+Both helpers check the price and displayed quantity against fresh depth before recording a request. A missing or stale quote, conflicting sizes or a price between whole cents can leave a position open. The live request cannot exceed the matching displayed quantity or the available holding. A stop is a condition for an attempt. It cannot guarantee a maximum loss. The `orders_placed` counter records accepted receipts and can include a zero fill. Check the remaining position and fees separately.
+
 ## Account-wide command
 
 `close-all` reads the account even in preview mode. Its scope includes **every holding**, including manual trades and other systems. Keep it out of unattended workflows and shared accounts. A request can realize a loss. The command has no persistent execution journal and cannot establish who owns inventory.

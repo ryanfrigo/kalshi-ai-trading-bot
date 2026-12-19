@@ -33,7 +33,7 @@ import pytest
 
 from kalshi_toolbox import cli
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
-from tests.market_fixtures import active_market
+from tests.market_fixtures import active_market, bid_book
 
 REPO = Path(__file__).resolve().parent.parent
 ORDERS = "/trade-api/v2/portfolio/events/orders"
@@ -79,8 +79,8 @@ class Exchange:
                     if t is None or k == t]
             return httpx.Response(200, json={"market_positions": rows, "cursor": ""})
         if path.endswith("/orderbook"):
-            return httpx.Response(200, json={
-                "orderbook_fp": {"yes_dollars": [["0.48", "12.50"]], "no_dollars": [["0.50", "20.25"]]}})
+            ticker = path.split("/")[-2]
+            return httpx.Response(200, json=bid_book(self.markets.get(ticker, active_market(ticker))))
         if path.startswith("/trade-api/v2/markets/"):
             t = path.rsplit("/", 1)[-1]
             return httpx.Response(200, json={"market": {"ticker": t, **self.markets.get(t, active_market(t))}})
@@ -583,8 +583,8 @@ def test_inventory_only_run_daily_sh_opts_in_to_live_and_only_on_explicit_arg():
 # run_tracking / exit helpers: paper by default, live only with live=True
 # --------------------------------------------------------------------------
 
-_PT_MARKET = {"status": "active", "yes_price": 60, "yes_bid_dollars": 0.60,
-              "yes_ask_dollars": 0.62, "no_bid_dollars": 0.38, "no_ask_dollars": 0.40}
+_PT_MARKET = active_market("T-PT", bid="0.60", ask="0.62")
+_SL_MARKET = active_market("T-PT", bid="0.20", ask="0.22")
 
 
 async def _tracking_setup(wire, tmp_path, **kw):
@@ -637,8 +637,7 @@ async def test_place_sell_limit_order_refuses_without_live(wire, tmp_path):
 
 @pytest.mark.parametrize("helper,market", [
     ("place_profit_taking_orders", _PT_MARKET),
-    ("place_stop_loss_orders", {"status": "active", "yes_bid_dollars": 0.20, "yes_ask_dollars": 0.22,
-                                "no_bid_dollars": 0.78, "no_ask_dollars": 0.80}),
+    ("place_stop_loss_orders", _SL_MARKET),
 ])
 async def test_profit_and_stop_helpers_default_paper(wire, tmp_path, helper, market):
     import kalshi_toolbox.jobs.execute as ex_mod
@@ -654,12 +653,10 @@ async def test_profit_and_stop_helpers_default_paper(wire, tmp_path, helper, mar
 
 
 @pytest.mark.parametrize("name,market,pos_kw,reason", [
-    ("stop", {"status": "active", "yes_bid_dollars": 0.20, "yes_ask_dollars": 0.22,
-              "no_bid_dollars": 0.78, "no_ask_dollars": 0.80}, {}, "stop_loss"),
+    ("stop", _SL_MARKET, {}, "stop_loss"),
     ("profit", _PT_MARKET, {}, "profit_take"),
     # exit-level path: +15% hits the row's take_profit_price (0.45) but not the helper's 20%
-    ("exit_level", {"status": "active", "yes_bid_dollars": 0.46, "yes_ask_dollars": 0.48,
-                    "no_bid_dollars": 0.52, "no_ask_dollars": 0.54}, {"take_profit": 0.45}, "take_profit"),
+    ("exit_level", active_market("T-PT", bid="0.46", ask="0.48"), {"take_profit": 0.45}, "take_profit"),
     # resolution: used to close the row and log pnl with no sell
     ("resolution", {"status": "finalized", "result": "yes", "yes_bid_dollars": 0.0,
                     "no_bid_dollars": 0.0}, {}, "market_resolution"),

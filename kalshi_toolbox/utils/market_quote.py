@@ -174,6 +174,14 @@ async def fetch_exit_bid(client, ticker: str, side: str) -> ExitBid:
     if side not in ("yes", "no"):
         raise ValueError("Invalid held side")
     quote = await fetch_active_quote(client, order_path_id(ticker))
+    return await confirm_exit_bid(client, quote, side)
+
+
+async def confirm_exit_bid(client, quote: MarketQuote, side: str) -> ExitBid:
+    """Confirm a previously observed trigger without refreshing its time budget."""
+    ticker = order_path_id(quote.ticker)
+    if not quote.current():
+        raise ValueError("Expired quote")
     price = quote.at_touch(side, "sell")
     cents = whole_cent_limit(price)
     if cents is None:

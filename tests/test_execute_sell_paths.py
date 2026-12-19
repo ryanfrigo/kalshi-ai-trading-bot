@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from tests.exit_fixtures import sell_response
+from tests.market_fixtures import active_market, bid_book, with_bids
 
 from kalshi_toolbox.clients.kalshi_client import KalshiAPIError
 from kalshi_toolbox.jobs.execute import (
@@ -35,6 +36,8 @@ def _client(order_resp=_DEFAULT, market=None, balance=1_000_000):
     c.place_order = (AsyncMock(side_effect=lambda **kw: sell_response(kw))
                      if order_resp is _DEFAULT else AsyncMock(return_value=order_resp))
     c.get_market = AsyncMock(return_value={"market": market if market is not None else {}})
+    if market and "yes_ask_size_fp" in market:
+        c.get_orderbook = AsyncMock(return_value=bid_book(market))
     c.get_balance = AsyncMock(return_value={"balance": balance})
     # Exit sells first check what the exchange says is sellable: hold plenty, nothing resting.
     c._held_on_side = AsyncMock(return_value=1_000_000.0)
@@ -44,8 +47,7 @@ def _client(order_resp=_DEFAULT, market=None, balance=1_000_000):
 
 def _bids(yes=0, no=0):
     """A v2 market object: *_dollars fixed-point strings only, bids given in cents."""
-    return {"status": "active", "yes_bid_dollars": f"{yes / 100:.4f}",
-            "no_bid_dollars": f"{no / 100:.4f}"}
+    return with_bids("T-1", yes=yes, no=no)
 
 
 def _db(positions=()):
@@ -105,12 +107,12 @@ async def test_sell_limit_out_of_range_price_is_not_sent(price):
 
 
 # -------------------------------------------------------------- profit taking
-async def test_profit_taking_places_sell_at_98pct_of_current():
+async def test_profit_taking_preserves_the_triggering_bid():
     c = _client(market=_bids(yes=80))  # entry 0.50 -> +60%
     res = await place_profit_taking_orders(_db([_pos("YES", 0.50)]), c, profit_threshold=0.25, live=True)
     assert res == {"orders_placed": 1, "positions_processed": 1}
     kw = c.place_order.call_args.kwargs
-    assert kw["action"] == "sell" and kw["yes_price"] == 78  # 0.80*0.98=0.784 -> 78c
+    assert kw["action"] == "sell" and kw["yes_price"] == 80
 
 
 async def test_profit_taking_below_threshold_places_nothing():
@@ -137,7 +139,7 @@ async def test_profit_taking_no_side_reads_no_bid():
     res = await place_profit_taking_orders(_db([_pos("NO", 0.60)]), c, profit_threshold=0.25, live=True)
     assert res["orders_placed"] == 1
     kw = c.place_order.call_args.kwargs
-    assert kw["side"] == "no" and kw["no_price"] == 88 and "yes_price" not in kw
+    assert kw["side"] == "no" and kw["no_price"] == 90 and "yes_price" not in kw
 
 
 @pytest.mark.parametrize("market", [{}, _bids(yes=0)])
@@ -150,7 +152,9 @@ async def test_profit_taking_skips_missing_or_zero_price(market):
 
 async def test_profit_taking_one_failure_does_not_stop_the_rest():
     c = _client()
-    c.get_market = AsyncMock(side_effect=[RuntimeError("boom"), {"market": _bids(yes=90)}])
+    second = with_bids("B", yes=90)
+    c.get_market = AsyncMock(side_effect=[RuntimeError("boom"), {"market": second}])
+    c.get_orderbook = AsyncMock(return_value=bid_book(second))
     res = await place_profit_taking_orders(
         _db([_pos(market_id="A"), _pos(market_id="B")]), c, profit_threshold=0.25, live=True)
     assert res == {"orders_placed": 1, "positions_processed": 2}
@@ -179,10 +183,8 @@ async def test_exit_jobs_price_a_v2_market_at_the_held_bid(side, job, kw):
     other_bid, other_ask = ("0.1900", "0.2000") if win else ("0.5900", "0.6000")
     y = (held_bid, held_ask) if side == "YES" else (other_bid, other_ask)
     n = (other_bid, other_ask) if side == "YES" else (held_bid, held_ask)
-    market = {"ticker": "T-1", "status": "active",
-              "yes_bid_dollars": y[0], "yes_ask_dollars": y[1],
-              "no_bid_dollars": n[0], "no_ask_dollars": n[1],
-              "last_price_dollars": "0.5000", "yes_bid_size_fp": "10.00"}
+    market = active_market("T-1", bid=y[0], ask=y[1], no_bid_dollars=n[0], no_ask_dollars=n[1],
+                           last_price_dollars="0.5000", yes_bid_size_fp="10.00")
     c = _client(market=market)
     res = await job(_db([_pos(side, 0.50)]), c, live=True, **kw)
     assert res["orders_placed"] == 1
@@ -214,7 +216,7 @@ async def test_stop_loss_exactly_at_threshold_triggers():
 
 async def test_stop_loss_price_floors_at_one_cent():
     c = _client(market=_bids(yes=1))
-    # threshold -0.9 -> stop = entry*(1-0.99) = 0.005 -> clamped to 0.01
+    # The best bid is already an exact whole cent.
     res = await place_stop_loss_orders(_db([_pos("YES", 0.50)]), c, stop_loss_threshold=-0.9, live=True)
     assert res["orders_placed"] == 1
     assert c.place_order.call_args.kwargs["yes_price"] == 1
@@ -354,7 +356,7 @@ async def test_non_active_market_skips_paper_exit_too(fn, yes):
 
 @pytest.mark.parametrize("fn,yes", [(place_profit_taking_orders, 80), (place_stop_loss_orders, 30)])
 @pytest.mark.parametrize("status", ["active", "ACTIVE", "Active"])
-async def test_active_market_still_places_exit(fn, yes, status):
+async def test_only_documented_active_market_status_places_exit(fn, yes, status):
     c = _client(market={**_bids(yes=yes), "status": status})
     res = await fn(_db([_pos("YES", 0.50)]), c, live=True)
-    assert res["orders_placed"] == 1
+    assert res["orders_placed"] == int(status == "active")

@@ -16,6 +16,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from tests.market_fixtures import bid_book, with_bids
+
 from tests.exit_fixtures import sell_response
 
 from kalshi_toolbox.jobs.execute import (place_profit_taking_orders, place_sell_limit_order,
@@ -51,8 +53,10 @@ class FakeKalshi:
         self.sent = []  # count of every sell actually sent
 
     async def get_market(self, ticker):
-        return {"market": {"status": "active", "yes_bid_dollars": f"{self.yes_cents / 100:.4f}",
-                           "no_bid_dollars": f"{(100 - self.yes_cents) / 100:.4f}"}}
+        return {"market": with_bids(ticker, yes=self.yes_cents)}
+
+    async def get_orderbook(self, ticker, depth=1):
+        return bid_book(with_bids(ticker, yes=self.yes_cents))
 
     async def _held_on_side(self, ticker, side):
         return None if self.positions_fail else self.held

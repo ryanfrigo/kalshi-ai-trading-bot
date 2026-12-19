@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from scripts import exit_preview as ep
+from tests.market_fixtures import active_market, bid_book
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
 from kalshi_toolbox.utils.database import DatabaseManager, Position
 
@@ -20,18 +21,15 @@ pytestmark = pytest.mark.asyncio
 
 MARKETS = {
     # NO held at .40, NO bid .30: stored levels are the old inverted kind; recomputed stop .37 fires
-    "T-NO": {"status": "active", "yes_bid_dollars": 0.69, "yes_ask_dollars": 0.71,
-             "no_bid_dollars": 0.30, "no_ask_dollars": 0.31},
+    "T-NO": active_market("T-NO", bid="0.69", ask="0.70"),
     # YES held at .40, bid .41: nothing fires
-    "T-HOLD": {"status": "active", "yes_bid_dollars": 0.41, "yes_ask_dollars": 0.43,
-               "no_bid_dollars": 0.57, "no_ask_dollars": 0.59},
+    "T-HOLD": active_market("T-HOLD", bid="0.41", ask="0.43"),
     # settled YES: closes in the DB, no order
     "T-RES": {"status": "finalized", "result": "yes", "yes_bid_dollars": 0.0,
               "no_bid_dollars": 0.0},
-    # YES held at .40, legacy yes_price 60c (+50%): profit-take sells, then the
+    # YES held at .40, bid 60c (+50%): profit-take sells, then the
     # second threshold skips this already handled market.
-    "T-PT": {"status": "active", "yes_price": 60, "yes_bid_dollars": 0.60,
-             "yes_ask_dollars": 0.62, "no_bid_dollars": 0.38, "no_ask_dollars": 0.40},
+    "T-PT": active_market("T-PT", bid="0.60", ask="0.62"),
 }
 HELD = {"T-NO": "-5.00", "T-HOLD": "3.00", "T-RES": "2.00", "T-PT": "4.00"}
 ALL_ORDERS_PAGES = {  # cursor -> (orders, next cursor); the unscoped, any-status listing
@@ -55,6 +53,8 @@ def _handler(log):
     def handle(request: httpx.Request) -> httpx.Response:
         log.append((request.method, request.url.path))
         path, q = request.url.path, parse_qs(urlparse(str(request.url)).query)
+        if path.endswith("/orderbook"):
+            return httpx.Response(200, json=bid_book(MARKETS[path.split("/")[-2]]))
         if path.startswith("/trade-api/v2/markets/"):
             t = path.rsplit("/", 1)[-1]
             row = {"ticker": t, **MARKETS[t]}
@@ -151,7 +151,7 @@ async def test_preview_reports_the_real_exit_decisions(tmp_path, wire, capsys):
     assert "reduce-only IOC" in rows["T-NO"]
     assert "hold" in rows["T-HOLD"] and "SELL" not in rows["T-HOLD"]
     assert "CLOSE" in rows["T-RES"] and "resolution: DB close at 1.00" in rows["T-RES"]
-    assert "profit_take: sell 4 @ 59c" in rows["T-PT"]  # .60 * .98, rounded
+    assert "profit_take: sell 4 @ 60c" in rows["T-PT"]  # Preserve the triggering bid.
     assert "take_profit: already checked this pass" in rows["T-PT"]
     assert "record_partial_exit" in out  # atomic resolution write reported, not made
     assert rc == 0

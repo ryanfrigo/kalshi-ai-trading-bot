@@ -19,6 +19,7 @@ from kalshi_toolbox.clients.kalshi_client import (
     KalshiClient, KalshiOrderBlocked, build_order_v2_payload, order_definitely_rejected,
 )
 from kalshi_toolbox.utils.market_prices import get_market_prices, is_tradeable_market
+from kalshi_toolbox.utils.market_quote import ExitBid, confirm_exit_bid, fetch_active_quote
 from kalshi_toolbox.utils.balances import amount_cents, fixed_count, money_math, whole_cent_limit
 from kalshi_toolbox.utils.entry_receipts import EntryReceipt, entry_receipt
 from kalshi_toolbox.utils.exit_receipts import (
@@ -27,7 +28,7 @@ from kalshi_toolbox.utils.exit_receipts import (
 from kalshi_toolbox.utils.fees import affordable_contracts
 from kalshi_toolbox.utils.exposure import available_to_sell, matches_market, position_for, resting_terms
 from kalshi_toolbox.utils.order_evidence import (
-    direction, find_order_by_request, identifier, position_size, side_limit,
+    direction, find_order_by_request, identifier, order_path_id, position_size, side_limit,
     verify_identity, verify_progress, verify_quantity,
 )
 from kalshi_toolbox.utils.pagination import fetch_all_pages
@@ -148,16 +149,6 @@ async def execute_position(
         return saved
 
 
-def _filled_count(order: Dict) -> float:
-    """Conservative display for the bulk command. Never used to record sales."""
-    from kalshi_toolbox.utils.direct_receipts import reported_count
-
-    try:
-        return float(reported_count(order, "fill_count") or 0)
-    except (ValueError, TypeError):
-        return 0.0
-
-
 def log_paper_exit(position: Position, limit_price: float, reason: str) -> bool:
     """Paper-mode exit: a log line and NOTHING else.
 
@@ -177,6 +168,7 @@ async def place_sell_limit_order(
     live: bool = False,
     *,
     reason: str = "sell",
+    bid: ExitBid | None = None,
 ) -> bool:
     """Claim one exit, dispatch once and persist only verified execution evidence.
 
@@ -203,14 +195,24 @@ async def place_sell_limit_order(
             return False
 
         snapshot = replace(position)
+        side = snapshot.side.lower()
+        if bid is not None and (
+            bid.quote.ticker != snapshot.market_id or not bid.quote.current()
+            or bid.cents != cents or whole_cent_limit(bid.quote.at_touch(side, "sell")) != cents
+            or bid.size != (bid.quote.bid_size if side == "yes" else bid.quote.ask_size)
+        ):
+            return False
         sellable = await _sellable_contracts(kalshi_client, snapshot.market_id, snapshot.side)
         if sellable is None or sellable <= 0:
             logger.warning("Exit refused. No verified quantity available.")
             return False
         count = min(contracts(snapshot.quantity), contracts(sellable))
+        if bid is not None:
+            count = min(count, contracts(bid.size))
+            if not bid.quote.current():
+                return False
         intent = ExitIntent(str(uuid.uuid4()), count, cents)
         pending = intent.pending(snapshot)
-        side = snapshot.side.lower()
         request = dict(
             ticker=snapshot.market_id, client_order_id=intent.client_id, side=side,
             action="sell", count=float(count), type_="limit", reduce_only=intent.reduce_only_ioc,
@@ -229,7 +231,10 @@ async def place_sell_limit_order(
     try:
         if run_blocks_write():
             raise KalshiOrderBlocked("Mode changed before exit dispatch")
-        response = await kalshi_client.place_order(**request)
+        if bid is not None and not bid.quote.current():
+            raise KalshiOrderBlocked("Expired before exit dispatch")
+        opts = {"guarded_quote": bid.quote} if bid is not None else {}
+        response = await kalshi_client.place_order(**request, **opts)
     except Exception as exc:
         if order_definitely_rejected(exc):
             try:
@@ -515,215 +520,97 @@ async def reconcile_resting_exit(position: Position, kalshi_client: KalshiClient
     return "shrunk"
 
 
-# Threshold compares allow float error: (0.45 - 0.50) / 0.50 is
-# -0.09999999999999998, which would miss an exact -10% stop.
-_PCT_EPS = 1e-9
+def _trigger(entry, threshold, profit: bool) -> Decimal:
+    """Gross price threshold on the held leg. Do not round a near miss into a hit."""
+    if any(type(x) not in (int, float, Decimal) for x in (entry, threshold)):
+        raise ValueError("Invalid exit levels")
+    cost, change = Decimal(str(entry)), Decimal(str(threshold))
+    if (not cost.is_finite() or not change.is_finite() or not 0 < cost < 1
+            or (change < 0 if profit else not -1 <= change <= 0)):
+        raise ValueError("Invalid exit levels")
+    math_ctx = money_math()
+    return math_ctx.multiply(cost, math_ctx.add(1, change))
+
+
+async def _threshold_orders(
+    db_manager: DatabaseManager, kalshi_client: KalshiClient, threshold: float,
+    live: bool, handled_markets: set[str] | None, *, profit: bool,
+) -> Dict[str, int]:
+    """Apply one threshold to open rows. Missing evidence never implies an exit."""
+    reason = "profit_take" if profit else "stop_loss"
+    logger = get_trading_logger(reason)
+    results = {"orders_placed": 0, "positions_processed": 0}
+    if type(live) is not bool or (live and run_blocks_write()):
+        return results
+    if handled_markets is None:
+        handled_markets = set()
+
+    try:
+        positions = await db_manager.get_open_live_positions()
+    except Exception:
+        logger.error("Open positions unavailable. Threshold review skipped.")
+        return results
+    for row in positions or []:
+        results["positions_processed"] += 1
+        try:
+            if live and run_blocks_write():
+                break
+            # Freeze the inputs the database will compare before awaiting any quotes.
+            position = replace(row)
+            ticker = order_path_id(position.market_id)
+            if (position.side not in ("YES", "NO") or position.exit_order_id is not None
+                    or (live and ticker in handled_markets)):
+                continue
+            side = position.side.lower()
+            trigger = _trigger(position.entry_price, threshold, profit)
+            quote = await fetch_active_quote(kalshi_client, ticker)
+            price = quote.at_touch(side, "sell")
+            if price is None or (price < trigger if profit else price > trigger):
+                continue
+            bid = await confirm_exit_bid(kalshi_client, quote, side)
+            if not live:
+                if log_paper_exit(position, float(price), reason):
+                    results["simulated"] = results.get("simulated", 0) + 1
+                continue
+
+            # An unfilled IOC or an ambiguous receipt must not create another
+            # attempt via a different threshold during the same pass.
+            handled_markets.add(ticker)
+            order = {}
+            await place_sell_limit_order(
+                position=position, limit_price=float(price), db_manager=db_manager,
+                kalshi_client=kalshi_client, order_out=order, live=True, reason=reason, bid=bid,
+            )
+            if order:
+                results["orders_placed"] += 1
+        except Exception:
+            logger.warning("Threshold review incomplete. Verify the record before further action.")
+    return results
 
 
 async def place_profit_taking_orders(
     db_manager: DatabaseManager,
     kalshi_client: KalshiClient,
-    profit_threshold: float = 0.25,  # 25% profit target
+    profit_threshold: float = 0.25,
     live: bool = False,
     *,
     handled_markets: set[str] | None = None,
 ) -> Dict[str, int]:
-    """
-    Place sell limit orders for positions that have reached profit targets.
-    
-    Args:
-        db_manager: Database manager
-        kalshi_client: Kalshi API client
-        profit_threshold: Minimum profit percentage to trigger sell order
-    
-    Returns:
-        Dictionary with results: {'orders_placed': int, 'positions_processed': int}; paper mode adds 'simulated': int
-        (live=False, the default, sends nothing and writes nothing: exits are log-only)
-    """
-    logger = get_trading_logger("profit_taking")
-    
-    results = {'orders_placed': 0, 'positions_processed': 0}
-    if handled_markets is None:
-        handled_markets = set()
-    if type(live) is not bool or (live and run_blocks_write()):
-        return results
-    
-    try:
-        # Get all open live positions
-        positions = await db_manager.get_open_live_positions()
-        
-        if not positions:
-            logger.info("No open positions to process for profit taking")
-            return results
-        
-        logger.info(f"📊 Checking {len(positions)} positions for profit-taking opportunities")
-        
-        for position in positions:
-            try:
-                results['positions_processed'] += 1
-                if live and position.market_id in handled_markets:
-                    continue
-                
-                # Get current market data
-                market_response = await kalshi_client.get_market(position.market_id)
-                market_data = market_response.get('market', {})
-                
-                if not market_data:
-                    logger.warning(f"Could not get market data for {position.market_id}")
-                    continue
-                
-                if str(market_data.get('status') or '').strip().lower() != 'active':
-                    logger.info(f"Skipping {position.market_id}: market status "
-                                f"{market_data.get('status')!r} is not active; no exit order.")
-                    continue
-                
-                # Price the held side at its bid, what a sell can get. v2 sends
-                # *_dollars fields only; there is no yes_price/no_price key.
-                yes_bid, _, no_bid, _ = get_market_prices(market_data)
-                current_price = yes_bid if position.side == "YES" else no_bid
-                
-                # Calculate current profit
-                if current_price > 0:
-                    profit_pct = (current_price - position.entry_price) / position.entry_price
-                    unrealized_pnl = (current_price - position.entry_price) * position.quantity
-                    
-                    logger.debug(f"Position {position.market_id}: Entry=${position.entry_price:.3f}, Current=${current_price:.3f}, Profit={profit_pct:.1%}, PnL=${unrealized_pnl:.2f}")
-                    
-                    # Check if we should place a profit-taking sell order
-                    if profit_pct >= profit_threshold - _PCT_EPS:
-                        # Calculate sell limit price (slightly below current to ensure execution)
-                        sell_price = round(current_price * 0.98, 2)  # 2% below current price for quick execution
-                        
-                        logger.info(f"💰 PROFIT TARGET HIT: {position.market_id} - {profit_pct:.1%} profit (${unrealized_pnl:.2f})")
-                        
-                        if not live:
-                            if log_paper_exit(position, sell_price, "profit_take"):
-                                results['simulated'] = results.get('simulated', 0) + 1
-                            continue
-                        handled_markets.add(position.market_id)
-                        order = {}
-                        await place_sell_limit_order(
-                            position=position,
-                            limit_price=sell_price,
-                            db_manager=db_manager,
-                            kalshi_client=kalshi_client,
-                            order_out=order,
-                            live=live, reason="profit_take",
-                        )
-                        if order:
-                            results['orders_placed'] += 1
-                
-            except Exception as e:
-                logger.error(f"Error processing position {position.market_id} for profit taking: {e}")
-                continue
-        
-        logger.info(f"🎯 Profit-taking summary: {results['orders_placed']} orders placed from {results['positions_processed']} positions")
-        return results
-        
-    except Exception as e:
-        logger.error(f"Error in profit-taking order placement: {e}")
-        return results
+    """Check gross appreciation at the actual bid. Paper previews never mutate positions."""
+    return await _threshold_orders(
+        db_manager, kalshi_client, profit_threshold, live, handled_markets, profit=True,
+    )
 
 
 async def place_stop_loss_orders(
     db_manager: DatabaseManager,
     kalshi_client: KalshiClient,
-    stop_loss_threshold: float = -0.10,  # 10% stop loss
+    stop_loss_threshold: float = -0.10,
     live: bool = False,
     *,
     handled_markets: set[str] | None = None,
 ) -> Dict[str, int]:
-    """
-    Place sell limit orders for positions that need stop-loss protection.
-    
-    Args:
-        db_manager: Database manager
-        kalshi_client: Kalshi API client
-        stop_loss_threshold: Maximum loss percentage before triggering stop loss
-    
-    Returns:
-        Dictionary with results: {'orders_placed': int, 'positions_processed': int}; paper mode adds 'simulated': int
-        (live=False, the default, sends nothing and writes nothing: exits are log-only)
-    """
-    logger = get_trading_logger("stop_loss_orders")
-    
-    results = {'orders_placed': 0, 'positions_processed': 0}
-    if handled_markets is None:
-        handled_markets = set()
-    if type(live) is not bool or (live and run_blocks_write()):
-        return results
-    
-    try:
-        # Get all open live positions
-        positions = await db_manager.get_open_live_positions()
-
-        if not positions:
-            logger.info("No open positions to process for stop-loss orders")
-            return results
-        
-        logger.info(f"🛡️ Checking {len(positions)} positions for stop-loss protection")
-        
-        for position in positions:
-            try:
-                results['positions_processed'] += 1
-                if live and position.market_id in handled_markets:
-                    continue
-                
-                # Get current market data
-                market_response = await kalshi_client.get_market(position.market_id)
-                market_data = market_response.get('market', {})
-                
-                if not market_data:
-                    logger.warning(f"Could not get market data for {position.market_id}")
-                    continue
-                
-                if str(market_data.get('status') or '').strip().lower() != 'active':
-                    logger.info(f"Skipping {position.market_id}: market status "
-                                f"{market_data.get('status')!r} is not active; no exit order.")
-                    continue
-                
-                # Price the held side at its bid, what a sell can get. v2 sends
-                # *_dollars fields only; there is no yes_price/no_price key.
-                yes_bid, _, no_bid, _ = get_market_prices(market_data)
-                current_price = yes_bid if position.side == "YES" else no_bid
-                
-                # Calculate current loss
-                if current_price > 0:
-                    loss_pct = (current_price - position.entry_price) / position.entry_price
-                    unrealized_pnl = (current_price - position.entry_price) * position.quantity
-                    
-                    # Check if we need stop-loss protection
-                    if loss_pct <= stop_loss_threshold + _PCT_EPS:  # Negative loss percentage
-                        # Sell at the bid (marketable). A price off entry rests above
-                        # the bid after a gap, never fills, and blocks later exits.
-                        stop_price = current_price
-                        
-                        logger.info(f"🛡️ STOP LOSS TRIGGERED: {position.market_id} - {loss_pct:.1%} loss (${unrealized_pnl:.2f})")
-                        
-                        if not live:
-                            if log_paper_exit(position, stop_price, "stop_loss"):
-                                results['simulated'] = results.get('simulated', 0) + 1
-                            continue
-                        handled_markets.add(position.market_id)
-                        order = {}
-                        await place_sell_limit_order(
-                            position=position,
-                            limit_price=stop_price,
-                            db_manager=db_manager,
-                            kalshi_client=kalshi_client,
-                            order_out=order,
-                            live=live, reason="stop_loss",
-                        )
-                        if order:
-                            results['orders_placed'] += 1
-                
-            except Exception as e:
-                logger.error(f"Error processing position {position.market_id} for stop loss: {e}")
-                continue
-        
-        logger.info(f"🛡️ Stop-loss summary: {results['orders_placed']} orders placed from {results['positions_processed']} positions")
-        return results
-        
-    except Exception as e:
-        logger.error(f"Error in stop-loss order placement: {e}")
-        return results
+    """Check gross decline at the held bid. The threshold cannot guarantee an execution."""
+    return await _threshold_orders(
+        db_manager, kalshi_client, stop_loss_threshold, live, handled_markets, profit=False,
+    )

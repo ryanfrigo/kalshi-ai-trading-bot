@@ -7,6 +7,8 @@ from datetime import datetime
 
 import pytest
 
+from tests.market_fixtures import bid_book, with_bids
+
 from tests.exit_fixtures import sell_response
 
 from kalshi_toolbox.jobs.execute import place_sell_limit_order, place_stop_loss_orders, reconcile_resting_exit
@@ -25,8 +27,10 @@ class FakeKalshi:
         self.calls, self.sent = [], []
 
     async def get_market(self, ticker):
-        return {"market": {"status": "active", "yes_bid_dollars": "0.0000",
-                           "no_bid_dollars": f"{self.no_bid / 100:.4f}"}}
+        return {"market": with_bids(ticker, no=self.no_bid)}
+
+    async def get_orderbook(self, ticker, depth=1):
+        return bid_book(with_bids(ticker, no=self.no_bid))
 
     async def _held_on_side(self, ticker, side):
         return self.held

@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from tests.market_fixtures import bid_book, with_bids
+
 from kalshi_toolbox.jobs.execute import place_stop_loss_orders
 from kalshi_toolbox.utils.database import Position
 
@@ -20,7 +22,8 @@ def pos(ticker):
 
 
 def market(no_bid="0.3000", status="active"):
-    return {"market": {"status": status, "yes_bid_dollars": "0.0000", "no_bid_dollars": no_bid}}
+    return {"market": dict(with_bids("T", no=round(float(no_bid) * 100)), status=status,
+                           no_bid_dollars=no_bid)}
 
 
 def run(responses, sell_raises=(), sell_refuses=()):
@@ -32,10 +35,13 @@ def run(responses, sell_raises=(), sell_refuses=()):
         r = responses[ticker]
         if isinstance(r, Exception):
             raise r
+        if r.get("market"):
+            r["market"]["ticker"] = ticker
         return r
 
     client = MagicMock()
     client.get_market = AsyncMock(side_effect=get_market)
+    client.get_orderbook = AsyncMock(side_effect=lambda ticker, depth: bid_book(responses[ticker]["market"]))
 
     async def fake_sell(**kw):
         if kw["position"].market_id in sell_raises:

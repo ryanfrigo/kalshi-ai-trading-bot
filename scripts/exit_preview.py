@@ -83,6 +83,9 @@ class ReadOnlyClient:
         self.markets[ticker] = (resp or {}).get("market") or {}
         return resp
 
+    async def get_orderbook(self, ticker: str, depth: int = 1) -> Dict:
+        return await self._inner.get_orderbook(ticker, depth=depth)
+
     async def _held_on_side(self, ticker: str, side: str) -> Optional[float]:
         return await self._inner._held_on_side(ticker, side)
 
