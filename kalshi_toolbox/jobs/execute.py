@@ -35,6 +35,30 @@ from kalshi_toolbox.utils.order_evidence import (
 from kalshi_toolbox.utils.pagination import fetch_all_pages
 
 
+def _entry_candidate(position: Position, *, reserved: bool) -> bool:
+    """Only a fresh directional proposal can be promoted into a buy request."""
+    if (
+        not isinstance(position, Position)
+        or (reserved and (type(position.id) is not int or not 0 < position.id < 2**63))
+        or (not reserved and position.id is not None)
+        or type(position.live) not in (bool, int) or position.live != 0
+        or position.status != "open" or not isinstance(position.timestamp, datetime)
+        or position.side not in ("YES", "NO")
+        or type(position.quantity) is not int or not 0 < position.quantity < 10**17
+        or type(position.entry_price) not in (int, float) or not 0 < position.entry_price < 1
+        or any(value is not None for value in (
+            position.exit_order_id, position.exit_request_id,
+            position.exit_order_filled, position.exit_order_read_failures,
+        ))
+    ):
+        return False
+    try:
+        order_path_id(position.market_id)
+    except ValueError:
+        return False
+    return True
+
+
 async def process_candidate(
     position: Position, live_mode: bool, db_manager: DatabaseManager, kalshi_client: KalshiClient
 ) -> Optional[bool]:
@@ -42,10 +66,15 @@ async def process_candidate(
     if type(live_mode) is not bool or entry_mode() is not live_mode:
         return None
     if live_mode:
-        position.id = await db_manager.add_position(position)
-        # Leave a reserved row intact on interruption, just like a failed buy.
-        if not position.id or entry_mode() is not True:
+        if not _entry_candidate(position, reserved=False):
             return None
+        proposal = replace(position)
+        row_id = await db_manager.add_position(proposal, reserve_market=True)
+        # Leave a reserved row intact on interruption, just like a failed buy.
+        if (type(row_id) is not int or row_id < 1 or entry_mode() is not True
+                or position != proposal or not _entry_candidate(position, reserved=False)):
+            return None
+        position.id = row_id
     with trading_scope(live_mode):
         return await execute_position(position, live_mode, db_manager, kalshi_client)
 
@@ -75,33 +104,31 @@ async def execute_position(
         return False
     
     if live_mode:
-        if (position.live or position.status != "open" or not position.id
-                or position.side not in ("YES", "NO")
-                or type(position.quantity) is not int or position.quantity < 1
-                or type(position.entry_price) not in (int, float)
-                or not 0 < position.entry_price < 1):
+        if not _entry_candidate(position, reserved=True):
             logger.warning("Skipping invalid or already active entry")
             return False
-        side = position.side.lower()
+        snapshot = replace(position)
+        side = snapshot.side.lower()
         client_id = str(uuid.uuid4())
         try:
-            ask = await fetch_entry_ask(kalshi_client, position.market_id, side)
+            ask = await fetch_entry_ask(kalshi_client, snapshot.market_id, side)
             cents = ask.cents
-            if (cents > money_math().multiply(Decimal(str(position.entry_price)), 100)
-                    or position.quantity > ask.size):
+            if (cents > money_math().multiply(Decimal(str(snapshot.entry_price)), 100)
+                    or snapshot.quantity > ask.size):
                 logger.warning("Entry no longer fits the evaluated price or displayed size")
                 return False
             cash = amount_cents(await kalshi_client.get_balance(), "balance")
-            if position.quantity > affordable_contracts(cash, cents):
+            if snapshot.quantity > affordable_contracts(cash, cents):
                 logger.warning("Entry exceeds available cash including estimated fee")
                 return False
             request = dict(
-                ticker=position.market_id, client_order_id=client_id, side=side, action="buy",
-                count=position.quantity, type_="market", **{side + "_price": cents},
+                ticker=snapshot.market_id, client_order_id=client_id, side=side, action="buy",
+                count=snapshot.quantity, type_="market", **{side + "_price": cents},
             )
             submitted = build_order_v2_payload(**request)
             if (run_blocks_write() or not ask.quote.current()
-                    or await db_manager.begin_entry(position, client_id, cents) is not True):
+                    or position != snapshot or not _entry_candidate(position, reserved=True)
+                    or await db_manager.begin_entry(snapshot, client_id, cents) is not True):
                 logger.warning("Entry has changed or is already claimed. Check receipts.")
                 return False
         except Exception:
@@ -111,19 +138,25 @@ async def execute_position(
         try:
             if run_blocks_write():
                 raise KalshiOrderBlocked("Mode changed before entry dispatch")
-            if not ask.quote.current():
-                raise KalshiOrderBlocked("Entry quote expired before dispatch")
+            if (position != snapshot or not _entry_candidate(position, reserved=True)
+                    or not ask.quote.current()):
+                raise KalshiOrderBlocked("Entry changed or quote expired before dispatch")
             response = await kalshi_client.place_order(**request, guarded_quote=ask.quote)
             receipt = entry_receipt(response, submitted=submitted)
         except Exception as exc:
             receipt = EntryReceipt("rejected" if order_definitely_rejected(exc) else "review")
 
         try:
-            await db_manager.finish_entry(position.id, client_id, receipt)
+            await db_manager.finish_entry(
+                snapshot.id, client_id, receipt, expected=snapshot, limit_cents=cents,
+            )
         except Exception:
             logger.error("Entry receipt could not be committed. Reconcile before retrying.")
             return False
         if receipt.state in ("partial", "filled"):
+            if position != snapshot or not _entry_candidate(position, reserved=True):
+                logger.error("Fill recorded for the original claim. Reload the changed position.")
+                return False
             position.quantity = float(receipt.fill_count)
             position.entry_price = float(receipt.average_price)
             position.live = True

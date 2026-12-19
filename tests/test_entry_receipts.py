@@ -108,6 +108,8 @@ async def test_concurrent_add_is_one_open_row(tmp_path):
 async def test_partial_ioc_uses_received_quantity_and_side_price(account, side, yes, expected):
     db, pos, client = account
     if side == "NO":
+        # Release the fixture's unsubmitted YES proposal before testing NO alone.
+        assert await db.void_stale_entry(pos.id)
         pos = replace(pos, side=side, id=None)
         pos.id = await db.add_position(pos)
     client.place_order.return_value = order(fill_count="3.25", average_fill_price=yes)
