@@ -34,7 +34,7 @@ The preview changes order handling, report paths and the local database. It has 
 
 1. Leave production and existing jobs alone while evaluating the preview. Use a fresh clone and private scratch folder. Avoid pointing the preview at a working database, journal or runtime folder.
 2. Before a migration, stop every writer and preserve a consistent private backup. Check both the [launch directory and old history location](STRATEGY_REVIEW.md#find-the-local-trade-history). Read [installer recovery](INSTALL.md) before replacing an installation.
-3. Review the [SQLite changes and holds](EXIT_RECEIPTS.md) on an isolated copy. Pending or inconsistent requests can block purchases **and sales** on other markets. Adapters must acknowledge successful commits explicitly. A timeout can also stop the current run. Never try a second order to test what happened to the first.
+3. Review the [SQLite changes and holds](EXIT_RECEIPTS.md) on an isolated copy with [`kalshi-bot checkup --database COPY --explain`](EXIT_RECEIPTS.md#check-a-database-copy-offline). Replace `COPY` with the backup path. Pending or inconsistent requests can block purchases **and sales** on other markets. Adapters must acknowledge successful commits explicitly. A timeout can also stop the current run. Never try a second order to test what happened to the first.
 4. Check the [separate guarded journal](STRATEGY_REVIEW.md#interrupted-guarded-orders). A missing response or a zero position cannot establish who traded. Other systems and manual activity need independent reconciliation.
 5. If a migration fails, stop. Retain both copies and the original evidence. Keep earlier software paired with its original data. Never run two versions against the same live account to compare them.
 

@@ -438,17 +438,30 @@ def cmd_checkup(args: argparse.Namespace) -> None:
     import json
     from contextlib import redirect_stderr, redirect_stdout
 
+    explain = getattr(args, "explain", False)
+    if explain and getattr(args, "database", None) is None:
+        print("--explain requires --database COPY. No account was read.", file=sys.stderr)
+        raise SystemExit(2)
     if getattr(args, "database", None) is not None:
-        from kalshi_toolbox.agent.receipt_check import REVIEW as receipt_review, check_database
+        from kalshi_toolbox.agent.receipt_check import REASONS, REVIEW as receipt_review, receipt_findings
 
-        issues = check_database(Path(args.database))
+        findings = receipt_findings(Path(args.database))
+        issues = list(findings)
         if args.json:
-            print(json.dumps({"scope": "local_receipts", "coverage_verified": False,
-                              "review_required": bool(issues), "issues": issues}))
+            report = {"scope": "local_receipts", "coverage_verified": False,
+                      "review_required": bool(issues), "issues": issues}
+            if explain:
+                report["reasons"] = findings
+            print(json.dumps(report))
         else:
             print("Local receipts only · no account access")
-            for issue in issues:
-                print(f"  [{issue}] {receipt_review[issue]}")
+            if explain and issues:
+                print("First failed check per section. Never resend an uncertain order.")
+            for issue, reason in findings.items():
+                if explain:
+                    print(f"  [{issue} / {reason}] {REASONS[reason]}")
+                else:
+                    print(f"  [{issue}] {receipt_review[issue]}")
             if not issues:
                 print("  No receipt issues found. Ownership and account coverage remain unverified.")
         if issues:
@@ -2128,6 +2141,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_checkup.add_argument("--json", action="store_true", help="Emit only fixed review codes")
     p_checkup.add_argument("--database", metavar="COPY", help="Only inspect receipts in an inactive SQLite copy offline")
+    p_checkup.add_argument("--explain", action="store_true",
+                           help="With --database, explain the first failed check in each section using fixed codes")
     p_checkup.set_defaults(func=cmd_checkup)
 
     # --- brief (agent situational awareness) ---

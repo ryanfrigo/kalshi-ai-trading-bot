@@ -25,6 +25,26 @@ REVIEW = {
     "entries": "Review the local database and entry requests, prices and fees.",
     "exits": "Review pending sales, order identity, gross proceeds and fees. Keep holds in place.",
 }
+# Only these fixed labels and instructions may reach CLI output. Never
+# interpolate exception text, local paths, exchange identifiers or amounts.
+REASONS = {
+    "copy_unavailable": "Use a stable, inactive copy. Preserve sidecars and check permissions.",
+    "schema_incomplete": "Check the backup and software version. Keep the original unchanged.",
+    "entry_identity": "Verify a unique position and request ID for each purchase.",
+    "entry_pending": "A purchase may have been sent. Do not resend it. Check order history and fills.",
+    "entry_review": "The purchase outcome is unverified. Reconcile the original request privately.",
+    "entry_fee": "Verify the purchase fee from an original receipt. Never assume a missing fee is zero.",
+    "entry_record": "Check the purchase record, order ID, fill size, limit, price and fee fields.",
+    "entry_position": "Compare the purchase with its linked position, side, entry basis and size.",
+    "exit_identity": "Check for repeated order or request IDs across purchases and sales.",
+    "exit_pending": "A sale may have been sent. Keep the hold and reconcile the original order.",
+    "exit_resting": "Verify the resting order, partial fills and remaining inventory independently.",
+    "exit_reference": "Trace the position's stored exit request and any earlier order IDs.",
+    "exit_fee": "Verify the sale fee from an original receipt. Never assume a missing fee is zero.",
+    "exit_fills": "Compare individual sale fills, fees and their saved totals against original evidence.",
+    "exit_inventory": "Follow each sale from the prior remaining size. Check the linked position and basis.",
+    "exit_record": "Check the sale record, order ID, limit, proceeds, count and fee fields.",
+}
 _INVALID = (KeyError, IndexError, OSError, TypeError, ValueError, ArithmeticError, sqlite3.Error)
 
 
@@ -102,9 +122,9 @@ def _entry_position_matches(row: sqlite3.Row) -> bool:
     )
 
 
-def _entries(db: sqlite3.Connection) -> bool:
+def _entries(db: sqlite3.Connection) -> str | None:
     if not _unique_requests(db, sales=False):
-        return False
+        return "entry_identity"
     rows = db.execute(
         """
         SELECT e.position_id, e.client_order_id, e.market_id, e.side, e.requested_count,
@@ -121,11 +141,19 @@ def _entries(db: sqlite3.Connection) -> bool:
     for row in rows:
         position = row["position_id"]
         if type(position) is not int or position <= previous:
-            return False
-        if not _entry_complete(row) or not _entry_position_matches(row):
-            return False
+            return "entry_identity"
+        if row["state"] == "pending":
+            return "entry_pending"
+        if row["state"] == "review":
+            return "entry_review"
+        if row["state"] in ("partial", "filled") and row["average_fee"] is None:
+            return "entry_fee"
+        if not _entry_complete(row):
+            return "entry_record"
+        if not _entry_position_matches(row):
+            return "entry_position"
         previous = position
-    return True
+    return None
 
 
 def _fill(row: sqlite3.Row, start: datetime, limit: int) -> SaleFill:
@@ -152,9 +180,9 @@ def _fill(row: sqlite3.Row, start: datetime, limit: int) -> SaleFill:
 
 
 @exact_amounts()
-def _exit_complete(db: sqlite3.Connection, row: dict) -> bool:
+def _exit_issue(db: sqlite3.Connection, row: dict) -> str | None:
     if row["state"] not in ("terminal", "rejected"):
-        return False
+        return "exit_record"
     request = identifier(row["client_order_id"])
     identifier(row["market_id"])
     datetime.fromisoformat(row["entry_time"])
@@ -174,12 +202,15 @@ def _exit_complete(db: sqlite3.Connection, row: dict) -> bool:
         or filled > requested
         or fixed_count(row["remaining"])
     ):
-        return False
+        return "exit_record"
     parts = db.execute(FILL_ROWS, (request,)).fetchall()
-    verify_saved_fills(request, row["fill_evidence"], parts)
-    fills = tuple(_fill(part, start, limit) for part in parts)
+    try:
+        verify_saved_fills(request, row["fill_evidence"], parts)
+        fills = tuple(_fill(part, start, limit) for part in parts)
+    except _INVALID:
+        return "exit_fills"
     if row["state"] == "rejected":
-        return (
+        clean = (
             row["order_id"] is None
             and row["ioc"] in (None, 1)
             and not fills
@@ -187,30 +218,38 @@ def _exit_complete(db: sqlite3.Connection, row: dict) -> bool:
             and not proceeds
             and row["fees"] is None
         )
+        return None if clean else "exit_record"
     oid = identifier(row["order_id"])
     if oid.startswith(PENDING_EXIT_PREFIX) or row["ioc"] not in (0, 1):
-        return False
+        return "exit_record"
     if not filled:
-        return not fills and not proceeds and row["fees"] is None
+        clean = not fills and not proceeds and row["fees"] is None
+        return None if clean else "exit_record"
+    if row["fees"] is None:
+        return "exit_fee"
     fees = stored_total(row["fees"])
     if not filled * limit <= proceeds * 100 < filled * 100:
-        return False
+        return "exit_record"
     if fills:
         receipt = ExitReceipt(
             "terminal", oid, filled, fixed_count(row["remaining"]), proceeds, fees, bool(row["ioc"])
         )
-        check_fills(row, fills, receipt)
-    return True
+        try:
+            check_fills(row, fills, receipt)
+        except _INVALID:
+            return "exit_fills"
+    return None
 
 
 @exact_amounts()
-def _sale_sequence(db: sqlite3.Connection, position_id: int, rows) -> bool:
+def _sale_sequence(db: sqlite3.Connection, position_id: int, rows) -> str | None:
     """Reconcile one position ID even after the position cache is replaced."""
     terms = None
     changes = []
     for row in rows:
-        if not _exit_complete(db, dict(row)):
-            return False
+        reason = _exit_issue(db, dict(row))
+        if reason is not None:
+            return reason
         current = (
             row["market_id"],
             row["side"],
@@ -218,7 +257,7 @@ def _sale_sequence(db: sqlite3.Connection, position_id: int, rows) -> bool:
             datetime.fromisoformat(row["entry_time"]),
         )
         if terms is not None and terms != current:
-            return False
+            return "exit_inventory"
         terms = current
         # The database clock has second precision. Within a tie, inventory
         # only decreases. Verify nonfills before any sale of the same size.
@@ -242,13 +281,13 @@ def _sale_sequence(db: sqlite3.Connection, position_id: int, rows) -> bool:
             or (entry["market_id"], entry["side"], fixed_amount(entry["average_price"]))
             != terms[:3]
         ):
-            return False
+            return "exit_inventory"
         remaining = fixed_count(entry["fill_count"])
 
     for _, negative_start, sold in sorted(changes):
         start = -negative_start
         if remaining is not None and remaining != start:
-            return False
+            return "exit_inventory"
         remaining = start - sold
 
     held = db.execute(
@@ -257,7 +296,7 @@ def _sale_sequence(db: sqlite3.Connection, position_id: int, rows) -> bool:
         (position_id,),
     ).fetchone()
     if held is None:
-        return True
+        return None
     if (
         held["live"] != 1
         or held["status"] not in ("open", "closed")
@@ -269,25 +308,29 @@ def _sale_sequence(db: sqlite3.Connection, position_id: int, rows) -> bool:
         )
         != terms
     ):
-        return False
+        return "exit_inventory"
     # A close can include a separate settlement. Closed rows retain historical
     # quantity in this schema, so only open rows can prove a remaining size.
-    return held["status"] == "closed" or (
-        remaining > 0 and contracts(held["quantity"]) == remaining
-    )
+    if held["status"] == "open" and (remaining <= 0 or contracts(held["quantity"]) != remaining):
+        return "exit_inventory"
+    return None
 
 
-def _exits(db: sqlite3.Connection) -> bool:
+def _exits(db: sqlite3.Connection) -> str | None:
     if not _unique_requests(db, sales=True):
-        return False
+        return "exit_identity"
+    if db.execute("SELECT 1 FROM exit_receipts WHERE state='pending' LIMIT 1").fetchone():
+        return "exit_pending"
+    if db.execute("SELECT 1 FROM exit_receipts WHERE state='resting' LIMIT 1").fetchone():
+        return "exit_resting"
     if db.execute(
         """
         SELECT COUNT(*) != COUNT(DISTINCT fill_id) FROM exit_fills
     """
     ).fetchone()[0]:
-        return False
+        return "exit_fills"
     if db.execute(UNRESOLVED_EXIT_POSITION + " LIMIT 1").fetchone():
-        return False
+        return "exit_reference"
     if db.execute(
         """
         SELECT f.fill_id, f.order_id, f.trade_id, f.created, f.quantity, f.price, f.fee, f.is_taker
@@ -296,14 +339,14 @@ def _exits(db: sqlite3.Connection) -> bool:
         WHERE r.client_order_id IS NULL LIMIT 1
     """
     ).fetchone():
-        return False
+        return "exit_fills"
     if db.execute(
         """
         SELECT 1 FROM exit_receipts AS r JOIN entry_receipts AS e
         ON e.client_order_id = r.client_order_id OR e.order_id = r.order_id LIMIT 1
     """
     ).fetchone():
-        return False
+        return "exit_identity"
     columns = {col[1] for col in db.execute("PRAGMA table_info(exit_receipts)")}
     evidence = "fill_evidence" if "fill_evidence" in columns else "'legacy' AS fill_evidence"
     rows = db.execute(
@@ -314,34 +357,44 @@ def _exits(db: sqlite3.Connection) -> bool:
         ORDER BY position_id
     """
     )
-    return all(
-        _sale_sequence(db, position_id, group)
-        for position_id, group in groupby(rows, key=lambda row: row["position_id"])
-    )
+    for position_id, group in groupby(rows, key=lambda row: row["position_id"]):
+        issue = _sale_sequence(db, position_id, group)
+        if issue is not None:
+            return issue
+    return None
 
 
-def _review(db: sqlite3.Connection) -> list[str]:
+def _review(db: sqlite3.Connection) -> dict[str, str]:
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
     if not {"positions", "entry_receipts", "exit_receipts", "exit_fills"} <= tables:
-        return ["database"]
-    issues = []
-    for code, check in (("entries", _entries), ("exits", _exits)):
+        return {"database": "schema_incomplete"}
+    findings = {}
+    for section, check, fallback in (
+        ("entries", _entries, "entry_record"),
+        ("exits", _exits, "exit_record"),
+    ):
         try:
-            if not check(db):
-                issues.append(code)
+            reason = check(db)
         except _INVALID:
-            issues.append(code)
-    return issues
+            reason = fallback
+        if reason is not None:
+            findings[section] = reason
+    return findings
 
 
-def check_database(path: Path | None = None) -> list[str]:
-    """The default database is optional for a journal-only account check."""
+def receipt_findings(path: Path | None) -> dict[str, str]:
+    """First failed check per section, in one snapshot. None is the account default."""
     implicit = path is None
     try:
         data = read_snapshot(Path("trading_system.db") if implicit else path, _review)
     except _INVALID:
         # Preserve the existing account-review code for unreadable default files.
-        return ["entries"] if implicit else ["database"]
+        return {"entries" if implicit else "database": "copy_unavailable"}
     if data is None:
-        return [] if implicit else ["database"]
+        return {} if implicit else {"database": "copy_unavailable"}
     return data
+
+
+def check_database(path: Path | None = None) -> list[str]:
+    """Keep the public account-review interface limited to section names."""
+    return list(receipt_findings(path))

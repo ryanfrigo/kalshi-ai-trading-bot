@@ -28,7 +28,7 @@ def edit(path, sql, params=()):
         db.close()
 
 
-def launch(path, code):
+def launch(path, code, *, explain=False, human=False):
     root = Path(cli.__file__).resolve().parents[1]
     script = """
 import os,sys
@@ -61,7 +61,8 @@ finally:
             "checkup",
             "--database",
             str(path),
-            "--json",
+            *([] if human else ["--json"]),
+            *(["--explain"] if explain else []),
         ],
         capture_output=True,
         text=True,
@@ -77,9 +78,17 @@ finally:
     assert not any(
         i in result.stdout for i in (str(path), ".db", "FICTION", "fiction-order", "0.62")
     )
+    if human:
+        return result.stdout
     report = json.loads(result.stdout)
     assert report["scope"] == "local_receipts" and report["coverage_verified"] is False
     assert report["review_required"] == bool(code)
+    fields = {"scope", "coverage_verified", "review_required", "issues"}
+    if explain:
+        assert set(report) == fields | {"reasons"}
+        assert list(report["reasons"]) == report["issues"]
+        return report["reasons"]
+    assert set(report) == fields
     return report["issues"]
 
 

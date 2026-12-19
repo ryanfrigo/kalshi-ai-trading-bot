@@ -216,7 +216,7 @@ Seven runnable scripts live in [`examples/`](examples/):
 | `self-test` | Check the local installation and bundled examples without keys. Use `--json` for a short diagnostic |
 | `setup` | Configure local keys and test account access with a read-only request |
 | `health` | Check keys, API connection, database |
-| `checkup` | Read account and local risk state. Use [`--database COPY`](docs/EXIT_RECEIPTS.md#check-a-database-copy-offline) for local receipts only. Both forms omit balances, tickers and IDs. |
+| `checkup` | Read account and local risk state. Use [`--database COPY --explain`](docs/EXIT_RECEIPTS.md#check-a-database-copy-offline) to diagnose local receipts offline. Both forms omit balances, tickers and IDs. |
 | `attribution` | [Check shared-account fills by order ID](docs/STRATEGY_REVIEW.md#review-a-shared-account). Try `python cli.py attribution --demo --html` offline |
 | `quote` | Estimate break-even probability and payoff after fees and extra costs, offline |
 | `depth` | [Explore partial fills and fee rounding](docs/DEPTH.md) offline with `python cli.py depth --demo --html` |

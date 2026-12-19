@@ -56,7 +56,8 @@ Use an inactive, consistent SQLite backup made after stopping every writer. Pres
 
 ```bash
 kalshi-bot checkup --database /path/to/copy.db
-kalshi-bot checkup --database /path/to/copy.db --json
+kalshi-bot checkup --database /path/to/copy.db --explain
+kalshi-bot checkup --database /path/to/copy.db --explain --json
 ```
 
 With `--database`, the command reads **only this copy** and skips the account, settings, runtime and network. It performs no migration, repair or order operation. It prints fixed review codes. Exit code 1 means review is required.
@@ -66,6 +67,33 @@ With `--database`, the command reads **only this copy** and skips the account, s
 | `database` | The named copy must exist, have the expected tables and remain stable. Links, journals and WAL sidecars require separate review. |
 | `entries` | Review request identity, order status, quantity, limit, execution price and fees. Account mode also uses this code for an unreadable default database. |
 | `exits` | Review pending and resting exits, position references, reused IDs, quantities, gross proceeds, fees and any saved fill details. |
+
+### Find the first failed check
+
+`--explain` gives one reason for each flagged section. It requires `--database COPY`. Omitting the copy stops the command with exit code 2 before any account read. With `--json` it adds a `reasons` object keyed by the existing issue codes. For example, a fictional copy has a missing purchase fee and inconsistent sale quantities.
+
+```json
+{
+  "scope": "local_receipts",
+  "coverage_verified": false,
+  "review_required": true,
+  "issues": ["entries", "exits"],
+  "reasons": {"entries": "entry_fee", "exits": "exit_inventory"}
+}
+```
+
+| Reason | Evidence to check privately |
+| --- | --- |
+| `copy_unavailable`, `schema_incomplete` | Check that the copy is stable, readable and contains all required tables. An unstable copy invalidates all findings. |
+| `entry_pending`, `entry_review`, `exit_pending` | Trace the original order and its fills. An unknown outcome can still include an execution. Never resend it as a test. |
+| `exit_resting`, `exit_reference` | Match open orders, earlier exit references, partial executions and remaining inventory. |
+| `entry_identity`, `exit_identity` | Check position links and whether orders or request IDs were reused. |
+| `entry_fee`, `exit_fee` | Obtain the original fee. Never assume a missing fee is zero. |
+| `entry_record`, `exit_record` | Compare order terms, state, fill amounts and fees with the original evidence. Check column compatibility too. |
+| `entry_position`, `exit_inventory` | Compare side and cost basis, then trace the remaining quantity after each sale. |
+| `exit_fills` | Check the individual fill records and their links, totals and fees. |
+
+These codes describe the first failed check in each section of **one snapshot**. More problems can coexist. Keep backups and evidence private. Even an empty `reasons` object cannot prove coverage, ownership or permission to resume.
 
 ### Follow the remaining contracts
 
@@ -135,6 +163,7 @@ This is a conservative consistency check. The exchange can change between reads.
 
 ```sh
 python -m pytest -m "not live" tests/test_exit_intents.py tests/test_exit_recovery.py tests/test_exit_read_transport.py tests/test_direct_receipts.py
+python -m pytest -m "not live" tests/test_receipt_check.py tests/test_receipt_reasons.py
 ```
 
 These tests use fictional responses and temporary SQLite databases. They exercise concurrent writers, lost responses, contradictory evidence, restarts and injected write failures. They neither connect to a broker nor establish that an account is safe to trade.

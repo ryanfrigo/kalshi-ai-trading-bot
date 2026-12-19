@@ -8,6 +8,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- [`checkup --database COPY --explain`](docs/EXIT_RECEIPTS.md#find-the-first-failed-check) identifies the first failed receipt check per section offline. Optional JSON reason codes omit paths, amounts and order IDs.
 - [Three checks before you trust a bot](docs/TOUR.md) runs as a single offline HTML file. `kalshi-bot tour` rebuilds it. The optional [AI lab](docs/AI_LAB.md) exposes four fictional exercises over MCP.
 - [`depth --demo --html`](docs/DEPTH.md) walks a fictional order book. Vary the limit and quantity to see unfilled size, cash rounding and estimated fees.
 - [`self-test`](README.md#troubleshooting) checks the package, templates and basic calculations without keys. [`costs --demo`](docs/AI_COSTS.md) demonstrates why local model charge records can disagree.
