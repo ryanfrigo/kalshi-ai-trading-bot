@@ -135,8 +135,20 @@ def test_learnings_reads_past_the_first_page(run):
 
 def test_learnings_skips_a_settlement_with_no_position(run):
     write_journal([_buy("KXA-1")])
-    out = run(FakeKalshi([_raw("KXA-1", no="0")]), as_json=True)
+    out = run(FakeKalshi([_raw("KXA-1", no="0", cost="0", revenue=0)]), as_json=True)
     assert out["reconciled"] == 0 and load_journal()[0]["outcome"] is None
+
+
+def test_empty_position_with_cash_movements_cannot_silently_disappear(run):
+    from kalshi_toolbox.utils.records import RecordError
+
+    write_journal([_buy("KXA-1")])
+    before = Path(DEFAULT_JOURNAL_PATH).read_bytes()
+    client = FakeKalshi([_raw("KXA-1", no="0")])
+    with pytest.raises(RecordError, match="without a settled quantity"):
+        run(client, as_json=True)
+    assert client.closed == 1
+    assert Path(DEFAULT_JOURNAL_PATH).read_bytes() == before
 
 
 @pytest.mark.parametrize("flags", [{"voided": True}, {"status": "pending", "order_outcome": "outcome_unknown"}])

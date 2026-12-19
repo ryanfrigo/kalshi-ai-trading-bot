@@ -29,25 +29,28 @@ def _number(value: object, places: int) -> Fraction:
     return Fraction(number)
 
 
-def binary_cash(row: dict) -> tuple[Fraction, Fraction, Fraction]:
-    """Validate a normalized single-side cash identity before assigning P&L."""
+def settlement_cash(row: dict, *, binary_only: bool = False) -> tuple[Fraction, Fraction, Fraction]:
+    """Check the net for all outcomes. Only simple $1 binaries can earn a prediction."""
+    side, result = row["held_side"], row["result"]
+    mixed = row.get("mixed_sides", False)
     if (
-        row.get("mixed_sides", False) is not False
-        or row["held_side"] not in ("yes", "no")
-        or row["result"] not in ("yes", "no")
+        type(mixed) is not bool
+        or side not in ("yes", "no")
+        or result not in ("yes", "no", "scalar", "void")
     ):
-        raise ValueError("Expected a single binary side")
-    won = row["held_side"] == row["result"]
+        raise ValueError("Invalid settlement terms")
     count = Fraction(fixed_count(str(row["count"])))
     cost, fee, payout, pnl = (_number(row[key], 6) for key in ("cost", "fee", "revenue", "pnl"))
-    if (
-        not 0 < cost < count
-        or fee < 0
-        or row.get("won", won) is not won
-        or payout != (count if won else 0)
-        or payout - cost - fee != pnl
-    ):
+    if count <= 0 or min(cost, fee, payout) < 0 or payout - cost - fee != pnl:
         raise ValueError("Settlement amounts disagree")
+    if not mixed and result in ("yes", "no"):
+        won = side == result
+        if row.get("won", won) is not won or payout != (count if won else 0):
+            raise ValueError("Check the binary payout against the contract rules")
+        if binary_only and not 0 < cost < count:
+            raise ValueError("Unverified entry cost")
+    elif binary_only:
+        raise ValueError("Expected a single binary side")
     return count, cost, pnl
 
 
@@ -61,7 +64,7 @@ def estimated_cost(row: dict, quantity: Fraction) -> Fraction:
 
 def split_cash(row: dict, lots: dict[str, tuple[Fraction, Fraction]]) -> dict[str, float]:
     """Use largest remainders with an order-ID tie break for both gains and losses."""
-    count, cost, pnl = binary_cash(row)
+    count, cost, pnl = settlement_cash(row, binary_only=True)
     entries = sum(entry for _, entry in lots.values())
     # Legacy journals stored averages as floats. A billionth of a dollar is
     # far below the smallest dollar unit in the settlement.

@@ -86,7 +86,7 @@ def test_settlement_to_record_skips_rows_without_a_held_side():
 
 def test_fractional_settlement_count_is_kept_and_prices_the_record():
     s = {"ticker": "KXCPI-26JUN-3.2", "held_side": "yes", "count": 2.5,
-         "result": "yes", "cost": 1.0, "revenue": 250.0, "fee": 0.0, "pnl": 1.5}
+         "result": "yes", "cost": 1.0, "revenue": 2.50, "fee": 0.0, "pnl": 1.5}
     rec = settlement_to_record(s)
     assert rec["count"] == 2.5
     assert rec["price"] == pytest.approx(0.4)
@@ -94,7 +94,7 @@ def test_fractional_settlement_count_is_kept_and_prices_the_record():
 
 def test_integral_settlement_count_stays_int():
     s = {"ticker": "KXCPI-26JUN-3.2", "held_side": "yes", "count": 3,
-         "result": "yes", "cost": 1.2, "revenue": 300.0, "fee": 0.0, "pnl": 1.8}
+         "result": "yes", "cost": 1.2, "revenue": 3.00, "fee": 0.0, "pnl": 1.8}
     count = settlement_to_record(s)["count"]
     assert count == 3 and isinstance(count, int)
 
@@ -181,8 +181,10 @@ def test_held_side_is_larger_yes_count_when_both_sides_held():
 def test_record_settlements_never_books_the_same_settlement_twice(tmp_path):
     # The policy's block signal reads this log; a double-booked loss would count twice.
     path = str(tmp_path / "s.jsonl")
-    a = {"ticker": "A", "settled_time": "t1", "won": False, "pnl": -1.0}
-    b = {"ticker": "B", "settled_time": "t1", "won": True, "pnl": 0.5}
+    a = {"ticker": "A", "settled_time": "t1", "won": False, "pnl": -1.0,
+         "held_side": "yes", "count": 2, "result": "no", "cost": 1.0, "fee": 0, "revenue": 0}
+    b = {"ticker": "B", "settled_time": "t1", "won": True, "pnl": 0.5,
+         "held_side": "no", "count": 1, "result": "no", "cost": 0.5, "fee": 0, "revenue": 1}
     assert record_settlements([a], path) == [a]
     assert record_settlements([a, b], path) == [b]
     assert record_settlements([a, b], path) == []
@@ -215,9 +217,11 @@ async def test_fetch_settlements_follows_the_cursor_until_it_runs_out():
 
 
 def test_summarize_settlements_splits_wins_and_pnl_by_held_side():
-    rows = [{"held_side": "no", "won": True, "pnl": 0.25},
-            {"held_side": "no", "won": False, "pnl": -2.0},
-            {"held_side": "yes", "won": True, "pnl": 1.0}]
+    rows = [
+        dict(held_side="no", won=True, pnl=0.25, result="no", count=1, cost=0.75, fee=0, revenue=1),
+        dict(held_side="no", won=False, pnl=-2.0, result="yes", count=4, cost=2, fee=0, revenue=0),
+        dict(held_side="yes", won=True, pnl=1.0, result="yes", count=2, cost=1, fee=0, revenue=2),
+    ]
     s = summarize_settlements(rows)
     assert s["n"] == 3 and s["wins"] == 2 and s["pnl"] == -0.75
     assert s["by_side"] == {"no": {"n": 2, "binary_n": 2, "wins": 1, "pnl": -1.75},

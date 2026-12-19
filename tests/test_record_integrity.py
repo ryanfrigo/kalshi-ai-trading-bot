@@ -57,7 +57,8 @@ def test_parallel_writers_and_same_length_stale_snapshot(tmp_path):
 
 def test_concurrent_settlements_and_scalar_reporting(tmp_path):
     path = str(tmp_path / "s.jsonl")
-    row = {"ticker": "test", "held_side": "no", "result": "scalar", "won": False, "pnl": 0.01}
+    row = {"ticker": "test", "held_side": "no", "result": "scalar", "won": False, "pnl": 0.01,
+           "count": 1, "cost": 0.50, "fee": 0.01, "revenue": 0.52}
     with ThreadPoolExecutor(max_workers=5) as pool:
         saved = list(pool.map(lambda _: record_settlements([row], path), range(12)))
     assert sum(len(batch) for batch in saved) == 1

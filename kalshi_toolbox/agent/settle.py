@@ -8,6 +8,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
+from kalshi_toolbox.agent.settlement_math import settlement_cash
 from kalshi_toolbox.risk.risk_governor import runtime_file
 from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_count
 from kalshi_toolbox.utils.order_evidence import identifier, require_primary
@@ -24,6 +25,20 @@ def verify_settlement_scope(row: dict) -> None:
         require_primary(row)
     except ValueError:
         raise RecordError("Unverified settlement account or exchange partition") from None
+
+
+def _verify_cash(row: dict) -> None:
+    try:
+        settlement_cash(row)
+    except (KeyError, TypeError, ArithmeticError, ValueError):
+        raise RecordError("Unverified settlement cash flows. Review the original statement.") from None
+
+
+def _ledger_number(value: Decimal) -> float:
+    number = float(value)
+    if Decimal(str(number)) != value:
+        raise RecordError("Settlement cannot be recorded without rounding")
+    return number
 
 
 def _amount(rec: dict, key: str) -> Decimal:
@@ -59,16 +74,19 @@ def settlement_pnl(rec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     verify_settlement_scope(rec)
     yc, nc = _amount(rec, "yes_count_fp"), _amount(rec, "no_count_fp")
     if yc <= 0 and nc <= 0:
+        fields = ("yes_total_cost_dollars", "no_total_cost_dollars", "fee_cost")
+        if _revenue(rec) or any(_amount(rec, key) for key in fields if key in rec):
+            raise RecordError("Cash movement without a settled quantity")
         return None
     mixed = yc > 0 and nc > 0
     held_side = "yes" if yc >= nc else "no"
     x = yc if held_side == "yes" else nc
-    count = int(x) if x == int(x) else float(x)
+    count = int(x) if x == int(x) else _ledger_number(x)
     result = rec.get("market_result")
     cost = _amount(rec, "yes_total_cost_dollars") + _amount(rec, "no_total_cost_dollars")
     fee = _amount(rec, "fee_cost")
     revenue = _revenue(rec)
-    return {
+    row = {
         "ticker": rec.get("ticker"),
         "event": rec.get("event_ticker"),
         "held_side": held_side,
@@ -76,12 +94,14 @@ def settlement_pnl(rec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "count": count,
         "won": held_side == result if not mixed and result in ("yes", "no") else None,
         "result": result,
-        "cost": float(cost),
-        "revenue": float(revenue),
-        "fee": float(fee),
-        "pnl": float(revenue - cost - fee),
+        "cost": _ledger_number(cost),
+        "revenue": _ledger_number(revenue),
+        "fee": _ledger_number(fee),
+        "pnl": _ledger_number(revenue - cost - fee),
         "settled_time": rec.get("settled_time"),
     }
+    _verify_cash(row)
+    return row
 
 
 def series_category(ticker: Optional[str]) -> str:
@@ -120,10 +140,10 @@ def settlement_to_record(settlement: Dict[str, Any]) -> Optional[Dict[str, Any]]
     result = settlement.get("result")
     if side not in ("yes", "no") or result not in ("yes", "no"):
         return None
-    x = float(settlement.get("count") or 0)
-    count = int(x) if x == int(x) else x
-    cost = float(settlement.get("cost") or 0.0)
-    price = round(cost / count, 6) if count else 0.0
+    _verify_cash(settlement)
+    x = fixed_count(str(settlement["count"]))
+    count = int(x) if x == int(x) else _ledger_number(x)
+    price = round(float(settlement["cost"]) / count, 6)
     return {
         "ticker": settlement.get("ticker"),
         "side": side,
@@ -141,7 +161,7 @@ def settlement_to_record(settlement: Dict[str, Any]) -> Optional[Dict[str, Any]]
             # upstream ``won`` — this drives the policy's block signal, so keep it
             # decoupled from any future change to settlement_pnl's semantics.
             "won": side == result,
-            "pnl": float(settlement.get("pnl") or 0.0),
+            "pnl": float(settlement["pnl"]),
             "settled_time": settlement.get("settled_time"),
         },
     }
@@ -176,7 +196,12 @@ async def fetch_settlements(kalshi_client, limit: int = 200) -> List[Dict[str, A
 def load_settlements(path: str = DEFAULT_SETTLEMENTS_PATH, *, strict: bool = False) -> List[Dict[str, Any]]:
     p = runtime_file(DEFAULT_SETTLEMENTS_PATH, path)
     rows = read_records(p, strict=strict)
-    return unseen_settlements([], rows) if strict else rows
+    if not strict:
+        return rows
+    unique = unseen_settlements([], rows)
+    for row in unique:
+        _verify_cash(row)
+    return unique
 
 
 def unseen_settlements(existing: list[dict], rows: list[dict]) -> list[dict]:
@@ -206,6 +231,8 @@ def record_settlements(rows: List[Dict[str, Any]], path: str = DEFAULT_SETTLEMEN
     p = runtime_file(DEFAULT_SETTLEMENTS_PATH, path)
     with writer_lock(p):
         new = unseen_settlements(load_settlements(path, strict=True), rows)
+        for row in new:
+            _verify_cash(row)
         if new:
             append_locked(p, new)
     return new
@@ -219,6 +246,7 @@ def summarize_settlements(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     by_side: Dict[str, Dict[str, Any]] = {}
     for r in rows:
         verify_settlement_scope(r)
+        _verify_cash(r)
         side = "mixed" if r.get("mixed_sides") else r.get("held_side", "?")
         d = by_side.setdefault(side, {"n": 0, "binary_n": 0, "wins": 0, "pnl": Decimal(0)})
         d["n"] += 1
@@ -234,12 +262,12 @@ def summarize_settlements(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         pnl += amount
         d["pnl"] += amount
     for d in by_side.values():
-        d["pnl"] = float(d["pnl"])
+        d["pnl"] = _ledger_number(d["pnl"])
     return {
         "n": n,
         "wins": wins,
         "win_rate": (wins / binary_n if binary_n else None),
         "binary_n": binary_n,
-        "pnl": float(pnl),
+        "pnl": _ledger_number(pnl),
         "by_side": by_side,
     }

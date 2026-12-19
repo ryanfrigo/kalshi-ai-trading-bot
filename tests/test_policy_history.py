@@ -72,10 +72,21 @@ def test_changed_decision_is_detected_even_if_settlements_unchanged(improve, fie
 def test_changed_settlement_is_detected_even_if_its_decision_survives(improve):
     before = seed(improve)
     rows = load_settlements()
-    rows[0]["pnl"] = 9000
+    # Internally consistent replacement still differs from the saved evidence.
+    rows[0].update(pnl=-9.01, fee=0.01)
     Path(DEFAULT_SETTLEMENTS_PATH).write_text("".join(json.dumps(r) + "\n" for r in rows))
     output, _ = improve(FakeKalshi(), as_json=True)
     assert output["gate_kept"] and Path(DEFAULT_POLICY_PATH).read_bytes() == before
+
+
+def test_unbalanced_settlement_stops_before_any_policy_rebuild(improve):
+    before = seed(improve)
+    rows = load_settlements()
+    rows[0]["pnl"] = 9000
+    Path(DEFAULT_SETTLEMENTS_PATH).write_text("".join(json.dumps(r) + "\n" for r in rows))
+    with pytest.raises(RecordError, match="settlement cash"):
+        improve(FakeKalshi(), as_json=True)
+    assert Path(DEFAULT_POLICY_PATH).read_bytes() == before
 
 
 def test_account_only_settlement_loss_is_detected_without_a_journal(improve):
