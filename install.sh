@@ -31,7 +31,11 @@ confirm() {  # confirm "question" -> 0 for yes. With no terminal the answer is n
 command -v curl >/dev/null 2>&1 || die "curl is needed and was not found."
 command -v tar >/dev/null 2>&1 || die "tar is needed and was not found."
 
-[ -d "$DIR/.git" ] && die "$DIR is a git checkout. Update it with git pull, or set KALSHI_BOT_DIR to another folder."
+# Linked worktrees and submodules use a file here. A broken link still marks
+# something we must leave alone. Never unpack over a checkout or try to repair it.
+if [ -e "$DIR/.git" ] || [ -L "$DIR/.git" ]; then
+    die "$DIR is a git checkout. Use Git to update it, or set KALSHI_BOT_DIR to another folder."
+fi
 mkdir -p "$DIR"
 DIR="$(cd "$DIR" && pwd)"   # absolute, whatever KALSHI_BOT_DIR was
 
