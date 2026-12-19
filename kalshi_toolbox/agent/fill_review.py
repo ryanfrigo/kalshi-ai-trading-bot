@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from kalshi_toolbox.agent.journal import compatible_with_account, is_pending
 from kalshi_toolbox.agent.order_terms import apply_terminal
-from kalshi_toolbox.utils.balances import fixed_count
+from kalshi_toolbox.utils.balances import exact_amounts, fixed_count
 from kalshi_toolbox.utils.order_evidence import (
     identifier,
     require_primary,
@@ -69,6 +69,7 @@ def _by_id(rows: list[dict], key: str) -> tuple[dict, set]:
     return unique, blocked
 
 
+@exact_amounts()
 def _fill_total(record: dict, parts: list[dict]) -> Decimal:
     total = Decimal(0)
     for part in parts:

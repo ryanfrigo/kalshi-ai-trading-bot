@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
 from kalshi_toolbox.risk.risk_governor import runtime_file
-from kalshi_toolbox.utils.balances import fixed_amount, fixed_count
+from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_count
 from kalshi_toolbox.utils.order_evidence import identifier, require_primary
 from kalshi_toolbox.utils.records import RecordError, append_locked, read_records, same_records, writer_lock
 
@@ -49,6 +49,7 @@ def _revenue(rec: dict) -> Decimal:
     return Decimal(cents) / 100
 
 
+@exact_amounts()
 def settlement_pnl(rec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Realized outcome for one settlement record, or None if no position held.
 
@@ -210,6 +211,7 @@ def record_settlements(rows: List[Dict[str, Any]], path: str = DEFAULT_SETTLEMEN
     return new
 
 
+@exact_amounts()
 def summarize_settlements(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     n = len(rows)
     binary_n = wins = 0

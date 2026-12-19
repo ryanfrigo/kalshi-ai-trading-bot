@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from decimal import Decimal
+from fractions import Fraction
 
-from kalshi_toolbox.utils.balances import fixed_amount, fixed_count
+from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_count
 from kalshi_toolbox.utils.order_evidence import (
     identifier,
     requested_direction,
@@ -67,7 +68,7 @@ def _check_terms(rec: dict, order: dict, maximum: Decimal, intended: Decimal) ->
 
 def _price(
     rec: dict, order: dict, filled: Decimal, maximum: Decimal, pending: bool
-) -> Decimal | None:
+) -> Decimal | Fraction | None:
     typed = "order_type" in rec
     costs = ("taker_fill_cost_dollars", "maker_fill_cost_dollars")
     average = order.get("average_fill_price")
@@ -101,13 +102,16 @@ def _price(
         # representation against the same cash amount, never against a limit.
         if actual is not None and actual * filled != cost:
             raise ValueError("Conflicting purchase evidence")
-        actual = cost / filled
+        # The average may repeat indefinitely. Compare the exact ratio to
+        # the limit before converting to the journal's display type.
+        actual = Fraction(cost) / Fraction(filled)
     # A buy-side cost cannot establish a sale's proceeds.
     if actual is None or not 0 < actual < 1 or (actual > limit if buy else actual < limit):
         raise ValueError("Unverified execution price")
     return actual
 
 
+@exact_amounts()
 def apply_terminal(rec: dict, order: dict, *, pending: bool) -> tuple[dict, Decimal]:
     """Caller has established unique claims. Check identity, terms and any earlier snapshot."""
     require_primary(rec)

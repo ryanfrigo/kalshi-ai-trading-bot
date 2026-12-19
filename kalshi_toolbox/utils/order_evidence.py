@@ -126,6 +126,7 @@ def side_limit(order: dict, side: str) -> Decimal:
     return price
 
 
+@exact_amounts()
 def terminal_snapshot(order: dict) -> dict[str, str]:
     """Persist the observed amounts for comparison on later reconciliation passes."""
     if order["status"] not in TERMINAL:
