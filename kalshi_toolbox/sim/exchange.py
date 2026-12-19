@@ -113,6 +113,17 @@ class SimExchange:
     def settle(self, outcomes: Dict[str, Dict[str, Any]], final: bool = False) -> List[Dict[str, Any]]:
         """Pay out every held position whose market has settled by ``now``
         (or, with ``final``, every position with a known outcome)."""
+        trades, _ = self.settle_with_equity(outcomes, final)
+        return trades
+
+    def settle_with_equity(
+        self, outcomes: dict[str, dict], final: bool = False,
+    ) -> tuple[list[dict], list[tuple[datetime, int]]]:
+        """Return trades and one equity observation in cents per distinct payout time.
+
+        Call before loading the next quotes. Unsettled lots keep their previous
+        marks until the next snapshot. No order or new quote is simulated here.
+        """
         # Stage the batch first. One malformed receipt must never leave an
         # earlier credit applied or a position removed without proceeds.
         pending = []
@@ -135,13 +146,20 @@ class SimExchange:
             pending.append((settled, ticker, outcome["settled_ts"], payout, bool(value) if binary else None))
 
         done = []
-        for _, ticker, when, payout, won in sorted(pending, key=lambda item: item[0]):
+        points = []
+        equity = self.equity_cents()
+        for stamp, ticker, when, payout, won in sorted(pending, key=lambda item: item[0]):
             pos = self.positions.pop(ticker)
             self.cash_cents += payout
+            equity += payout - pos["count"] * pos["mark_cents"]
+            if points and stamp == points[-1][0]:
+                points[-1] = (stamp, equity)
+            else:
+                points.append((stamp, equity))
             trade = self._closed_trade(ticker, pos, payout, "settled", when)
             trade["won"] = won
             done.append(trade)
-        return done
+        return done, points
 
     def _closed_trade(self, ticker, pos, proceeds_cents, how, when) -> Dict[str, Any]:
         trade = {

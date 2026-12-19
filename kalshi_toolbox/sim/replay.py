@@ -52,6 +52,19 @@ class ReplayResult:
     depth_checked: int = 0
     depth_limited: int = 0
     depth_missing: int = 0
+    # Additional observations keyed by the number of completed snapshots.
+    # The original equity_curve remains directly comparable with older reports.
+    settlement_points: list[tuple[int, float]] = field(default_factory=list)
+
+    def curve_with_settlements(self) -> list[tuple[str, float]]:
+        after = {}
+        for snapshots, value in self.settlement_points:
+            after.setdefault(snapshots, []).append(("settlement", value))
+        curve = []
+        for i, point in enumerate(self.equity_curve):
+            curve.append(point)
+            curve.extend(after.get(i, ()))
+        return curve
 
 
 def _order_from(decision: Any, ticker: str) -> Dict[str, Any]:
@@ -140,8 +153,13 @@ async def replay(
             raise ValueError("Snapshot times must be strictly increasing")
         ex.now = timestamp
         await gov.check()
+        # A quote arriving now cannot mark the portfolio at an earlier payout.
+        # The snapshot itself covers payouts at exactly the observation time.
+        settled, points = ex.settle_with_equity(outcomes)
+        result.settlement_points.extend(
+            (result.days, cents / 100) for stamp, cents in points if stamp < timestamp
+        )
         ex.load_day(now, rows)
-        settled = ex.settle(outcomes)
         verdict = await gov.check()
         day = {"date": ex.now.strftime("%Y-%m-%d"), "settled": settled, "bought": [],
                "halted": verdict.halted, "reasons": list(verdict.reasons)}
@@ -196,7 +214,9 @@ async def replay(
         if on_day:
             on_day(day)
 
-    ex.settle(outcomes, final=True)
+    _, points = ex.settle_with_equity(outcomes, final=True)
+    # The last payout is already captured by the final equity point.
+    result.settlement_points.extend((result.days, cents / 100) for _, cents in points[:-1])
     est_by_ticker = {e["ticker"]: e["est_prob"] for e in result.entries}
     for trade in ex.closed:
         trade["est_prob"] = est_by_ticker.get(trade["ticker"])
@@ -241,6 +261,8 @@ def summarize(result: ReplayResult) -> Dict[str, Any]:
         "fees": round(result.fees, 2),
         "open_cost": round(sum(p["cost"] for p in result.open), 2),
         "max_drawdown_pct": max_drawdown_pct(result.equity_curve),
+        "max_drawdown_with_settlements_pct": max_drawdown_pct(result.curve_with_settlements()),
+        "interim_settlements": len(result.settlement_points),
         "refused": dict(result.refused),
         "binary_settled": len(binary),
         "settled_contracts": sum(t["count"] for t in settled),
@@ -280,6 +302,11 @@ def format_report(summary: Dict[str, Any], title: str = "Replay report") -> str:
         f"closed P&L ${s['closed_pnl']:+,.2f}   fees ${s['fees']:,.2f}   "
         f"max drawdown {s['max_drawdown_pct']}%",
     ]
+    if s.get("interim_settlements"):
+        lines.append(
+            f"Drawdown with interim payouts {s['max_drawdown_with_settlements_pct']}% "
+            f"({s['interim_settlements']} additional observations using prior marks)"
+        )
     if s["open"]:
         lines.append(f"open positions cost ${s['open_cost']:,.2f}; they are marked at the last bid "
                      "and are not in the closed P&L")
