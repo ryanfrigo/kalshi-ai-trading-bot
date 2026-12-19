@@ -240,6 +240,21 @@ def cmd_quote(args: argparse.Namespace) -> None:
     print("Illustration only. One fill held to a binary payout. Check actual fees and depth.")
 
 
+def cmd_tour(args: argparse.Namespace) -> None:
+    """Export three offline exercises with built-in fictional inputs."""
+    from kalshi_toolbox.tour import write_tour
+
+    try:
+        write_tour(args.html)
+    except (ValueError, ArithmeticError, OSError, RuntimeError):
+        raise SystemExit(
+            "Cannot export the HTML tour. Check the installation and use a new .html file."
+        ) from None
+    default = "data/reports/tour.html"
+    where = default if args.html == default else "your chosen HTML file"
+    print(f"Open {where} in a browser for three fictional exercises. Works offline.")
+
+
 def cmd_depth(args: argparse.Namespace) -> None:
     """Simulate a limited buy against one local book, including partial fills."""
     from kalshi_toolbox.depth_review import run
@@ -1941,6 +1956,14 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    p_tour = subparsers.add_parser(
+        "tour", help="Make a standalone browser tour of three fictional trading decisions",
+        allow_abbrev=False,
+    )
+    p_tour.add_argument("--html", default="data/reports/tour.html", metavar="PATH",
+                        help="Write the tour here (default data/reports/tour.html)")
+    p_tour.set_defaults(func=cmd_tour)
 
     p_self = subparsers.add_parser(
         "self-test",

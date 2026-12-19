@@ -75,7 +75,7 @@ include = ["kalshi_toolbox*"]
 [tool.setuptools.package-data]
 "kalshi_toolbox.agent" = ["activity.html"]
 "kalshi_toolbox.sim" = ["review.html", "investigation.html"]
-"kalshi_toolbox.data" = ["depth.html"]
+"kalshi_toolbox.data" = ["depth.html", "tour.html"]
 
 [tool.black]
 line-length = 100

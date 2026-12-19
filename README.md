@@ -4,13 +4,15 @@
 [![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Build a Kalshi bot in Python, test it on simulated markets, and check whether its forecasts beat the prices it paid. Bring your own strategy or start with the two examples. **No account or API key is needed for the demo.**
+Test an idea on fictional Kalshi markets, measure the cost of getting filled and check what the bot actually earned. Bring your own Python strategy or work with an AI assistant.
 
-[Install](#install) · [Solve a fictional case](docs/INVESTIGATION.md) · [Read the report](docs/STRATEGY_REVIEW.md) · [Connect an AI assistant](docs/MCP.md) · [Review risk](#risk-controls)
+**[Try three fictional decisions](docs/start.html)** · [How to open the tour](docs/TOUR.md) · [Install](#install) · [Connect an AI assistant](docs/MCP.md) · [Review risk](#risk-controls)
 
-![Synthetic strategy review showing a profit, a small drawdown, inconclusive forecast improvement and the effect of one cent of extra costs](docs/assets/strategy-review.png)
+On GitHub, open the tour link and select **Download raw file**. Open `start.html` in a browser. It works offline without Python, an account or an API key.
 
-The screenshot uses generated outcomes. Switch bots, inspect the worst drawdown, then move the cost slider to see how much profit survives. No shipped strategy has a promised return.
+[![Fictional order book showing five price levels and a question about how many contracts could fill](docs/assets/toolbox-tour.png)](docs/start.html)
+
+Pick an answer to see the math. Then separate a manual trade from a bot's record and find the loss hidden by a deposit. **Field guide** lets you save each full exercise or print all three explanations.
 
 <p>
   <a href="https://railway.com/deploy/kalshi-ai-trading-bot?referralCode=l-p_-f&amp;utm_medium=integration&amp;utm_source=template&amp;utm_campaign=generic"><img src="https://railway.com/button.svg" alt="Deploy on Railway" height="36"></a>
@@ -21,7 +23,21 @@ The screenshot uses generated outcomes. Switch bots, inspect the worst drawdown,
 
 ## Install
 
-**Trying an unreleased branch?** From that checkout, follow the [development install](#from-a-git-checkout) starting at the virtual environment step. The one-line installer downloads the default branch and may lack the latest commands.
+### Try this preview
+
+Use a separate folder so existing settings, keys and trading records stay untouched. The following commands open a fresh checkout of the preview branch and rebuild the [tour](docs/TOUR.md) with Python 3.12 or newer.
+
+```bash
+git clone --single-branch --branch review/verified-toolkit https://github.com/ryanfrigo/kalshi-ai-trading-bot.git kalshi-toolbox-preview
+cd kalshi-toolbox-preview
+python3.12 -B -S cli.py tour
+```
+
+Open `data/reports/tour.html`. On Windows use `py -3.12` in place of `python3.12`. To build and test a strategy, continue with the [development install](#from-a-git-checkout) inside that folder.
+
+### Install the default branch
+
+The one-line installer downloads `main`. The tour, installation check and HTML reports on this preview branch require the checkout above.
 
 On a Mac or Linux, paste one line into a terminal:
 
@@ -33,23 +49,34 @@ It puts the bot in `~/kalshi-ai-trading-bot` with its own Python environment and
 
 I ran it on macOS and on Ubuntu 24.04. Windows isn't covered: use WSL, the [Railway button](#run-it-on-a-server) or a [git checkout](#from-a-git-checkout).
 
-Then see it work, with no account:
+Run the default branch's simulation without an account.
 
 ```bash
-~/kalshi-ai-trading-bot/bot self-test
-~/kalshi-ai-trading-bot/bot demo --quiet --html
-~/kalshi-ai-trading-bot/bot attribution --demo --html
-~/kalshi-ai-trading-bot/bot quote --price-cents 40 --contracts 10
-~/kalshi-ai-trading-bot/bot depth --demo --html
+~/kalshi-ai-trading-bot/bot demo --quiet
 ```
 
-Open `~/kalshi-ai-trading-bot/data/reports/demo.html` in a browser. The file works offline. The default example uses a deliberately selected seed and 30 snapshots. The signal model gets a noisy reading of each generated probability. It earns $53.41 on a simulated $1,000, yet its forecast improvement interval includes zero. A profitable month can still leave the question open.
+## Explore the preview
+
+### What survives higher costs?
+
+After the [development install](#from-a-git-checkout), run `kalshi-bot demo --quiet --html`. Open `data/reports/demo.html` to [review the two bots](docs/STRATEGY_REVIEW.md).
+
+![Synthetic strategy review showing a profit, a small drawdown, inconclusive forecast improvement and the effect of one cent of extra costs](docs/assets/strategy-review.png)
+
+The screenshot uses generated outcomes. Switch bots, inspect the worst drawdown, then move the cost slider to see how much profit survives. No shipped strategy has a promised return.
+
+<details>
+<summary>How to interpret these fictional outcomes</summary>
+
+The default example uses a deliberately selected seed and 30 snapshots. The signal model gets a noisy reading of each generated probability. It earns $53.41 on a simulated $1,000, yet its forecast improvement interval includes zero. A profitable month can still leave the question open.
 
 The reckless bot asks to buy 100,000 YES contracts at a time. The guards limit size and halt new buys on 19 days. It still loses $537.67 because existing positions remain at risk. Try `--seed 2` for a very different outcome. Both paths are synthetic.
 
+</details>
+
 ### Whose profit is it?
 
-A fictional account earned **$10.28**. How much belongs in the trading journal? Open `data/reports/investigation.html` in the project folder. Inspect a manual order, match a missing receipt and see what higher costs would change. The [five-minute case](docs/INVESTIGATION.md) works offline with no keys.
+A fictional account earned **$10.28**. How much belongs in the trading journal? Run `kalshi-bot attribution --demo --html` and open `data/reports/investigation.html`. Inspect a manual order, match a missing receipt and see what higher costs would change. The [five-minute case](docs/INVESTIGATION.md) works offline with no keys.
 
 ### What if the whole order cannot fill?
 
@@ -103,20 +130,16 @@ Then run the bot. Nothing here places an order:
 
 ### From a git checkout
 
-To change the code, clone it instead. The commands are the same with `python cli.py` in place of the launcher:
+Start in the [preview checkout](#try-this-preview). On macOS or Linux, create a virtual environment and install the toolbox with its development dependencies.
 
 ```bash
-git clone https://github.com/ryanfrigo/kalshi-ai-trading-bot.git
-cd kalshi-ai-trading-bot
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev,mcp]"
 python cli.py self-test
 python cli.py demo --quiet --html
-python cli.py attribution --demo --html
-python cli.py depth --demo --html
 ```
 
-The rest of this page writes commands as `python cli.py ...`; with the installer, type `~/kalshi-ai-trading-bot/bot ...`.
+In the activated environment, `python cli.py ...` and `kalshi-bot ...` use this checkout. Keep the preview offline while evaluating the tools.
 
 ## Build your own bot
 
@@ -184,6 +207,7 @@ Seven runnable scripts live in [`examples/`](examples/):
 
 | Command | What it does |
 |---|---|
+| `tour` | [Three fictional decisions](docs/TOUR.md) with downloadable offline exercises. Run `python cli.py tour` |
 | `self-test` | Check the local installation and bundled examples without keys. Use `--json` for a short diagnostic |
 | `setup` | Configure local keys and test account access with a read-only request |
 | `health` | Check keys, API connection, database |
@@ -358,7 +382,7 @@ Tests marked `live` talk to the real API and stay skipped unless you set `RUN_LI
 
 ## Troubleshooting
 
-Start with `kalshi-bot self-test` or `python cli.py self-test`. It checks Python, required module discovery, three bundled HTML reports, a fictional quote, partial fills and a SQLite rollback in memory. It skips credentials, account state and the network. A pass says nothing about your account or live readiness. If the command is missing, check that you installed the branch you are reading.
+Start with `kalshi-bot self-test` or `python cli.py self-test`. It checks Python, required module discovery, the bundled HTML templates, a fictional quote, partial fills and a SQLite rollback in memory. It skips credentials, account state and the network. A pass says nothing about your account or live readiness. If the command is missing, check that you installed the branch you are reading.
 
 For installation questions, run `self-test --json` with the same launcher. Review this short summary before sharing it. [Contributor diagnostics](CONTRIBUTING.md#bugs-and-questions) explains failure codes and safe reports. Keep health output, logs, screenshots and account details private.
 

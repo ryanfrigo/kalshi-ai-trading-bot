@@ -36,6 +36,7 @@ def _reports() -> bool:
         ("sim", "investigation", "__CASE__"),
         ("data", "depth", "__LADDER__"),
         ("agent", "activity", "__LESSON__"),
+        ("data", "tour", "__TOUR__"),
     ):
         template = assets.joinpath(package).joinpath(name + ".html").read_text(encoding="utf-8")
         if template.count(token) != 1 or not template.rstrip().endswith("</html>"):

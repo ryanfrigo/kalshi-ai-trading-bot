@@ -165,6 +165,7 @@ def test_incomplete_account_lesson_fails_even_when_old_templates_exist(tmp_path,
         ("sim", "review"),
         ("sim", "investigation"),
         ("agent", "activity"),
+        ("data", "tour"),
     ):
         dest = tmp_path / directory / (filename + ".html")
         dest.parent.mkdir(exist_ok=True)

@@ -1,0 +1,526 @@
+<!doctype html>
+<!-- kalshi-toolbox:fictional-tour-v1 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'sha256-__SCRIPT_HASH__'">
+<title>Three checks before you trust a bot · Kalshi toolbox</title>
+<style>
+:root{
+  --ink:#102f29;--deep:#103a30;--green:#05654c;--dim:#50655e;--muted:#465851;
+  --paper:#f5f6ee;--line:#c9d3c6;--card:#fffefa;--lime:#bdf38d;--mint:#cbded2;
+  --gold:#ffda92;--peach:#ffb99a;--brown:#80331e;
+  --mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+  --serif:"Iowan Old Style","Palatino Linotype",Georgia,serif
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.48 "Avenir Next","Segoe UI",Arial,sans-serif;
+  font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+main,header,footer{width:min(1140px,92%);margin:0 auto}
+h1,h2,h3,p,dl,dd,figure,ol{margin:0}
+h1,h2,h3{text-wrap:balance}
+p{text-wrap:pretty}
+button,summary{font:inherit;cursor:pointer;touch-action:manipulation}
+button{min-height:44px;color:inherit;border:0;padding:0;background:none}
+button:focus-visible,summary:focus-visible{outline:3px solid #305ac0;outline-offset:3px}
+[hidden]{display:none!important}
+.sr{position:absolute;width:1px;height:1px;clip-path:inset(50%);white-space:nowrap;overflow:hidden}
+header,footer,.brand,.tools,.option,.tab,.entry,.eyebrow,.nextStep,.guide-head{
+  display:flex;align-items:center;justify-content:space-between;gap:12px}
+.kicker,.tag,.tabs b,.option b,.launch,.code,.num,.price,.quantity,.data,.mark{font-family:var(--mono)}
+.kicker,.tag{font-weight:650;font-size:11px;line-height:1.45;text-transform:uppercase;letter-spacing:.12em}
+header{min-height:72px;border-bottom:1px solid var(--line)}
+.brand{letter-spacing:-.035em;font-weight:700;font-size:18px}
+.brand svg{width:31px;height:31px}
+.brand .kicker{font-size:11px;color:var(--dim);border-left:1px solid var(--line);padding-left:16px}
+.tools button,.link{color:var(--green);font-size:14px;font-weight:650}
+.tools button{padding:3px 6px}
+.tools button:hover,.link:hover,summary:hover{text-decoration:underline;text-underline-offset:4px}
+.welcome{padding:33px 0 27px}
+h1{font:500 clamp(42px,5vw,69px)/1.06 var(--serif);letter-spacing:-.057em}
+.welcome p{margin-top:10px;color:var(--dim);font-size:17px}
+.tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-bottom:22px}
+.tab{border-bottom:2px solid var(--line);padding:10px 0 14px;height:56px;color:var(--dim);
+  font-weight:600;font-size:16px;text-align:left}
+.tab b{font-size:13px;letter-spacing:-.015em;display:grid;place-items:center;
+  height:29px;width:29px;border:1px solid var(--line);border-radius:50%;flex:none}
+.tab span{flex:1}
+.tab[aria-current=step]{border-color:var(--green);color:var(--ink)}
+.tab[aria-current=step] b{background:var(--deep);color:var(--lime);border-color:var(--deep)}
+.tab:hover{border-color:var(--green)}
+.tab i{font:600 12px var(--mono);font-style:normal;color:var(--green)}
+.case{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.08fr);gap:20px;align-items:start}
+.evidence,.test,.recap-row{border-radius:19px;padding:29px 31px;min-width:0}
+.evidence{background:var(--deep);color:white;position:relative;overflow:hidden}
+.eyebrow .kicker{color:var(--lime)}
+.eyebrow .tag{color:var(--mint)}
+.ticket{display:flex;align-items:baseline;gap:12px;margin:20px 0 2px;line-height:1.12}
+.ticket strong{font:600 42px/1.1 var(--mono);letter-spacing:-.05em}
+.ticket .hint{color:var(--mint);font-size:14px}
+.chart{margin:24px 0 15px;border-top:1px dashed #6a8d80;padding-top:18px}
+.columns,.level{display:grid;align-items:center;grid-template-columns:76px 1fr 72px;column-gap:14px}
+.columns .kicker:last-child,.level .quantity{text-align:right}
+.columns{color:var(--mint);margin-bottom:6px}
+.level{min-height:37px;color:white}
+.level .price,.quantity,.entry .data{font-size:15px}
+.rail{height:16px;background:#264d42;border-radius:3px;overflow:hidden}
+.volume{height:100%;background:var(--lime);border-radius:3px}
+.expensive{color:var(--mint)}
+.expensive .volume{background:repeating-linear-gradient(125deg,#8da99d 0 2px,#517166 2px 5px)}
+.cut{border-top:1px dashed var(--gold);margin:14px 0 11px;position:relative}
+.cut span{position:absolute;right:0;bottom:0;transform:translateY(50%);padding-left:9px;background:var(--deep);
+  color:var(--gold);font:600 11px/1.3 var(--mono);letter-spacing:.06em}
+.evidence figcaption,.explain{font-size:14px;color:var(--mint)}
+.evidence figcaption{border-top:1px solid #46695d;padding-top:16px}
+.entry{min-height:67px;border-bottom:1px solid #42695c;padding:10px 0}
+.entry:last-child{border:0}
+.entry .name{font-weight:600}
+.entry small{color:var(--mint);display:block;font-size:13px;margin-top:2px}
+.entry .data{font-size:17px;color:var(--lime)}
+.data.down{color:var(--peach)}
+.data.base{color:white}
+.test,.recap-row{background:var(--card);border:1px solid var(--line)}
+.test .kicker,.recap-row .kicker{color:var(--green)}
+h2{font:500 clamp(30px,3vw,41px)/1.08 var(--serif);letter-spacing:-.045em}
+.test h2{margin:11px 0 10px}
+h2:focus{outline:none}
+.prompt{color:var(--dim);font-size:16px}
+.options{display:grid;gap:9px;margin:22px 0 18px}
+.option{font-weight:600;justify-content:flex-start;gap:13px;background:transparent;padding:10px 13px;
+  border:1px solid var(--line);border-radius:11px;min-height:55px;text-align:left}
+.option b{background:#eaf0e7;border-radius:6px;width:29px;height:29px;display:grid;place-items:center;flex:none;
+  color:var(--green);font-size:13px}
+.option[aria-pressed=false]:hover{border-color:var(--green);background:#f4f8f0}
+.option[aria-pressed=true]{border-color:var(--green);background:#ecf8e5;box-shadow:inset 0 0 0 1px var(--green)}
+.option[aria-pressed=true] b{background:var(--deep);color:var(--lime)}
+.option.try{background:#fff2e9;border-color:#ac5d3f;box-shadow:inset 0 0 0 1px #ac5d3f}
+.option.try b{background:#874128;color:white}
+.mark{font-size:12px;color:var(--green);margin-left:auto}
+.option.try .mark{color:var(--brown)}
+.feedback{margin:5px 0 17px}
+.feedback h3{font-size:16px;color:var(--green);margin-bottom:5px}
+.feedback.try h3{color:var(--brown)}
+.feedback p,.guide-head p,.recap-row p{color:var(--muted);font-size:15px}
+.nextStep{border-top:1px solid var(--line);padding-top:17px;flex-wrap:wrap}
+.nextStep .hint{font-size:14px;color:var(--dim)}
+.primary,.save{font-weight:650;padding:11px 18px;border-radius:10px;font-size:14px}
+.primary{color:white;background:var(--green)}
+.primary:hover{background:var(--deep)}
+.save{border:1px solid #90ac9e;color:var(--green)}
+.save:hover{background:#ecf4e9}
+.guide-head{margin:25px 0 17px;align-items:baseline}
+.guide-head h2{font-size:32px}
+.guide-head p{font-size:14px}
+.guide{display:grid;gap:12px}
+.recap-row{display:grid;gap:22px;align-items:center;grid-template-columns:1.05fr 1.6fr auto;padding:23px 26px}
+.recap-row h3{font:500 25px/1.1 var(--serif);letter-spacing:-.035em;margin:7px 0 2px}
+.recap-row .link{min-height:32px}
+.recap-row .save{width:195px;white-space:nowrap}
+.money{white-space:nowrap}
+.launch{font-size:12px;line-height:1.55;overflow-wrap:anywhere;display:block;margin-top:10px;color:var(--green)}
+.downloads{border-top:1px solid var(--line);margin-top:18px;padding:14px 0;color:var(--dim);font-size:14px}
+.downloads summary{font-weight:650;color:var(--green);padding:9px 0}
+.downloads p{margin-top:9px}
+.code{background:#e8eee3;line-height:1.6;font-size:13px;padding:12px 16px;border-radius:8px;overflow-wrap:anywhere}
+footer{padding:19px 0 32px;margin-top:20px;border-top:1px solid var(--line);font-size:13px;color:var(--dim)}
+footer .kicker{flex:none}
+#toast{font-size:14px;color:var(--green);margin-top:12px}
+#toast:empty{display:none}
+@media(max-width:940px){
+  .evidence,.test{padding:23px}
+  .ticket{gap:8px;display:block}
+  .ticket strong{font-size:36px}
+  .ticket .hint{display:block;margin-top:8px}
+  .tabs{gap:12px}
+  .tab{gap:8px;font-size:15px}
+  .tab i{font-size:11px}
+  .recap-row{grid-template-columns:1fr auto;gap:12px}
+  .recap-row>p{grid-row:2;grid-column:1/-1}
+  .guide-head{flex-wrap:wrap}
+}
+@media(max-width:760px){
+  .welcome{padding:24px 0 15px}
+  h1{font-size:clamp(37px,7.1vw,50px)}
+  .welcome p{font-size:15px}
+  .case{grid-template-columns:1fr;gap:16px}
+  .tab{font-size:14px}
+  .tab i{display:none}
+  .evidence{padding:22px}
+  .ticket{display:flex;flex-wrap:wrap;margin-top:12px}
+  .ticket strong{font-size:32px}
+  .chart{margin:17px 0 10px;padding-top:12px}
+  .columns{margin:0}
+  .level{min-height:32px}
+  .ticket .hint{margin:0}
+  .entry{min-height:58px}
+  .evidence figcaption{padding-top:12px}
+  .guide-head{margin-top:10px}
+  footer{flex-wrap:wrap}
+}
+@media(max-width:560px){
+  header{min-height:62px}
+  .brand{gap:7px;font-size:16px}
+  .brand svg{width:26px}
+  .brand .kicker{display:none}
+  .tools{gap:6px}
+  .tools button{font-size:13px}
+  .tab{display:grid;gap:3px;place-content:center;text-align:center;height:69px;
+    justify-items:center;font-size:13px;padding:7px 0 12px}
+  .tab b{font-size:11px;width:24px;height:24px}
+  .tabs{gap:7px;margin-bottom:15px}
+  .kicker,.tag{font-size:10px}
+  .evidence,.test,.recap-row{padding:18px;border-radius:15px}
+  .ticket strong{font-size:29px}
+  .entry .data{font-size:15px}
+  .columns,.level{grid-template-columns:62px 1fr 62px;column-gap:10px}
+  .level .price,.quantity{font-size:14px}
+  .rail{height:13px}
+  .prompt,.option{font-size:15px}
+  .option{gap:9px;padding:9px 11px}
+  .mark{font-size:11px}
+  .recap-row{display:block}
+  .recap-row>p{margin:10px 0 14px}
+  .recap-row .save{width:100%}
+  .nextStep .primary{flex-grow:1}
+  .nextStep .hint{font-size:13px}
+}
+@media(max-width:370px){
+  header{gap:4px}
+  .brand{font-size:15px}
+  .tools button{font-size:12px;padding-inline:3px}
+  .welcome{padding-top:18px}
+  .tab{font-size:12px}
+  .evidence,.test,.recap-row{padding:15px}
+  .ticket .hint{font-size:13px}
+  .entry .name{font-size:14px}
+  .entry small{font-size:12px}
+  .option .mark{font-size:10px}
+}
+@media screen and (max-width:760px){
+  .test{display:contents}
+  .startQ{order:-1}
+  .respond{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px}
+  .options{margin-top:0}
+  .startQ .kicker{display:none}
+  .startQ h2{margin:0 0 7px}
+  .case{gap:13px}
+  .ticket .hint{font-size:14px}
+}
+@media screen and (max-width:560px){
+  .welcome p{display:none}
+  .welcome h1{font-size:clamp(30px,7.6vw,42px)}
+  .welcome{padding:17px 0 7px}
+  .tabs{margin-bottom:18px}
+  .startQ h2{font-size:26px}
+}
+@media print{
+  @page{size:A4;margin:15mm}
+  body{background:white}
+  main,header,footer{width:100%}
+  header{min-height:48px}
+  .tools,.tabs,.case,.downloads,.save,.recap-row .link,.guide-head button,.guide-head p,#toast{display:none}
+  #recap[hidden],#recap{display:block!important}
+  .welcome{padding:20px 0}
+  h1{font-size:40px}
+  .recap-row{display:block;break-inside:avoid}
+  .recap-row>p{margin-top:13px}
+  .guide-head{margin:8px 0 16px}
+  footer{display:block}
+  footer .kicker{display:block;margin-top:8px}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
+      <rect x="1" y="1" width="30" height="30" rx="8" fill="#103a30"/>
+      <path d="M9 23V15m7 8V9m7 14V12" stroke="#bef58f" stroke-width="3.7"/>
+    </svg>
+    Kalshi toolbox <span class="kicker">First run</span>
+  </div>
+  <div class="tools"><button id="restart">Restart</button><button id="all">Field guide</button></div>
+</header>
+<main>
+  <div class="welcome">
+    <h1>Three checks before you trust a bot.</h1>
+    <p>Read the evidence, make a call and see the math. Each case uses a separate fictional example.</p>
+  </div>
+  <noscript>Open this local file in a browser with JavaScript enabled to try the exercises. The examples are fictional.</noscript>
+  <nav aria-label="Switch case" class="tabs">
+    <button class="tab" data-case="0"><b>01</b><span>Order book</span><i></i></button>
+    <button class="tab" data-case="1"><b>02</b><span>Ownership</span><i></i></button>
+    <button class="tab" data-case="2"><b>03</b><span>Cash flows</span><i></i></button>
+  </nav>
+  <section id="caseView" class="case" hidden aria-labelledby="question">
+    <figure class="evidence">
+      <div class="eyebrow"><span class="kicker" id="kind"></span><span class="tag">Fictional</span></div>
+      <div class="ticket"><strong id="headline"></strong><span id="metric" class="hint"></span></div>
+      <div class="chart" id="chart"></div>
+      <figcaption id="caption"></figcaption>
+    </figure>
+    <div class="test">
+      <div class="startQ">
+        <div class="kicker" id="number"></div>
+        <h2 id="question" tabindex="-1" aria-describedby="prompt headline metric chart caption"></h2>
+        <p id="prompt" class="prompt"></p>
+      </div>
+      <div class="respond">
+        <div class="options" id="options" role="group" aria-labelledby="question"></div>
+        <div class="feedback" id="feedback" role="status" aria-live="polite" aria-atomic="true" hidden>
+          <h3 id="answer"></h3>
+          <p id="why"></p>
+        </div>
+        <div class="nextStep">
+          <button class="link" id="show">Show the math</button>
+          <button class="primary" id="next">Next case →</button>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section id="recap" hidden aria-labelledby="guide-title">
+    <div class="guide-head">
+      <h2 id="guide-title" tabindex="-1">Field guide</h2>
+      <p>Save any exercise as a standalone HTML file. Open it in a browser.</p>
+      <button id="print" class="link">Print guide</button>
+    </div>
+    <div class="guide" id="guide"></div>
+    <p id="toast" role="status"></p>
+    <details class="downloads">
+      <summary>Run the examples from a checkout</summary>
+      <p>Use Python 3.12 or newer from the repository root. The three commands above work with just the standard library. Each writes a separate exercise under <span class="num">data/reports/</span>.</p>
+      <p>To regenerate this tour, run the following command.</p>
+      <p class="code">python3.12 -B -S cli.py tour</p>
+      <p>On Windows, replace <span class="num">python3.12</span> with <span class="num">py -3.12</span>. Keep private records out of the examples.</p>
+    </details>
+  </section>
+</main>
+<footer>
+  <p>Fictional examples for learning. No account access, orders or performance claims.</p>
+  <span class="kicker">Offline · No tracking</span>
+</footer>
+<script>
+"use strict";
+const course = __TOUR__;
+const by = id => document.getElementById(id);
+const put = (id, text) => { by(id).textContent = text; };
+const cents = price => (100 * Number(price)).toFixed(2).replace(/\.00$/, "") + "¢";
+const money = (n, places = 2, signed = true) =>
+  (n < 0 ? "−" : signed && n > 0 ? "+" : "") + "$" + Math.abs(n).toFixed(places);
+function make(type, text = "", className = "") {
+  const node = document.createElement(type);
+  node.className = className;
+  node.textContent = text;
+  return node;
+}
+function explain(node, text) {
+  node.replaceChildren();
+  for (const part of text.split(/([+−]?\$\d+(?:\.\d+)?)/)) {
+    node.append(part.includes("$") ? make("span", part, "money") : part);
+  }
+}
+function button(label, className, callback) {
+  const node = make("button", label, className);
+  node.addEventListener("click", callback);
+  return node;
+}
+
+const depth = course.depth;
+const topSize = depth.levels[0].visible;
+const limit = cents(depth.limit_dollars);
+const order = Number(depth.contracts);
+const linked = money(course.subtotal / 100);
+const whole = money(course.account / 100);
+const beacon = money(course.markets.find(row => row.id === "BEACON").net_cents / 100);
+const cash = course.cash.map(Number), flows = course.flows.map(Number);
+const change = money(cash.at(-1) - cash[0], 3);
+const net = money(Number(course.net), 3);
+const cases = [
+  {
+    kind:"YES order book", headline:order + " YES", metric:"at " + limit + " or less",
+    caption:"Each bar shows the contracts offered at that price. Shaded rows cost more than your limit.",
+    question:"How many contracts could fill?",
+    prompt:"Start with the lowest ask and move up the book. Assume the displayed quantities stay available.",
+    options:[topSize + " contracts", depth.filled + " contracts", depth.contracts + " contracts"],
+    hints:["That covers the first price only. Check the next two asks as well.", "",
+      "The order asks for ten. Some offers are above the price limit."],
+    answer:1, takeaway:"Check the available size",
+    why:depth.levels.filter(r => Number(r.taken)).map(r => r.taken).join(" + ") +
+      " = " + depth.filled + " contracts at or below " + limit + ". The remaining " + depth.remaining +
+      " cannot fill at this limit. In a real book, depth can change before an order arrives.",
+    file:"book-lab.html", action:"Save book lab", command:"depth --demo --html"
+  },
+  {
+    kind:"Settlement receipts", headline:whole, metric:"whole account · after fees",
+    caption:"A phone order and a journal order share the ferry settlement. Only two settlements have complete journal coverage.",
+    question:"What belongs in the matched subtotal?",
+    prompt:"Include only settlements linked entirely to the journal. Keep mixed activity separate.",
+    options:[linked, whole, beacon],
+    hints:["", "This includes the mixed ferry settlement. The journal cannot claim all of it.",
+      "That is the beacon gain. The journal also covered a loss."],
+    answer:0, takeaway:"Keep mixed activity separate",
+    why:"Train and beacon together net " + linked + ". The account earned " + whole +
+      " including the mixed ferry result. The matched subtotal alone cannot establish the strategy’s return.",
+    file:"investigation.html", action:"Save investigation", command:"attribution --demo --html"
+  },
+  {
+    kind:"Cash statement", headline:change, metric:"cash change · 36 hours",
+    caption:"There were no contracts left open at either end. Fees, rebates and other account activity are already in cash.",
+    question:"Did the account gain or lose?",
+    prompt:"Remove the net transfers once. The opening and closing balances are both in dollars.",
+    options:["Gained " + change.slice(1), "Broke even", "Lost " + net.slice(1)],
+    hints:["The cash balance includes a deposit and a withdrawal.",
+      "Compare the change in cash with the net deposit. They differ slightly.",""],
+    answer:2, takeaway:"Remove external transfers",
+    why:"The " + money(flows[0], 2, false) + " deposit and " + money(-flows[1], 2, false) +
+      " withdrawal added " + money(flows[0] + flows[1], 2, false) + ". Subtract that from " +
+      change + " to get " + net + ". The higher balance hides an 8.5-cent loss.",
+    file:"account-replay.html", action:"Save cash replay", command:"equity --demo-ledger --html"
+  }
+];
+function drawBook() {
+  const head = make("div", "", "columns");
+  for (const title of ["Ask", "Depth", "Size"]) head.append(make("span", title, "kicker"));
+  by("chart").append(head);
+  const largest = Math.max(...depth.levels.map(row => Number(row.visible)));
+  let crossed = false;
+  for (const row of depth.levels) {
+    if (row.above_limit && !crossed) {
+      crossed = true;
+      const split = make("div", "", "cut");
+      split.append(make("span", limit + " LIMIT"));
+      by("chart").append(split);
+    }
+    const level = make("div", "", row.above_limit ? "level expensive" : "level");
+    const rail = make("div", "", "rail");
+    const volume = make("div", "", "volume");
+    volume.style.width = (100 * Number(row.visible) / largest) + "%";
+    rail.append(volume);
+    level.append(make("span", cents(row.ask_dollars), "price"), rail,
+      make("span", row.visible, "quantity"));
+    by("chart").append(level);
+  }
+}
+function entry(name, source, amount, tone = "") {
+  const row = make("div", "", "entry");
+  const label = make("div", name, "name");
+  label.append(make("small", source));
+  row.append(label, make("span", amount, "data " + tone));
+  by("chart").append(row);
+}
+function drawEvidence(i) {
+  const item = cases[i];
+  for (const id of ["kind", "headline", "metric", "caption"]) put(id, item[id]);
+  by("chart").replaceChildren();
+  if (i === 0) drawBook();
+  else if (i === 1) {
+    for (const row of course.markets) {
+      const label = row.id[0] + row.id.slice(1).toLowerCase();
+      const source = course.matched.includes(row.id) ? "Journal only" : "Manual + journal";
+      entry(label, source, money(row.net_cents / 100), row.net_cents < 0 ? "down" : "");
+    }
+  } else {
+    entry("Opening cash", "Jan 1 · 00:00 UTC", money(cash[0], 2, false), "base");
+    entry("Deposit", "After Jan 1 · 12:00 UTC", money(flows[0]));
+    entry("Withdrawal", "After Jan 2 · 00:00 UTC", money(flows[1]), "down");
+    entry("Closing cash", "Jan 2 · 12:00 UTC", money(cash.at(-1), 3, false), "base");
+  }
+}
+
+let current = 0;
+const attempts = cases.map(() => null);
+const tabs = [...document.querySelectorAll(".tab")];
+function markTabs() {
+  tabs.forEach((tab, i) => {
+    if (i === current) tab.setAttribute("aria-current", "step");
+    else tab.removeAttribute("aria-current");
+    const answer = attempts[i];
+    tab.querySelector("i").textContent = answer === null ? "" :
+      answer === cases[i].answer ? "✓ Solved" : answer === -1 ? "Reviewed" : "Retry";
+  });
+}
+function answer(selected, reveal = true) {
+  attempts[current] = selected;
+  const item = cases[current];
+  const correct = selected === item.answer;
+  const retry = selected !== null && selected !== -1 && !correct;
+  [...by("options").children].forEach((option, i) => {
+    option.setAttribute("aria-pressed", String(i === selected));
+    option.classList.toggle("try", i === selected && retry);
+    option.lastChild.textContent = i === selected ? (correct ? "✓" : "Try again") : "";
+  });
+  by("feedback").hidden = selected === null;
+  by("feedback").classList.toggle("try", retry);
+  put("answer", retry ? "Check the evidence" : correct ? "That’s right" : "Worked answer");
+  explain(by("why"), retry ? item.hints[selected] : item.why);
+  by("show").hidden = correct;
+  put("show", selected === -1 ? "Hide the math" : "Show the math");
+  markTabs();
+  if (reveal && selected !== null) by("feedback").scrollIntoView({block:"nearest"});
+}
+function go(i, move = true) {
+  current = i;
+  const recap = i === cases.length;
+  by("caseView").hidden = recap;
+  by("recap").hidden = !recap;
+  put("toast", "");
+  if (recap) {
+    markTabs();
+    by("guide-title").focus({preventScroll:true});
+  } else {
+    drawEvidence(i);
+    const item = cases[i];
+    put("number", "Decision 0" + (i + 1) + " of 03");
+    put("question", item.question);
+    put("prompt", item.prompt);
+    put("next", i === cases.length - 1 ? "Field guide →" : "Next case →");
+    by("options").replaceChildren();
+    item.options.forEach((label, n) => {
+      const choice = button("", "option", () => answer(n));
+      choice.append(make("b", "ABC"[n]), make("span", label), make("span", "", "mark"));
+      by("options").append(choice);
+    });
+    answer(attempts[i], false);
+    if (move) by("question").focus({preventScroll:true});
+  }
+  if (move) document.querySelector(".tabs").scrollIntoView({block:"nearest"});
+}
+tabs.forEach((tab, i) => tab.addEventListener("click", () => go(i)));
+by("show").addEventListener("click", () => answer(attempts[current] === -1 ? null : -1));
+by("next").addEventListener("click", () => go(current + 1));
+by("all").addEventListener("click", () => go(cases.length));
+by("restart").addEventListener("click", () => {
+  attempts.fill(null);
+  document.querySelector(".downloads").open = false;
+  go(0);
+  window.scrollTo(0, 0);
+});
+by("print").addEventListener("click", () => window.print());
+function save(item) {
+  const content = new Blob([course.downloads[item.file]], {type:"text/html;charset=utf-8"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(content);
+  a.download = item.file;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  put("toast", "Look for " + item.file + " in your downloads. Open it locally in your browser.");
+}
+cases.forEach((item, i) => {
+  const row = make("article", "", "recap-row");
+  const label = make("div");
+  label.append(make("div", "0" + (i + 1) + " · " + item.kind, "kicker"),
+    make("h3", item.takeaway), button("Revisit case", "link", () => go(i)));
+  const note = make("p");
+  explain(note, item.why);
+  note.append(make("code", "python3.12 -B -S cli.py " + item.command, "launch"));
+  row.append(label, note, button(item.action + " ↓", "save", () => save(item)));
+  by("guide").append(row);
+});
+go(0, false);
+</script>
+</body>
+</html>

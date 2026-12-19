@@ -28,6 +28,8 @@ The suite needs no credentials. Tests marked `live` reach the real Kalshi API an
 
 Try the [fictional account exercise](docs/INVESTIGATION.md#contributor-exercise). It uses real reconciliation functions with invented receipts. Run `python -m pytest -q tests/test_investigation.py` to check the worked example. No keys or network access are needed.
 
+The [tour](docs/TOUR.md#updating-the-exercises) bundles three fictional exercises. If you change any of them, regenerate the handout and include it with your patch. Never use a real account as a fixture.
+
 ## Rules for a pull request
 
 1. One change per pull request. Keep the diff small.
@@ -47,7 +49,7 @@ Exit code 0 means the six checks passed. Exit code 1 means at least one failed. 
 | --- | --- |
 | `python` | Use a Python 3.12 or newer virtual environment. |
 | `dependencies` | Run `python -m pip check` or `uv pip check` in that environment. The offline check discovers modules without importing or checking versions. |
-| `reports` | Reinstall from a clean checkout. All three HTML templates must ship in the wheel. |
+| `reports` | Reinstall from a clean checkout. All bundled HTML templates must ship in the wheel. |
 | `quote` or `receipt` | Keep trading paused. Try a fresh installation and report the failing fictional check. |
 | `sqlite` | Check that the interpreter includes SQLite. The test uses an in-memory database and never opens the trading database. |
 
