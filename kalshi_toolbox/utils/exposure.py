@@ -9,6 +9,7 @@ from kalshi_toolbox.utils.order_evidence import (
     position_size,
     require_primary,
 )
+from kalshi_toolbox.utils.pagination import fetch_all_pages
 
 
 def matches_market(row: dict, ticker: str) -> bool:
@@ -107,3 +108,32 @@ def resting_cost(row: dict) -> tuple[Decimal, Decimal]:
         raise ValueError("conflicting price legs")
     limit = {"yes": yes, "no": no}.get(outcome)
     return size, context.multiply(size, limit if limit is not None else Decimal(1))
+
+
+async def available_to_sell(client, ticker: str, side: str) -> Decimal:
+    """Held contracts less every open order that could consume the same side.
+
+    A buy on the opposite leg and a sale of the held leg are equivalent.
+    This snapshot cannot determine who owns the position or reserve a lot.
+    """
+    against = {"yes": "no", "no": "yes"}[side.lower()]
+    held = await client._held_on_side(ticker, side)
+    if type(held) not in (int, float, Decimal):
+        raise ValueError("Unverified holding")
+    net = fixed_count(str(held))
+    rows = await fetch_all_pages(
+        client.get_orders, "orders", page_size=None, ticker=ticker, status="resting"
+    )
+    seen = set()
+    context = money_math()
+    for row in rows:
+        if not matches_market(row, ticker):
+            continue
+        oid = identifier(row.get("order_id"))
+        if oid in seen:
+            raise ValueError("Repeated resting order")
+        seen.add(oid)
+        size, _ = resting_cost(row)
+        if direction(row) == against:
+            net = context.subtract(net, size)
+    return net

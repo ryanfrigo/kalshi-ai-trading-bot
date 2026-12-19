@@ -100,6 +100,7 @@ async def test_partial_resting_exposure_and_sellable_inventory(host):
     position = {"ticker": "M", "position_fp": "-1.99", "market_exposure_dollars": "1.233333"}
     order = {
         "ticker": "M",
+        "order_id": "o1",
         "remaining_count_fp": "0.11",
         "outcome_side": "yes",
         "initial_count_fp": "1.21",

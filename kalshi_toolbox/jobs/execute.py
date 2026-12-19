@@ -24,7 +24,7 @@ from kalshi_toolbox.utils.exit_receipts import (
     PENDING_EXIT_PREFIX, ExitIntent, ExitReceipt, contracts, direct_exit,
 )
 from kalshi_toolbox.utils.fees import affordable_contracts
-from kalshi_toolbox.utils.exposure import matches_market, position_for, resting_terms
+from kalshi_toolbox.utils.exposure import available_to_sell, matches_market, position_for, resting_terms
 from kalshi_toolbox.utils.order_evidence import (
     direction, find_order_by_request, identifier, position_size, side_limit,
     verify_identity, verify_progress, verify_quantity,
@@ -336,27 +336,7 @@ async def _sellable_contracts(kalshi_client: KalshiClient, ticker: str,
     """
     logger = get_trading_logger("sellable_guard")
     try:
-        if side.lower() not in ("yes", "no"):
-            return None
-        held = await kalshi_client._held_on_side(ticker, side)
-        if type(held) not in (int, float, Decimal) or not math.isfinite(held) or held < 0:
-            logger.error("Exit blocked because the holding could not be verified.")
-            return None
-        orders = await fetch_all_pages(
-            kalshi_client.get_orders, "orders", page_size=None, ticker=ticker, status="resting"
-        )
-        against = "no" if side.lower() == "yes" else "yes"
-        resting = Decimal(0)
-        context = money_math()
-        for order in orders:
-            if not matches_market(order, ticker):
-                continue
-            outcome, left = resting_terms(order)
-            if outcome is None:
-                raise ValueError("missing order direction")
-            if outcome == against:
-                resting = context.add(resting, left)
-        net = context.subtract(Decimal(str(held)), resting)
+        net = await available_to_sell(kalshi_client, ticker, side)
         # The compatibility return type is float. A reservation must never
         # disappear when that value is converted back for submission.
         as_float = float(net)

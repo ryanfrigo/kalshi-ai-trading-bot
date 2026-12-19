@@ -164,8 +164,8 @@ def test_db_above_held_caps_sell_at_held(tmp_path):
 
 @pytest.mark.parametrize("rest", [
     _rest_sell("PH-1", "yes", 10),                                           # documented
-    {"ticker": "PH-1", "book_side": "ask", "remaining_count_fp": "10.00"},   # book_side only
-    {"ticker": "PH-1", "side": "yes", "action": "sell", "remaining_count": 10},  # legacy
+    {"ticker": "PH-1", "order_id": "r2", "book_side": "ask", "remaining_count_fp": "10.00"},   # book_side only
+    {"ticker": "PH-1", "order_id": "r3", "side": "yes", "action": "sell", "remaining_count": 10},  # legacy
 ], ids=["outcome_side", "book_side", "legacy-side-action"])
 def test_resting_sell_on_book_blocks_a_second_sell(tmp_path, rest):
     client = FakeKalshi(resting=[rest])
@@ -175,7 +175,7 @@ def test_resting_sell_on_book_blocks_a_second_sell(tmp_path, rest):
 
 def test_resting_buy_no_counts_against_a_yes_holding(tmp_path):
     # buy-no is outcome_side 'no' like sell-yes; Kalshi nets it against our YES
-    client = FakeKalshi(fill=0, resting=[{"ticker": "PH-1", "outcome_side": "no",
+    client = FakeKalshi(fill=0, resting=[{"ticker": "PH-1", "order_id": "r4", "outcome_side": "no",
                                           "remaining_count_fp": "4.00"}])
     _sell(tmp_path, client)
     assert client.sent == [6]
@@ -185,7 +185,7 @@ def test_resting_orders_for_our_own_outcome_do_not_block(tmp_path):
     # buy-yes / sell-no are positioned for YES: they add to, never sell, our YES
     client = FakeKalshi(fill=0, resting=[
         _rest_sell("PH-1", "no", 5),
-        {"ticker": "PH-1", "outcome_side": "yes", "book_side": "bid",
+        {"ticker": "PH-1", "order_id": "r5", "outcome_side": "yes", "book_side": "bid",
          "remaining_count_fp": "5.00"},
         _rest_sell("OTHER-1", "yes", 10)])
     _sell(tmp_path, client)
@@ -197,9 +197,9 @@ def test_no_holding_nets_only_orders_positioned_for_yes(tmp_path):
     # buy-no and sell-yes ('no') are for our NO and must not reduce the sell.
     client = FakeKalshi(fill=0, resting=[
         _rest_sell("PH-1", "no", 3),                                      # sell-no
-        {"ticker": "PH-1", "outcome_side": "yes", "remaining_count_fp": "1.00"},  # buy-yes
-        {"ticker": "PH-1", "outcome_side": "no", "remaining_count_fp": "5.00"},   # buy-no
-        _rest_sell("PH-1", "yes", 5)])                                    # sell-yes
+        {"ticker": "PH-1", "order_id": "r6", "outcome_side": "yes", "remaining_count_fp": "1.00"},  # buy-yes
+        {"ticker": "PH-1", "order_id": "r7", "outcome_side": "no", "remaining_count_fp": "5.00"},   # buy-no
+        dict(_rest_sell("PH-1", "yes", 5), order_id="last")])                                    # sell-yes
     # The real held read: v2 reports 10 NO as a signed position_fp of -10.
     from kalshi_toolbox.clients.kalshi_client import KalshiClient
 
@@ -226,8 +226,8 @@ def test_unreadable_resting_order_logs_the_missing_fields(tmp_path, capsys, capl
     FakeKalshi(positions_fail=True),
     FakeKalshi(orders_fail=True),
     FakeKalshi(held=0.0),
-    FakeKalshi(resting=[{"ticker": "PH-1", "outcome_side": "no"}]),             # no count
-    FakeKalshi(resting=[{"ticker": "PH-1", "remaining_count_fp": "1.00"}]),     # no side
+    FakeKalshi(resting=[{"ticker": "PH-1", "order_id": "r8", "outcome_side": "no"}]),             # no count
+    FakeKalshi(resting=[{"ticker": "PH-1", "order_id": "r9", "remaining_count_fp": "1.00"}]),     # no side
 ], ids=["positions-read-fails", "orders-read-fails", "nothing-held",
         "unreadable-remaining", "unreadable-side"])
 def test_unconfirmable_exchange_state_sends_nothing(tmp_path, client):

@@ -294,7 +294,7 @@ def test_the_client_closes_on_every_path(run):
 # ---- never past the holding: a second run can't open the other side ----
 
 def _sell_yes(n, ticker="A"):
-    return {"ticker": ticker, "outcome_side": "no", "remaining_count_fp": n}
+    return {"ticker": ticker, "order_id": "s1", "outcome_side": "no", "remaining_count_fp": n}
 
 
 def test_resting_sells_shrink_the_sell_to_what_is_left(run):
@@ -331,13 +331,13 @@ def test_resting_orders_past_the_holding_send_nothing(run):
 
 
 def test_a_resting_order_on_our_own_side_takes_nothing_off(run):
-    Fake.resting = {"A": [{"ticker": "A", "outcome_side": "yes", "remaining_count_fp": "3.00"}]}
+    Fake.resting = {"A": [{"ticker": "A", "order_id": "r1", "outcome_side": "yes", "remaining_count_fp": "3.00"}]}
     run(_rows(("A", "5.00")))
     assert Fake.placed[0]["count"] == 5.0
 
 
 def test_a_short_side_holding_nets_the_opposite_orders(run):
-    Fake.resting = {"A": [{"ticker": "A", "outcome_side": "yes", "remaining_count_fp": "1.00"}]}
+    Fake.resting = {"A": [{"ticker": "A", "order_id": "r1", "outcome_side": "yes", "remaining_count_fp": "1.00"}]}
     run(_rows(("A", "-3.00")))
     assert (Fake.placed[0]["side"], Fake.placed[0]["count"]) == ("no", 2.0)
 
@@ -350,8 +350,8 @@ def test_held_smaller_than_the_list_said_caps_the_sell(run):
 
 @pytest.mark.parametrize("reply", [
     {}, {"orders": None}, RuntimeError("503"),
-    [{"ticker": "BAD", "remaining_count_fp": "1.00"}],
-    [{"ticker": "BAD", "outcome_side": "no", "remaining_count_fp": "abc"}],
+    [{"ticker": "BAD", "order_id": "bad", "remaining_count_fp": "1.00"}],
+    [{"ticker": "BAD", "order_id": "bad", "outcome_side": "no", "remaining_count_fp": "abc"}],
     {"orders": [_sell_yes("0.00", "BAD")] * 100, "cursor": "more"},
 ])
 def test_resting_orders_it_cant_read_send_nothing_for_that_position(run, reply):

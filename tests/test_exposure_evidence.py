@@ -173,6 +173,7 @@ async def test_matching_aliases_economic_direction_and_fractional_reservations()
         orders=[
             {
                 "ticker": "M",
+                "order_id": "o1",
                 "book_side": "ask",
                 "outcome_side": "no",
                 "remaining_count_fp": "3.00",
@@ -183,7 +184,7 @@ async def test_matching_aliases_economic_direction_and_fractional_reservations()
                 "fill_count_fp": "1.00",
                 "status": "resting",
             },
-            {"ticker": "M", "book_side": "bid", "remaining_count_fp": "0.12"},
+            {"ticker": "M", "order_id": "o2", "book_side": "bid", "remaining_count_fp": "0.12"},
         ],
     )
     # Cost 600.1 cents plus a 225 cent sale-direction commitment, then

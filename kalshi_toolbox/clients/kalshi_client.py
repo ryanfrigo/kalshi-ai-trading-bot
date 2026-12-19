@@ -667,6 +667,7 @@ class KalshiClient(TradingLoggerMixin):
         no_price: Optional[int] = None,
         expiration_ts: Optional[int] = None,
         *,
+        reduce_only: bool = False,
         guarded_quote: Optional[MarketQuote] = None,
     ) -> Dict[str, Any]:
         """
@@ -682,6 +683,8 @@ class KalshiClient(TradingLoggerMixin):
             yes_price: Yes price in cents (for limit orders)
             no_price: No price in cents (for limit orders)
             expiration_ts: Order expiration timestamp
+            reduce_only: Explicit sell with no expiry. Recheck the holding net of
+                resting commitments and require a price-bounded IOC on the wire.
             guarded_quote: Local quote check for the guarded helpers. Never serialized.
         
         Returns:
@@ -689,14 +692,21 @@ class KalshiClient(TradingLoggerMixin):
         """
         if run_blocks_write():
             raise KalshiOrderBlocked("The current bot run forbids orders")
+        if type(reduce_only) is not bool or (
+            reduce_only and (not isinstance(action, str) or action.lower() != "sell"
+                             or expiration_ts is not None)
+        ):
+            raise KalshiOrderBlocked("Invalid reduction request")
         if (not isinstance(client_order_id, str) or not client_order_id.strip()
                 or client_order_id != client_order_id.strip()):
             raise KalshiAPIError("A stable client order ID is required")
         payload = build_order_v2_payload(
             ticker, client_order_id, side, action, count, type_,
-            yes_price, no_price, expiration_ts,
+            yes_price, no_price, expiration_ts, reduce_only=reduce_only,
         )
-        reduce_only = False
+        requested_reduction = reduce_only
+        if requested_reduction and Decimal(payload["count"]) != Decimal(str(count)):
+            raise KalshiOrderBlocked("Unsupported reduction precision")
         # --- risk governor gate ---
         # Every order passes the risk governor: daily-loss / drawdown halts and
         # the single-position cap. A limit breach always blocks, and so does a
@@ -736,11 +746,11 @@ class KalshiClient(TradingLoggerMixin):
                 limit_only = bool(decision.reasons) and all(
                     r.startswith(("DAILY_LOSS:", "DRAWDOWN:")) for r in decision.reasons)
                 if limit_only and decision.current_equity_cents > 0 and action.lower() == "sell":
-                    held = await self._held_on_side(ticker, side)
-                    # Compare what is actually sent (count at 2dp, as the payload
-                    # serializes it) to held rounded DOWN to 2dp, never up.
-                    if self._within_held(count, held):
-                        # held is not net of resting orders; reduce_only is the backstop.
+                    # Explicit closes get the stricter net check below, under
+                    # a limit halt as well as during normal operation.
+                    if requested_reduction or self._within_held(
+                        count, await self._held_on_side(ticker, side)
+                    ):
                         gate_error = None
                         reduce_only = True
             else:
@@ -757,6 +767,12 @@ class KalshiClient(TradingLoggerMixin):
                     cap_cents = decision.current_equity_cents * Fraction(str(configured)) / 100
                     if cost_cents > cap_cents:
                         gate_error = "POSITION_CAP"
+            if requested_reduction and not gate_error:
+                from kalshi_toolbox.utils.exposure import available_to_sell
+
+                available = await available_to_sell(self, ticker, side)
+                if not self._within_held(count, available):
+                    gate_error = "EXIT_QUANTITY_CHANGED"
         except Exception:
             gate_error = "RISK_GATE_UNAVAILABLE"
             try:
@@ -765,7 +781,7 @@ class KalshiClient(TradingLoggerMixin):
                 pass
         if gate_error:
             raise KalshiOrderBlocked(gate_error)
-        if reduce_only:
+        if reduce_only and not requested_reduction:
             payload = build_order_v2_payload(
                 ticker, client_order_id, side, action, count, type_,
                 yes_price, no_price, expiration_ts, reduce_only=True,
@@ -782,8 +798,7 @@ class KalshiClient(TradingLoggerMixin):
         if isinstance(resp, dict) and "order" not in resp:
             resp = {"order": resp, **resp}
         if reduce_only and isinstance(resp, dict):
-            # The halt-exempt sell went out IOC: any unfilled remainder is already
-            # cancelled. Callers that record a close must read fill_count.
+            # This flag describes the submitted terms. Check fill_count separately.
             resp["reduce_only_ioc"] = True
         return resp
     

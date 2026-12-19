@@ -100,7 +100,7 @@ def test_orders_on_the_held_side_are_not_subtracted(fields):
 
 def test_a_no_holding_subtracts_orders_positioned_for_yes():
     body = {"orders": [order(outcome_side="yes"),
-                       order(outcome_side="no", remaining_count_fp="5.00")]}
+                       order(order_id="o2", outcome_side="no", remaining_count_fp="5.00")]}
     assert sellable(client(held=10.0, body=body), side="NO") == 7.0
 
 
@@ -142,20 +142,20 @@ def test_unreadable_or_negative_remaining_blocks_the_exit(remaining):
 
 def test_decimal_holding_and_fractional_reservations_net_exactly():
     body = {"orders": [order(outcome_side="no", remaining_count_fp="0.10"),
-                       order(book_side="ask", remaining_count_fp="0.20")]}
+                       order(order_id="o2", book_side="ask", remaining_count_fp="0.20")]}
     assert sellable(client(held=Decimal("0.30"), body=body)) == 0.0
 
 
 def test_resting_orders_can_leave_nothing_sellable():
     body = {"orders": [order(outcome_side="no", remaining_count_fp="6"),
-                       order(book_side="ask", remaining_count_fp="4")]}
+                       order(order_id="o2", book_side="ask", remaining_count_fp="4")]}
     assert sellable(client(held=10.0, body=body)) == 0.0
 
 
 def test_an_uppercase_yes_side_from_the_db_still_nets_no_orders():
     # Position rows store side as "YES"/"NO"; the guard must lower-case it.
     body = {"orders": [order(outcome_side="no"),
-                       order(outcome_side="yes", remaining_count_fp="5.00")]}
+                       order(order_id="o2", outcome_side="yes", remaining_count_fp="5.00")]}
     assert sellable(client(held=10.0, body=body), side="YES") == 7.0
 
 
