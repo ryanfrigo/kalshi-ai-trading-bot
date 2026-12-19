@@ -50,6 +50,8 @@ The receipt and fill tables preserve decimal text. The older trade log stores ap
 
 ## What a restart can verify
 
+**Earlier exits with a stored ID only.** Before shrinking a position or clearing the last hold, the tracker checks order details on both sides of its [recent](https://docs.kalshi.com/api-reference/portfolio/get-fills) and [archived](https://docs.kalshi.com/api-reference/historical/get-historical-fills) fill reads. It groups fills by timestamp and skips the previously recorded quantity only when it ends at a whole group boundary. It derives the new gross proceeds from the remaining executions. A price limit cannot establish proceeds. Missing history, changing details or an ambiguous split keep the order on hold. These older rows lack the original saved terms and per-fill ledger. Review previously booked amounts separately.
+
 An adapter must return `reduce_only_ioc=true` on a direct acknowledgement of a new exit. [Order history](https://docs.kalshi.com/api-reference/orders/get-order) may omit the original create flags. The tracker checks any flags it receives, preserves the saved instruction and still requires terminal quantities with no remaining contract on a new exit. It cannot independently reconstruct omitted conditions.
 
 On a tracking pass, requests with a durable ID use a [GET-only review](../kalshi_toolbox/jobs/exit_review.py). It cannot place, replace or cancel an order. The surrounding legacy tracking job can submit orders in live mode. Never launch that job to inspect a private database.

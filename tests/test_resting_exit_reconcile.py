@@ -18,13 +18,17 @@ from kalshi_toolbox.jobs.execute import (place_profit_taking_orders, place_sell_
                               reconcile_resting_exit)
 from kalshi_toolbox.utils.database import DatabaseManager, Position
 from tests.test_phantom_exit_callers import FakeKalshi, _logged
+from tests.exit_fixtures import legacy_fills
 
 
 def _order(fill, status, ticker="RX-1", price="0.6000", oid="o1"):
     """GET /portfolio/orders/{order_id} as documented: _fp counts, _dollars prices."""
     return {"order": {"order_id": oid, "ticker": ticker, "status": status,
+                      "client_order_id": "legacy", "created_time": "2026-01-01T00:00:00Z",
                       "outcome_side": "no", "book_side": "ask",
-                      "fill_count_fp": f"{fill:.2f}", "remaining_count_fp": "0.00",
+                      "initial_count_fp": f"{fill if status == 'executed' else 10:.2f}",
+                      "fill_count_fp": f"{fill:.2f}",
+                      "remaining_count_fp": f"{10 - fill if status == 'resting' else 0:.2f}",
                       "yes_price_dollars": price, "no_price_dollars": "0.4000"}}
 
 
@@ -46,11 +50,12 @@ async def _row(db):
         return await cur.fetchone()
 
 
-def _reconcile(tmp_path, get_order, **setup):
+def _reconcile(tmp_path, get_order, *, executions=(), **setup):
     async def go():
         db = await _db(tmp_path, **setup)
         client = AsyncMock()
         client.get_order = get_order
+        client._make_authenticated_request = legacy_fills(*executions)
         (pos,) = await db.get_open_live_positions()
         result = await reconcile_resting_exit(pos, client, db)
         return result, await _row(db), await db.get_all_trade_logs()
@@ -61,6 +66,7 @@ def test_late_full_fill_closes_with_no_settlement_log(tmp_path):
     from kalshi_toolbox.jobs.track import run_tracking
     client = AsyncMock()
     client.get_order = AsyncMock(return_value=_order(10, "executed"))
+    client._make_authenticated_request = legacy_fills(10)
     # the market has since settled YES: settlement must not log these contracts again
     client.get_market = AsyncMock(return_value={"market": {"status": "settled", "result": "yes"}})
 
@@ -74,11 +80,11 @@ def test_late_full_fill_closes_with_no_settlement_log(tmp_path):
     assert len(logs) == 1
     assert logs[0].quantity == 10 and logs[0].exit_price == pytest.approx(0.60)
     assert logs[0].pnl == pytest.approx(2.0)
-    client.get_order.assert_awaited_once_with("o1")
+    assert [c.args for c in client.get_order.await_args_list] == [("o1",), ("o1",)]
 
 
 def test_late_partial_fill_shrinks_and_keeps_tracking(tmp_path):
-    result, row, logs = _reconcile(tmp_path, AsyncMock(return_value=_order(4, "resting")))
+    result, row, logs = _reconcile(tmp_path, AsyncMock(return_value=_order(4, "resting")), executions=(4,))
     assert result == "shrunk"
     assert row == ("open", 6, "o1", 4.0)
     assert len(logs) == 1 and logs[0].quantity == 4
@@ -87,7 +93,7 @@ def test_late_partial_fill_shrinks_and_keeps_tracking(tmp_path):
 def test_fills_already_recorded_are_not_booked_twice(tmp_path):
     # placement booked 4 of 10 and left 6; the order has now filled all 10
     result, row, logs = _reconcile(tmp_path, AsyncMock(return_value=_order(10, "executed")),
-                                   quantity=6, exit_order=("o1", 4.0))
+                                   executions=(4, 6), quantity=6, exit_order=("o1", 4.0))
     assert result == "closed" and row[0] == "closed"
     assert len(logs) == 1 and logs[0].quantity == 6
 
@@ -103,6 +109,7 @@ def test_cancelled_exit_clears_the_id_so_a_new_exit_goes_out(tmp_path):
         db = await _db(tmp_path)
         client = FakeKalshi(fill=0)
         client.get_order = AsyncMock(return_value=_order(0, "canceled"))
+        client._make_authenticated_request = legacy_fills()
         (pos,) = await db.get_open_live_positions()
         blocked = await place_sell_limit_order(pos, 0.30, db, client, live=True)
         sent_while_tracked = list(client.sent)
@@ -165,6 +172,7 @@ def test_two_workers_book_one_receipt_exactly_once(tmp_path, quantity, status, e
         (a,), (b,) = await asyncio.gather(first.get_open_live_positions(), second.get_open_live_positions())
         client = AsyncMock()
         client.get_order.return_value = _order(quantity, status)
+        client._make_authenticated_request = legacy_fills(quantity)
         results = await asyncio.gather(
             reconcile_resting_exit(a, client, first),
             reconcile_resting_exit(b, client, second),
@@ -192,6 +200,8 @@ def test_a_stale_reader_cannot_clear_or_overwrite_another_exit(tmp_path, old_rep
             return old_reply
 
         client.get_order.side_effect = changed
+        if isinstance(old_reply, dict):
+            client._make_authenticated_request = legacy_fills(float(old_reply["order"]["fill_count_fp"]))
         result = await reconcile_resting_exit(pos, client, db)
         return result, await _row(db), await db.get_all_trade_logs()
     result, row, logs = asyncio.run(go())
@@ -205,6 +215,7 @@ def test_partial_bookkeeping_rolls_back_when_trade_log_insert_fails(tmp_path):
         (pos,) = await db.get_open_live_positions()
         client = AsyncMock()
         client.get_order.return_value = _order(3, "resting")
+        client._make_authenticated_request = legacy_fills(3)
         async with aiosqlite.connect(db.db_path) as conn:
             await conn.execute("""
                 CREATE TRIGGER fail_test BEFORE INSERT ON trade_logs
@@ -342,7 +353,8 @@ def test_exit_that_fills_during_unreadable_reads_is_booked_once_readable(tmp_pat
         db = await _db(tmp_path)
         client = FakeKalshi(fill=0)
         client.get_order = AsyncMock(side_effect=[RuntimeError("HTTP 503")] * 3
-                                     + [_order(10, "executed")])
+                                     + [_order(10, "executed")] * 2)
+        client._make_authenticated_request = legacy_fills(10)
         results = []
         for _ in range(4):
             (pos,) = await db.get_open_live_positions()
@@ -372,13 +384,14 @@ def _historical(orders, cursor=""):
     return {"orders": orders, "cursor": cursor}
 
 
-def _reconcile_404(tmp_path, historical):
+def _reconcile_404(tmp_path, historical, *executions):
     """One reconcile where get_order is a 404 and get_historical_orders is `historical`."""
     async def go():
         db = await _db(tmp_path)
         client = AsyncMock()
         client.get_order = AsyncMock(side_effect=_not_found())
         client.get_historical_orders = historical
+        client._make_authenticated_request = legacy_fills(*executions)
         (pos,) = await db.get_open_live_positions()
         result = await reconcile_resting_exit(pos, client, db)
         return result, await _row(db), await db.get_all_trade_logs(), client
@@ -388,17 +401,17 @@ def _reconcile_404(tmp_path, historical):
 def test_404_found_in_historical_books_fills_and_clears_the_id(tmp_path):
     other = _order(3, "executed", oid="zzz")["order"]
     mine = _order(10, "executed")["order"]
-    hist = AsyncMock(side_effect=[_historical([other], "c2"), _historical([mine])])
-    result, row, logs, client = _reconcile_404(tmp_path, hist)
+    hist = AsyncMock(side_effect=[_historical([other], "c2"), _historical([mine])] * 2)
+    result, row, logs, client = _reconcile_404(tmp_path, hist, 10)
     assert result == "closed" and row == ("closed", 10, None, None)
     assert len(logs) == 1 and logs[0].quantity == 10 and logs[0].pnl == pytest.approx(2.0)
     assert hist.await_args_list[0].args == ("RX-1",) or hist.await_args_list[0].kwargs
-    assert hist.await_count == 2
+    assert hist.await_count == 4
 
 
 def test_404_found_canceled_with_partial_fill_shrinks_and_clears(tmp_path):
     hist = AsyncMock(return_value=_historical([_order(4, "canceled")["order"]]))
-    result, row, logs, _ = _reconcile_404(tmp_path, hist)
+    result, row, logs, _ = _reconcile_404(tmp_path, hist, 4)
     assert result == "shrunk" and row == ("open", 6, None, None)
     assert len(logs) == 1 and logs[0].quantity == 4
 
@@ -468,6 +481,7 @@ def test_resolution_is_not_booked_while_an_exit_order_is_unreconciled(tmp_path):
             blocked = (await _row(db), await db.get_all_trade_logs())
             # exit actually sold 6 of 10 meanwhile; the read now works
             client.get_order = AsyncMock(return_value=_order(6, "executed"))
+            client._make_authenticated_request = legacy_fills(6)
             await run_tracking(db_manager=db, live=True)
         return blocked, await _row(db), await db.get_all_trade_logs()
     (b_row, b_logs), row, logs = asyncio.run(go())

@@ -18,6 +18,7 @@ from kalshi_toolbox.clients.kalshi_client import KalshiAPIError, KalshiOrderOutc
 from kalshi_toolbox.jobs.execute import (PENDING_EXIT_PREFIX, place_sell_limit_order,
                               reconcile_resting_exit)
 from kalshi_toolbox.utils.database import DatabaseManager, Position
+from tests.exit_fixtures import legacy_fills
 
 
 class Exchange:
@@ -71,6 +72,8 @@ def _found(coid, oid="real-1", **extra):
 
 def _get_order(fill, status, oid="real-1"):
     return {"order": {"order_id": oid, "ticker": "UX-1", "status": status,
+                      "created_time": "2026-01-01T00:00:00Z", "initial_count_fp": "10.00",
+                      "remaining_count_fp": f"{10 - fill if status == 'resting' else 0:.2f}",
                       "outcome_side": "no", "book_side": "ask", "client_order_id": "c-1",
                       "fill_count_fp": f"{fill:.2f}", "yes_price_dollars": "0.6000"}}
 
@@ -142,12 +145,13 @@ def test_found_exit_stores_order_id_and_books_its_fills(tmp_path):
     ex = Exchange(pages=[{"orders": [_found("other", oid="other-order")], "cursor": "1"},
                          {"orders": [_found("c-1")], "cursor": ""}])
     ex.get_order = AsyncMock(return_value=_get_order(10, "executed"))
+    ex._make_authenticated_request = legacy_fills(10, ticker="UX-1", oid="real-1")
     result, row, logs = _reconcile(tmp_path, ex)
     assert result == "closed"
     assert row[:4] == ("closed", 10, None, None)
     assert len(logs) == 1 and logs[0].quantity == 10
     assert logs[0].exit_price == pytest.approx(0.60)
-    ex.get_order.assert_awaited_once_with("real-1")
+    assert [c.args for c in ex.get_order.await_args_list] == [("real-1",), ("real-1",)]
     assert ex.order_reads == [("UX-1", None), ("UX-1", "1")]
 
 
@@ -210,6 +214,7 @@ def test_network_error_after_lookup_does_not_discard_the_pending_request(tmp_pat
 def test_exit_found_only_in_historical_orders_is_tracked(tmp_path):
     ex = Exchange(history=[{"orders": [_found("c-1")], "cursor": ""}])
     ex.get_order = AsyncMock(return_value=_get_order(4, "canceled"))
+    ex._make_authenticated_request = legacy_fills(4, ticker="UX-1", oid="real-1")
     result, row, logs = _reconcile(tmp_path, ex)
     assert result == "shrunk"
     assert row[:4] == ("open", 6, None, None)
@@ -263,6 +268,7 @@ def test_fills_already_on_the_found_order_are_booked_once(tmp_path, status, row_
     # went unknown, so all 4 are booked now, and never again on a later pass.
     ex = Exchange(pages=[{"orders": [_found("c-1", fill_count_fp="4.00")], "cursor": ""}])
     ex.get_order = AsyncMock(return_value=_get_order(4, status))
+    ex._make_authenticated_request = legacy_fills(4, ticker="UX-1", oid="real-1")
 
     async def go():
         db = await _db(tmp_path, exit_order_id=PENDING_EXIT_PREFIX + "c-1")

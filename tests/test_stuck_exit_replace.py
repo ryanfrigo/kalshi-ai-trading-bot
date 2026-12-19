@@ -42,10 +42,23 @@ class FakeKalshi:
         self.calls.append(("get_order", oid))
         o = self.o1
         return {"order": {"order_id": oid, "ticker": T, "status": o["status"],
+                          "client_order_id": "earlier", "created_time": "2026-01-01T00:00:00Z",
+                          "initial_count_fp": "10.00", "remaining_count_fp": f"{10 - o['filled']:.2f}",
                           "outcome_side": "yes", "book_side": "bid",
                           "no_price_dollars": o["no_price_dollars"],
                           "yes_price_dollars": f"{1 - float(o['no_price_dollars']):.4f}",
                           "fill_count_fp": f"{o['filled']:.2f}"}}
+
+    async def _make_authenticated_request(self, method, path, params):
+        assert method == "GET"
+        if path.endswith("/historical/fills"):
+            return {"fills": [], "cursor": ""}
+        assert path.endswith("/portfolio/fills") and params["order_id"] == "o1"
+        return {"cursor": "", "fills": [
+            dict(fill_id="x", trade_id="t", order_id="o1", ticker=T, book_side="bid",
+                 created_time="2026-01-01T00:00:01Z", count_fp="4.00", fee_cost="0",
+                 yes_price_dollars="0.50", no_price_dollars="0.50", is_taker=True)
+        ]}
 
     async def cancel_order(self, oid):
         self.calls.append(("cancel_order", oid))
@@ -193,5 +206,5 @@ async def test_competing_writer_during_review_cannot_authorize_a_sale(tmp_path, 
     assert current.quantity == 10 and current.exit_order_id == (
         "o9" if adapter is RowChangesKalshi else "o1"
     )
-    assert client.calls == [("get_order", "o1")] and not client.sent
+    assert client.calls == [("get_order", "o1")] * 2 and not client.sent
     assert not await db.get_all_trade_logs()

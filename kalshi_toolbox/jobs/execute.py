@@ -8,11 +8,12 @@ import uuid
 from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
+from fractions import Fraction
 from typing import Optional, Dict
 
 from kalshi_toolbox.config.trading_mode import entry_mode, run_blocks_write, trading_scope
 from kalshi_toolbox.utils.database import DatabaseManager, Position, TradeLog
-from kalshi_toolbox.jobs.exit_review import read_exit_order, reconcile_claim
+from kalshi_toolbox.jobs.exit_review import legacy_sale_proceeds, read_exit_order, reconcile_claim
 from kalshi_toolbox.utils.logging_setup import EXIT_READ_ALERT, RESTING_UNVERIFIED, get_trading_logger
 from kalshi_toolbox.clients.kalshi_client import (
     KalshiClient, KalshiOrderBlocked, build_order_v2_payload, order_definitely_rejected,
@@ -435,10 +436,12 @@ async def reconcile_resting_exit(position: Position, kalshi_client: KalshiClient
     try:
         stored = identifier(position.exit_order_id)
         coid = _pending_coid(stored)
-        baseline = fixed_count(str(
+        baseline = contracts(
             0 if position.exit_order_filled is None else position.exit_order_filled
-        ))
-        quantity = fixed_count(str(position.quantity))
+        )
+        quantity = contracts(position.quantity)
+        context = money_math()
+        maximum = context.add(baseline, quantity)
         if quantity <= 0:
             raise ValueError("no open position")
         found = None
@@ -455,7 +458,7 @@ async def reconcile_resting_exit(position: Position, kalshi_client: KalshiClient
         order = (await read_exit_order(oid, ticker, kalshi_client))["order"]
         if verify_identity(order, ticker, side, "sell") != oid:
             raise ValueError("wrong exit order")
-        total = verify_quantity(order, baseline + quantity, allow_resting=True)
+        total = verify_quantity(order, maximum, allow_resting=True)
         limit = side_limit(order, side)
         status = order["status"]
         if total < max(baseline, observed_count):
@@ -465,8 +468,18 @@ async def reconcile_resting_exit(position: Position, kalshi_client: KalshiClient
         if found is not None:
             if order.get("client_order_id") != coid:
                 raise ValueError("wrong request")
-            verify_progress(found, order, baseline + quantity, total, side)
-        filled, price, new = float(total), float(limit), float(total - baseline)
+            verify_progress(found, order, maximum, total, side)
+        filled = float(contracts(total))
+        new = contracts(context.subtract(total, baseline))
+        left = contracts(context.subtract(quantity, new))
+        if new or status != "resting":
+            gross = await legacy_sale_proceeds(position, kalshi_client, order, baseline, limit)
+        if new:
+            entry = Decimal(str(position.entry_price))
+            if not 0 < entry < 1:
+                raise ValueError("invalid entry")
+            price = float(Fraction(gross) / Fraction(new))
+            pnl = float(context.subtract(gross, context.multiply(entry, new)))
     except Exception:
         logger.error("Exit receipt could not be verified. Position unchanged.")
         return await _exit_read_failed(position, db_manager, logger)
@@ -482,12 +495,12 @@ async def reconcile_resting_exit(position: Position, kalshi_client: KalshiClient
                 return "stale"
         return "unchanged"
     log = TradeLog(market_id=ticker, side=position.side, entry_price=position.entry_price,
-                   exit_price=price, quantity=new, pnl=(price - position.entry_price) * new,
+                   exit_price=price, quantity=float(new), pnl=pnl,
                    entry_timestamp=position.timestamp, exit_timestamp=datetime.now(),
-                   rationale=f"{position.rationale} | EXIT: resting exit {oid} filled later")
-    complete = total - baseline == quantity
+                   rationale="Gross sale, fees separate | EXIT: verified earlier order")
+    complete = not left
     updated = await db_manager.record_partial_exit(
-        position.id, log, position.quantity if complete else float(quantity - (total - baseline)),
+        position.id, log, position.quantity if complete else float(left),
         status="closed" if complete else "open", expected=position,
         exit_order_id=None if done else oid, exit_order_filled=None if done else filled,
         exit_order_read_failures=0,
