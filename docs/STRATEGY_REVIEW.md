@@ -297,6 +297,8 @@ The client automatically retries only reads. For an uncertain order creation it 
 
 In a fresh CLI process, short account and review commands send diagnostics to standard error. They leave `logs/latest.log` and the longer-running bot's log files alone. The bot's configured handlers keep UTC time, severity, a package source location when available, a limited set of fixed messages and common error types. Other messages show “Details withheld”. For a bug report, record the installed version, the source location and a minimal fictional reproduction.
 
+WebSocket diagnostics omit raw frames, market names, close reasons, callback tracebacks and exception messages. Malformed JSON and duplicate fields are dropped before callbacks. A quiet stream cannot prove the account is flat. Reconcile holdings and fills independently after a disconnect.
+
 Explicit command results, terminal output, prior logs, local ledgers and an embedding application's own handlers can still contain sensitive data. Check them privately. Never upload raw logs, credentials or trading evidence to an issue.
 
 ## Saved decision rules

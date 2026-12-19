@@ -28,6 +28,7 @@ from kalshi_toolbox.events.event_bus import (
     EventBus,
 )
 from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin
+from kalshi_toolbox.utils.strict_json import exchange_object
 
 
 # ---------------------------------------------------------------------------
@@ -174,7 +175,6 @@ class KalshiWebSocket(TradingLoggerMixin):
 
         self.logger.info(
             "KalshiWebSocket initialized",
-            api_key_length=len(self.api_key) if self.api_key else 0,
             publish_to_event_bus=self.publish_to_event_bus,
         )
 
@@ -246,7 +246,7 @@ class KalshiWebSocket(TradingLoggerMixin):
         ws_url = f"{base_url}{WS_PATH}"
         headers = self._build_auth_headers()
 
-        self.logger.info("Connecting to Kalshi WebSocket", url=ws_url)
+        self.logger.info("Connecting to Kalshi WebSocket")
         try:
             self._ws = await websockets.connect(
                 ws_url,
@@ -257,9 +257,9 @@ class KalshiWebSocket(TradingLoggerMixin):
             )
             self._state = ConnectionState.CONNECTED
             self.logger.info("WebSocket connected")
-        except Exception as exc:
+        except Exception:
             self._state = ConnectionState.DISCONNECTED
-            self.logger.error("WebSocket connection failed", error=str(exc))
+            self.logger.error("WebSocket connection failed")
             raise
 
     async def _reconnect(self) -> None:
@@ -288,10 +288,9 @@ class KalshiWebSocket(TradingLoggerMixin):
                     await self.subscribe(list(tickers), sorted(channels))
                 self.logger.info("Reconnected and resubscribed successfully")
                 return
-            except Exception as exc:
+            except Exception:
                 self.logger.warning(
                     "Reconnect attempt failed",
-                    error=str(exc),
                     next_backoff_s=min(backoff * _BACKOFF_MULTIPLIER, _MAX_BACKOFF_S),
                 )
                 await asyncio.sleep(backoff)
@@ -343,8 +342,8 @@ class KalshiWebSocket(TradingLoggerMixin):
 
         self.logger.info(
             "Subscribed",
-            tickers=tickers,
-            channels=channels,
+            ticker_count=len(tickers),
+            channel_count=len(channels),
         )
 
     async def unsubscribe(self, tickers: List[str]) -> None:
@@ -391,7 +390,7 @@ class KalshiWebSocket(TradingLoggerMixin):
         unknown = sorted(wanted - known)
         if unknown:
             # No subscribed ack seen for these: keep the legacy message.
-            self.logger.warning("Unsubscribe for tickers with unknown sid; sending legacy message", tickers=unknown)
+            self.logger.warning("Unsubscribe for tickers with unknown sid; sending legacy message", ticker_count=len(unknown))
             await self._ws.send(json.dumps({
                 "id": self._next_msg_id(),
                 "cmd": "unsubscribe",
@@ -411,7 +410,7 @@ class KalshiWebSocket(TradingLoggerMixin):
         for subscribed in self._sub_state.by_channel.values():
             subscribed.difference_update(tickers)
 
-        self.logger.info("Unsubscribed", tickers=tickers)
+        self.logger.info("Unsubscribed", ticker_count=len(tickers))
 
     # ------------------------------------------------------------------
     # Callback registration (decorator-friendly)
@@ -501,8 +500,8 @@ class KalshiWebSocket(TradingLoggerMixin):
                 "params": {"sid": sid, "action": "get_snapshot"},
             }))
             self._awaiting_snapshot[sid].requested = True
-        except Exception as exc:
-            self.logger.warning("Snapshot request failed", sid=sid, error=str(exc))
+        except Exception:
+            self.logger.warning("Snapshot request failed", sid=sid)
 
     async def _check_snapshot_timeouts(self) -> None:
         """
@@ -530,8 +529,8 @@ class KalshiWebSocket(TradingLoggerMixin):
                         "params": {"sids": [sid]},
                     }))
                     state.unsubscribed_at = now
-                except Exception as exc:
-                    self.logger.warning("Fallback unsubscribe failed", sid=sid, error=str(exc))
+                except Exception:
+                    self.logger.warning("Fallback unsubscribe failed", sid=sid)
             elif now - state.unsubscribed_at >= _SNAPSHOT_TIMEOUT_S:
                 self.logger.warning("No unsubscribed ack; resubscribing anyway", sid=sid)
                 await self._resubscribe_sid(sid)
@@ -548,18 +547,23 @@ class KalshiWebSocket(TradingLoggerMixin):
             return
         try:
             await self.subscribe(sorted(tickers), [channel])
-        except Exception as exc:
-            self.logger.error("Resubscribe after sequence gap failed", sid=sid, error=str(exc))
+        except Exception:
+            self.logger.error("Resubscribe after sequence gap failed", sid=sid)
 
     def _record_subscribed(self, msg: Dict[str, Any]) -> None:
         """Map a 'subscribed' ack (msg.channel, msg.sid) to the tickers we asked for."""
         body = msg.get("msg")
-        pending = self._pending_acks.get(msg.get("id"))
+        command = msg.get("id")
+        if type(command) is not int:
+            return
+        pending = self._pending_acks.get(command)
         if not isinstance(body, dict) or pending is None:
             return
         channel, sid = body.get("channel"), body.get("sid")
         channels, tickers = pending
-        if channel not in channels or not isinstance(sid, int) or isinstance(sid, bool):
+        if not isinstance(channel, str) or channel not in channels or type(sid) is not int or sid < 1:
+            return
+        if sid in self._sid_info and self._sid_info[sid][0] != channel:
             return
         channels.discard(channel)
         if not channels:
@@ -569,6 +573,8 @@ class KalshiWebSocket(TradingLoggerMixin):
 
     async def _on_unsubscribed(self, msg: Dict[str, Any]) -> None:
         sid = msg.get("sid")
+        if type(sid) is not int or sid < 1:
+            return
         state = self._awaiting_snapshot.get(sid)
         if state is not None and state.unsubscribed_at is not None:
             await self._resubscribe_sid(sid)
@@ -583,16 +589,14 @@ class KalshiWebSocket(TradingLoggerMixin):
     async def _dispatch(self, raw: str) -> None:
         """Parse an incoming JSON message and fan out to callbacks + EventBus."""
         try:
-            msg: Dict[str, Any] = json.loads(raw)
-        except json.JSONDecodeError:
-            self.logger.warning("Received non-JSON message", raw=raw[:200])
+            msg = exchange_object(raw)
+        except (ValueError, RecursionError, TypeError):
+            self.logger.warning("Dropping invalid WebSocket frame")
             return
 
-        if not isinstance(msg, dict):
-            self.logger.debug("Dropping non-object message", raw=raw[:200])
+        msg_type = msg.get("type")
+        if not isinstance(msg_type, str):
             return
-
-        msg_type = msg.get("type", "")
 
         # Map Kalshi message types to our internal channel keys and EventBus event types
         channel_map: Dict[str, str] = {
@@ -621,7 +625,7 @@ class KalshiWebSocket(TradingLoggerMixin):
         channel = channel_map.get(msg_type)
         if channel is None:
             # Subscription confirmations, errors, etc. -- log and skip
-            self.logger.debug("Unhandled message type", msg_type=msg_type)
+            self.logger.debug("Unhandled message type")
             return
 
         if not await self._accept_sequence(msg, msg_type):
@@ -635,7 +639,6 @@ class KalshiWebSocket(TradingLoggerMixin):
                 self.logger.error(
                     "User callback error",
                     channel=channel,
-                    exc_info=True,
                 )
 
         # Publish to global EventBus
@@ -645,11 +648,10 @@ class KalshiWebSocket(TradingLoggerMixin):
                 try:
                     bus = EventBus.get_instance()
                     await bus.publish(event_type, msg)
-                except Exception as exc:
+                except Exception:
                     self.logger.warning(
                         "EventBus publish error",
                         event_type=event_type,
-                        error=str(exc),
                     )
 
     # ------------------------------------------------------------------
@@ -690,17 +692,14 @@ class KalshiWebSocket(TradingLoggerMixin):
                     self.logger.warning(
                         "WebSocket connection closed unexpectedly",
                         code=exc.code,
-                        reason=exc.reason,
                     )
                     self._state = ConnectionState.DISCONNECTED
                     await self._reconnect()
-                except Exception as exc:
+                except Exception:
                     if not self._should_run:
                         break
                     self.logger.error(
                         "Unexpected error in event loop",
-                        error=str(exc),
-                        exc_info=True,
                     )
                     self._state = ConnectionState.DISCONNECTED
                     await self._reconnect()
@@ -722,8 +721,8 @@ class KalshiWebSocket(TradingLoggerMixin):
                     self.logger.debug("Keepalive ping sent")
             except asyncio.CancelledError:
                 break
-            except Exception as exc:
-                self.logger.warning("Keepalive ping failed", error=str(exc))
+            except Exception:
+                self.logger.warning("Keepalive ping failed")
 
     # ------------------------------------------------------------------
     # Shutdown
@@ -738,8 +737,8 @@ class KalshiWebSocket(TradingLoggerMixin):
         if self._ws:
             try:
                 await self._ws.close()
-            except Exception as exc:
-                self.logger.warning("Error closing WebSocket", error=str(exc))
+            except Exception:
+                self.logger.warning("Error closing WebSocket")
 
         self._state = ConnectionState.DISCONNECTED
         self.logger.info("WebSocket connection closed")
