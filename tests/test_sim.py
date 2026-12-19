@@ -31,7 +31,7 @@ def row(ticker="M-1", yes_bid=0.38, yes_ask=0.40, day=0, cat="Cat", **extra):
 
 
 def outcome(yes_value, day=5):
-    return {"yes_value": yes_value, "result": "yes" if yes_value == 1 else "no",
+    return {"yes_value": yes_value, "result": {1: "yes", 0: "no"}.get(yes_value, "scalar"),
             "settled_ts": (T0 + timedelta(days=day)).isoformat()}
 
 

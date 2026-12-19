@@ -23,6 +23,20 @@ PRICES = {
 VOLUMES = {"vol24": "volume_24h_fp", "vol": "volume_fp", "oi": "open_interest_fp"}
 SIZE_KEYS = ("yes_bid_size_fp", "yes_ask_size_fp")
 INACTIVE = {"initialized", "inactive", "closed", "determined", "disputed", "amended", "finalized"}
+OUTCOME_FIELDS = frozenset(
+    {
+        "result",
+        "settlement_ts",
+        "settled_ts",
+        "settlement_value",
+        "yes_settlement_value_dollars",
+        "settlement_value_dollars",
+        "yes_value",
+        "outcome",
+        "won",
+        "pnl",
+    }
+)
 
 
 class SnapshotError(PaginationError):
@@ -174,21 +188,7 @@ def check_rows(day: date, rows: list[dict], parents: dict[str, str]) -> Day:
             or (("capture_started_at" in row) != ("capture_started_at" in rows[0]))
         ):
             raise SnapshotError("timestamp")
-        if any(
-            k in row
-            for k in (
-                "result",
-                "settlement_ts",
-                "settled_ts",
-                "settlement_value",
-                "yes_settlement_value_dollars",
-                "settlement_value_dollars",
-                "yes_value",
-                "outcome",
-                "won",
-                "pnl",
-            )
-        ):
+        if not OUTCOME_FIELDS.isdisjoint(row):
             raise SnapshotError("outcomes_in_input")
         ticker = _id(row.get("ticker"))
         if ticker in unique:

@@ -11,11 +11,13 @@ Model, stated plainly:
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from decimal import ROUND_CEILING, ROUND_FLOOR
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any, Dict, Iterable, List, Optional
 
 from kalshi_toolbox.clients.kalshi_client import KalshiAPIError
-from kalshi_toolbox.utils.balances import fixed_amount, fixed_count
+from kalshi_toolbox.data.outcomes import checked_outcome
+from kalshi_toolbox.data.snapshot import OUTCOME_FIELDS
+from kalshi_toolbox.utils.balances import fixed_amount, fixed_count, money_math
 from kalshi_toolbox.utils.fees import affordable_contracts, taker_fee
 
 POSITIONS_PATH = "/trade-api/v2/portfolio/positions"
@@ -94,8 +96,14 @@ class SimExchange:
         A held market with no bid is marked at 0. One that is missing from the
         snapshot keeps its last mark. If a ticker appears twice, the last row wins.
         """
+        markets = {}
+        for row in rows:
+            if not OUTCOME_FIELDS.isdisjoint(row):
+                raise ValueError("Outcome field in replay input")
+            if row.get("ticker"):
+                markets[row["ticker"]] = row
         self.now = parse_ts(now)
-        self.markets = {r["ticker"]: r for r in rows if r.get("ticker")}
+        self.markets = markets
         self._remaining.clear()
         for ticker, pos in self.positions.items():
             row = self.markets.get(ticker)
@@ -105,21 +113,33 @@ class SimExchange:
     def settle(self, outcomes: Dict[str, Dict[str, Any]], final: bool = False) -> List[Dict[str, Any]]:
         """Pay out every held position whose market has settled by ``now``
         (or, with ``final``, every position with a known outcome)."""
+        # Stage the batch first. One malformed receipt must never leave an
+        # earlier credit applied or a position removed without proceeds.
+        pending = []
+        ctx = money_math()
+        for ticker, pos in self.positions.items():
+            if ticker not in outcomes:
+                continue
+            outcome = checked_outcome(ticker, outcomes[ticker])
+            settled = parse_ts(outcome["settled_ts"])
+            if settled <= parse_ts(pos["opened"]):
+                raise ValueError("Settlement must follow entry")
+            if not final and settled > self.now:
+                continue
+            yes = Decimal(str(outcome["yes_value"]))
+            value = yes if pos["side"] == "yes" else ctx.subtract(1, yes)
+            # Simulation assumption: round the total nonnegative cash credit
+            # down once per held lot, without binary floating-point subtraction.
+            payout = int(ctx.multiply(value, pos["count"] * 100))
+            binary = outcome["result"] != "scalar" and value in (0, 1)
+            pending.append((settled, ticker, outcome["settled_ts"], payout, bool(value) if binary else None))
+
         done = []
-        for ticker in list(self.positions):
-            outcome = outcomes.get(ticker)
-            if not outcome:
-                continue
-            if not final and parse_ts(outcome["settled_ts"]) > self.now:
-                continue
+        for _, ticker, when, payout, won in sorted(pending, key=lambda item: item[0]):
             pos = self.positions.pop(ticker)
-            yes_value = float(outcome["yes_value"])
-            per_contract = yes_value if pos["side"] == "yes" else 1.0 - yes_value
-            payout = int(round(pos["count"] * per_contract * 100))
             self.cash_cents += payout
-            trade = self._closed_trade(ticker, pos, payout, "settled", outcome["settled_ts"])
-            # A scalar payout earns dollars but has no binary win label.
-            trade["won"] = bool(per_contract) if per_contract in (0, 1) else None
+            trade = self._closed_trade(ticker, pos, payout, "settled", when)
+            trade["won"] = won
             done.append(trade)
         return done
 

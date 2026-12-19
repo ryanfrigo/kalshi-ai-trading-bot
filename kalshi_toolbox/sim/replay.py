@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from kalshi_toolbox.agent.toolbelt import place_guarded_order
+from kalshi_toolbox.data.outcomes import checked_outcome
 from kalshi_toolbox.risk.risk_governor import RiskGovernor
 from kalshi_toolbox.sim.evidence import (
     MIN_BINARY, MIN_GROUPS, assess_coverage, concentration, paired_scores,
@@ -106,7 +107,8 @@ async def replay(
         raise ValueError("Initial cash must be finite and at least one cent")
     if any(type(n) is not int or n < 1 for n in (count, max_orders_per_day)):
         raise ValueError("Counts and daily order limits must be positive whole numbers")
-    outcomes = outcomes or {}
+    if outcomes is not None and not isinstance(outcomes, dict):
+        raise ValueError("Expected outcomes keyed by ticker")
     if workdir is None:
         tmp = tempfile.TemporaryDirectory(prefix="kalshi-replay-")
         try:
@@ -115,6 +117,8 @@ async def replay(
         finally:
             tmp.cleanup()
 
+    # Freeze a validated copy before callbacks can mutate caller-owned rows.
+    outcomes = {ticker: checked_outcome(ticker, row) for ticker, row in (outcomes or {}).items()}
     journal = ReplayJournal(Path(workdir))
     work = journal.work
     ex = SimExchange(cash=cash, require_depth=require_depth)
@@ -256,8 +260,9 @@ def summarize(result: ReplayResult) -> Dict[str, Any]:
     if settled:
         by_cat: Dict[str, Dict[str, Any]] = {}
         for t in settled:
-            c = by_cat.setdefault(t["category"] or "(none)", {"n": 0, "wins": 0, "pnl": 0.0})
+            c = by_cat.setdefault(t["category"] or "(none)", {"n": 0, "binary_settled": 0, "wins": 0, "pnl": 0.0})
             c["n"] += 1
+            c["binary_settled"] += int(t["won"] is not None)
             c["wins"] += 1 if t["won"] else 0
             c["pnl"] = round(c["pnl"] + t["pnl"], 2)
         out["by_category"] = dict(sorted(by_cat.items(), key=lambda kv: -kv[1]["n"]))
@@ -288,7 +293,9 @@ def format_report(summary: Dict[str, Any], title: str = "Replay report") -> str:
                          f"{s['brier_book']:.4f} (lower is better).")
     if s["settled"]:
         for cat, c in list(s["by_category"].items())[:6]:
-            lines.append(f"  {cat[:24]:24s} n={c['n']:<4d} wins={c['wins']:<4d} P&L ${c['pnl']:+,.2f}")
+            binary = c.get("binary_settled", c["n"])
+            score = f"binary wins={c['wins']}/{binary}" if binary else "no binary outcomes"
+            lines.append(f"  {cat[:24]:24s} n={c['n']:<4d} {score} P&L ${c['pnl']:+,.2f}")
     if s["refused"]:
         lines.append("orders refused by the guards: "
                      + ", ".join(f"{k} x{v}" for k, v in sorted(s["refused"].items())))
