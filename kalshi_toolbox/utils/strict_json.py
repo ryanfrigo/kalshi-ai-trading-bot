@@ -1,6 +1,7 @@
 """JSON boundary for externally supplied evidence. Never accept duplicate fields."""
 import json
 import math
+from decimal import Decimal, DecimalException
 
 
 def unique_fields(pairs):
@@ -23,10 +24,21 @@ def _finite_float(raw: str) -> float:
     return value
 
 
-def loads(payload: bytes | bytearray | str):
+def _exact_float(raw: str) -> float:
+    """Require a ledger amount to survive the JSON reader's numeric conversion."""
+    value = _finite_float(raw)
+    try:
+        if Decimal(raw) == Decimal(str(value)):
+            return value
+    except DecimalException:
+        pass
+    raise ValueError("Number would change during parsing")
+
+
+def loads(payload: bytes | bytearray | str, *, exact_numbers: bool = False):
     return json.loads(
         payload, object_pairs_hook=unique_fields, parse_constant=reject_constant,
-        parse_float=_finite_float,
+        parse_float=_exact_float if exact_numbers else _finite_float,
     )
 
 

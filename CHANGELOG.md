@@ -5,6 +5,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## Unreleased
 
 ### Added
+- `settle --check-file COPY` checks a private JSONL copy offline. It reports up to 12 issues by line number. `settle --demo` shows how a fictional 250-cent payout becomes $2.50 in the local log.
 - `equity --file … --month YYYY-MM` checks a full UTC month. The optional `--previous-file` verifies prior cash and marks separately. [Private totals and corrections](docs/STRATEGY_REVIEW.md#check-the-month-boundary) remain local.
 - [Practice](docs/PRACTICE.md) replays the same decisions on generated markets with two fill assumptions. Use `practice --starter my_strategy.py --html` for an editable example and an offline report. Loading trusted Python strategy files now reads the latest source even after rapid edits.
 - `corpus-check` distinguishes unavailable prices from a quiet book, checks dates, quote units and event labels, and reports coverage gaps offline. Try `corpus-check --demo`. Backtests now skip conflicting daily files before passing their rows to the strategy.

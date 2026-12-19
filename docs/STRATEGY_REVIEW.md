@@ -243,6 +243,22 @@ The legacy position database has its own exit tracker. A timed-out exit keeps it
 
 When reconciling a tracked exit, the position update and fill log share one SQLite transaction. A changed entry price, timestamp, quantity, order, fill baseline or failure count invalidates the snapshot. The next pass needs a fresh read. This protects local accounting only. It cannot coordinate submissions across different databases or establish ownership of a shared account. A market payout alone leaves the legacy settlement log's strategy unassigned. Its position label cannot prove a strategy earned that amount.
 
+### Check an older settlement file offline
+
+Run the fictional example first. For a private review, use a separate, stable copy of the toolkit's normalized settlement log.
+
+```bash
+kalshi-bot settle --demo
+kalshi-bot settle --check-file /path/to/copy.jsonl
+kalshi-bot settle --check-file /path/to/copy.jsonl --json
+```
+
+These options use no account, configuration, keys or network and write nothing. With **no options**, `settle` reads an account, appends to the local log and displays private details. Use a regular UTF-8 JSONL file of at most 8 MiB for the offline check. Make a copy outside any repository. Links, empty files and changes during the check require review.
+
+The checker reports up to 12 issues by physical line number. Exit code 1 means review is required. A repeated identical record counts once. Different versions of one market identify both lines. Keep the original and compare the copies to the exchange statement, including fees and corrections. For a format error, look for a torn line, repeated JSON field, invalid encoding or an amount that changes during parsing. Use the account scope and cash checks below for other errors.
+
+Even a clean result cannot verify completeness, origin, ownership, timestamps or account returns. Missing scope fields on an older log still need an independent check. Keep the source file and line references private.
+
 ### When a settlement can be linked
 
 Each [settlement request](https://docs.kalshi.com/api-reference/portfolio/get-settlements) specifies primary subaccount 0. An omitted filter can include other subaccounts. Explicitly different subaccounts or exchange partitions stop this journal workflow. Positions, orders and whole-account risk still need separate review. An empty recent response says nothing about archived periods.

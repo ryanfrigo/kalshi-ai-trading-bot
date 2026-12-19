@@ -239,6 +239,8 @@ Orders in the Kalshi app or another client can change exposure independently. Ru
 
 If you also use the app, [review order sources](docs/STRATEGY_REVIEW.md#review-a-shared-account) first. Check the [settlement matching rules](docs/STRATEGY_REVIEW.md#when-a-settlement-can-be-linked) before interpreting journal P&L. A manual purchase or exit can change the market’s net settlement. Keep the whole account in risk checks and verify strategy results separately.
 
+Try `kalshi-bot settle --demo` without keys. To check a copy of an older settlement log, use [the offline file check](docs/STRATEGY_REVIEW.md#check-an-older-settlement-file-offline). Running `settle` with no options reads your account, writes new records and displays private information.
+
 Journal a probability with each order (`--est-prob`, or `est_prob=`). After markets settle:
 
 ```bash

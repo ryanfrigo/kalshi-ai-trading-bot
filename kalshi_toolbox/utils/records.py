@@ -60,7 +60,7 @@ def open_record(path: Path):
     return _open(path, os.O_RDONLY, "rb")
 
 
-def read_records(path: Path, *, strict: bool = True) -> list[dict]:
+def read_records(path: Path, *, strict: bool = True, exact_numbers: bool = False) -> list[dict]:
     """Use non-strict mode only for recovering the readable subset of a file."""
     try:
         stream = open_record(path)
@@ -72,10 +72,10 @@ def read_records(path: Path, *, strict: bool = True) -> list[dict]:
             if not line.strip():
                 continue
             try:
-                row = loads(line.decode("utf-8"))
+                row = loads(line.decode("utf-8"), exact_numbers=exact_numbers)
                 if not isinstance(row, dict):
                     raise ValueError
-            except ValueError:
+            except (ValueError, RecursionError):
                 if strict:
                     raise RecordError(
                         f"Invalid record at line {index}. Preserve the original and reconcile a copy."

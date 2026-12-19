@@ -472,7 +472,14 @@ def cmd_close(args: argparse.Namespace) -> None:
 
 
 def cmd_settle(args: argparse.Namespace) -> None:
-    """Record settled outcomes and report realized edge (win-rate, P&L)."""
+    """Review a local copy offline, or fetch recent account settlements."""
+    if getattr(args, "demo", False) or getattr(args, "check_file", None) is not None:
+        from kalshi_toolbox.agent.settlement_check import run
+
+        run(args)
+        return
+    if getattr(args, "json", False):
+        raise SystemExit("Use --json with --check-file or --demo for an offline check.")
     import json
     from kalshi_toolbox.utils.logging_setup import setup_logging
 
@@ -2089,16 +2096,20 @@ def build_parser() -> argparse.ArgumentParser:
                          help="Actually place the sell (default: dry-run preview)")
     p_close.set_defaults(func=cmd_close)
 
-    # --- settle (record realized outcomes, measure edge) ---
+    # --- settle ---
     p_settle = subparsers.add_parser(
         "settle",
-        help="Record settled outcomes and report realized edge (win-rate, P&L)",
+        help="Check a local settlement file offline or record recent account payouts",
         description=(
-            "Pull Kalshi's authoritative settlement records for positions held, "
-            "append new ones to the local settlements log, and summarize realized "
-            "win-rate and P&L by side. This is the learning-loop measurement."
+            "Use --demo or --check-file to work offline without credentials. "
+            "With no options this reads the account, appends recent settlements "
+            "and prints private details. Account payouts cannot establish a strategy return."
         ),
     )
+    local = p_settle.add_mutually_exclusive_group()
+    local.add_argument("--check-file", metavar="COPY", help="Check a local JSONL copy without writing")
+    local.add_argument("--demo", action="store_true", help="Replay a fictional cents and dollars error")
+    p_settle.add_argument("--json", action="store_true", help="Machine-readable offline checks only")
     p_settle.set_defaults(func=cmd_settle)
 
     # --- learnings (reconcile outcomes -> calibration/edge -> candidate learnings) ---

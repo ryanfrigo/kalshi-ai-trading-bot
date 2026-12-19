@@ -27,7 +27,7 @@ def verify_settlement_scope(row: dict) -> None:
         raise RecordError("Unverified settlement account or exchange partition") from None
 
 
-def _verify_cash(row: dict) -> None:
+def verify_settlement_cash(row: dict) -> None:
     try:
         settlement_cash(row)
     except (KeyError, TypeError, ArithmeticError, ValueError):
@@ -100,7 +100,7 @@ def settlement_pnl(rec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "pnl": _ledger_number(revenue - cost - fee),
         "settled_time": rec.get("settled_time"),
     }
-    _verify_cash(row)
+    verify_settlement_cash(row)
     return row
 
 
@@ -140,7 +140,7 @@ def settlement_to_record(settlement: Dict[str, Any]) -> Optional[Dict[str, Any]]
     result = settlement.get("result")
     if side not in ("yes", "no") or result not in ("yes", "no"):
         return None
-    _verify_cash(settlement)
+    verify_settlement_cash(settlement)
     x = fixed_count(str(settlement["count"]))
     count = int(x) if x == int(x) else _ledger_number(x)
     price = round(float(settlement["cost"]) / count, 6)
@@ -195,12 +195,12 @@ async def fetch_settlements(kalshi_client, limit: int = 200) -> List[Dict[str, A
 
 def load_settlements(path: str = DEFAULT_SETTLEMENTS_PATH, *, strict: bool = False) -> List[Dict[str, Any]]:
     p = runtime_file(DEFAULT_SETTLEMENTS_PATH, path)
-    rows = read_records(p, strict=strict)
+    rows = read_records(p, strict=strict, exact_numbers=strict)
     if not strict:
         return rows
     unique = unseen_settlements([], rows)
     for row in unique:
-        _verify_cash(row)
+        verify_settlement_cash(row)
     return unique
 
 
@@ -232,7 +232,7 @@ def record_settlements(rows: List[Dict[str, Any]], path: str = DEFAULT_SETTLEMEN
     with writer_lock(p):
         new = unseen_settlements(load_settlements(path, strict=True), rows)
         for row in new:
-            _verify_cash(row)
+            verify_settlement_cash(row)
         if new:
             append_locked(p, new)
     return new
@@ -246,7 +246,7 @@ def summarize_settlements(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     by_side: Dict[str, Dict[str, Any]] = {}
     for r in rows:
         verify_settlement_scope(r)
-        _verify_cash(r)
+        verify_settlement_cash(r)
         side = "mixed" if r.get("mixed_sides") else r.get("held_side", "?")
         d = by_side.setdefault(side, {"n": 0, "binary_n": 0, "wins": 0, "pnl": Decimal(0)})
         d["n"] += 1
