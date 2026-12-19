@@ -180,6 +180,8 @@ def check_rows(day: date, rows: list[dict], parents: dict[str, str]) -> Day:
                 "result",
                 "settlement_ts",
                 "settled_ts",
+                "settlement_value",
+                "yes_settlement_value_dollars",
                 "settlement_value_dollars",
                 "yes_value",
                 "outcome",

@@ -81,6 +81,8 @@ def test_demo_explains_broken_quiet_and_corrected_feeds_without_reading_private_
         ({"ticker": " "}, "identity"),
         ({"result": "yes"}, "outcomes_in_input"),
         ({"settlement_ts": "2030-04-01T12:00:00Z"}, "outcomes_in_input"),
+        ({"settlement_value": 100}, "outcomes_in_input"),
+        ({"yes_settlement_value_dollars": "1.0000"}, "outcomes_in_input"),
         ({"yes_ask": 1, "no_ask": 1, "yes_bid": 0, "no_bid": 0}, "unquoted"),
     ],
 )

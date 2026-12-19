@@ -57,6 +57,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Execution summaries distinguish plans from new entries. The legacy `TradingSystemResults.portfolio_expected_return` and `expected_annual_return` fields now return `None`. Maker profit estimates in dollars and directional forecasts over different horizons have no common return denominator.
 
 ### Fixed
+- [Backtest evidence](docs/STRATEGY_REVIEW.md) rejects legacy settlement fields in snapshots and contradictory outcomes. Damaged caches block new appends.
 - Conflicting contract values or legacy payout cents leave positions open and paper signals pending. [Review settlement assumptions](docs/PAPER_SIGNALS.md).
 - Account integration tests require explicit selection. The order integration files refuse standalone execution. See [test safety](SECURITY.md#test-suite-safety).
 - [Stream recovery](docs/STREAM_RECOVERY.md) invalidates affected books after sequence gaps and requires replacement snapshots.

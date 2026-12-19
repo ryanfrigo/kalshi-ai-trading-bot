@@ -7,12 +7,16 @@ ticker is only fetched once.
 """
 from __future__ import annotations
 
-import json
-from datetime import datetime
+from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
+from kalshi_toolbox.utils.balances import fixed_amount
+from kalshi_toolbox.utils.order_evidence import identifier
 from kalshi_toolbox.utils.records import append_locked, writer_lock
+from kalshi_toolbox.utils.settlement import dollar_contract_matches, final_yes_value
+from kalshi_toolbox.utils.strict_json import loads
 
 OUTCOMES_FILE = "outcomes.jsonl"
 LIVE_PATH = "/trade-api/v2/markets"
@@ -20,27 +24,66 @@ HISTORICAL_PATH = "/trade-api/v2/historical/markets"
 SETTLED_STATUSES = ("finalized", "settled")
 
 
-def _valid_time(value: Any) -> bool:
+def _utc(value: object) -> datetime:
     if not isinstance(value, str):
-        return False
+        raise ValueError("Missing settlement time")
     try:
-        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return stamp.tzinfo is not None
-    except ValueError:
-        return False
+        stamp = datetime.fromisoformat(value)
+        if stamp.utcoffset() is not None:
+            return stamp.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        pass
+    raise ValueError("Invalid settlement time")
 
 
-def _consistent(result, yes_value) -> bool:
-    if not isinstance(result, str) or not 0 <= yes_value <= 1:
-        return False
-    return (result != "yes" or yes_value == 1) and (result != "no" or yes_value == 0)
+def _payout(row: dict, raw: object) -> Decimal:
+    result = row.get("result", "")
+    if result not in ("yes", "no", "scalar", ""):
+        raise ValueError("Unknown settlement result")
+    # A legacy fractional receipt can have a blank label and an explicit price.
+    # No per-contract YES payout represents a void refund.
+    value = final_yes_value("finalized", result or "scalar", raw)
+    if value is None or not dollar_contract_matches(row, value):
+        raise ValueError("Invalid settlement payout")
+    if (
+        "yes_settlement_value_dollars" in row
+        and fixed_amount(row["yes_settlement_value_dollars"]) != value
+    ):
+        raise ValueError("Conflicting YES payout")
+    return value
+
+
+def checked_outcome(ticker: str, row: dict) -> dict:
+    """Validate a replay outcome before dropping redundant evidence."""
+    identifier(ticker)
+    if (
+        not isinstance(row, dict)
+        or row.get("ticker", ticker) != ticker
+        or row.get("market_ticker", ticker) != ticker
+        or row.get("status", "finalized") not in SETTLED_STATUSES
+        or type(row.get("yes_value")) not in (float, int)
+    ):
+        raise ValueError("Invalid outcome")
+    when = _utc(row.get("settled_ts"))
+    if "settlement_ts" in row and _utc(row["settlement_ts"]) != when:
+        raise ValueError("Conflicting settlement times")
+    # Convert tiny floats like 1e-6 into ordinary fixed-point text.
+    value = _payout(row, str(Decimal(str(row["yes_value"]))))
+    if "settlement_value_dollars" in row and fixed_amount(row["settlement_value_dollars"]) != value:
+        raise ValueError("Conflicting settlement amounts")
+    return {
+        "yes_value": float(value),
+        "result": row.get("result", ""),
+        "settled_ts": row["settled_ts"],
+    }
 
 
 def _insert(target: dict, ticker: str, outcome: dict) -> None:
     prior = target.get(ticker)
     if prior is not None:
-        if (prior["yes_value"] != outcome["yes_value"]
-                or datetime.fromisoformat(prior["settled_ts"]) != datetime.fromisoformat(outcome["settled_ts"])):
+        if prior["yes_value"] != outcome["yes_value"] or _utc(prior["settled_ts"]) != _utc(
+            outcome["settled_ts"]
+        ):
             raise ValueError("Conflicting payouts or settlement times for a market")
         return
     target[ticker] = outcome
@@ -54,20 +97,25 @@ def parse_outcome(market: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """
     if not isinstance(market, dict) or market.get("status") not in SETTLED_STATUSES:
         return None
-    settled_ts = market.get("settlement_ts")
-    if not _valid_time(settled_ts):
-        return None
-    result = market.get("result") or ""
-    raw = market.get("settlement_value_dollars")
-    if isinstance(raw, bool):
+    if market.get("market_ticker", market.get("ticker")) != market.get("ticker"):
         return None
     try:
-        yes_value = float(raw) if raw not in (None, "") else {"yes": 1.0, "no": 0.0}[result]
-    except (KeyError, TypeError, ValueError, OverflowError):
+        if "ticker" in market:
+            identifier(market["ticker"])
+        when = _utc(market.get("settlement_ts"))
+        if "settled_ts" in market and _utc(market["settled_ts"]) != when:
+            return None
+        value = _payout(market, market.get("settlement_value_dollars"))
+        if "yes_value" in market:
+            if type(market["yes_value"]) not in (int, float) or market["yes_value"] != float(value):
+                return None
+    except ValueError:
         return None
-    if not _consistent(result, yes_value):
-        return None
-    return {"yes_value": yes_value, "result": result, "settled_ts": settled_ts}
+    return {
+        "yes_value": float(value),
+        "result": market.get("result", ""),
+        "settled_ts": market["settlement_ts"],
+    }
 
 
 def load_outcomes(path, *, invalid: list[int] | None = None) -> Dict[str, Dict[str, Any]]:
@@ -79,20 +127,16 @@ def load_outcomes(path, *, invalid: list[int] | None = None) -> Dict[str, Dict[s
     for index, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
-        try:                    # a damaged or hand-edited line is dropped, never trusted
-            row = json.loads(line)
-            if isinstance(row["yes_value"], bool) or not _valid_time(row["settled_ts"]):
-                raise ValueError
-            yes_value = float(row["yes_value"])
-            if (not isinstance(row["ticker"], str) or not row["ticker"].strip()
-                    or not _consistent(row.get("result", ""), yes_value)):
-                raise ValueError
-        except (ValueError, KeyError, TypeError, OverflowError):
+        try:  # a damaged or hand-edited line is dropped, never trusted
+            row = loads(line, exact_numbers=True)
+            if isinstance(row, dict) and isinstance(row.get("yes_value"), str):
+                row["yes_value"] = float(fixed_amount(row["yes_value"]))
+            outcome = checked_outcome(row["ticker"], row)
+        except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
             if invalid is not None:
                 invalid.append(index)
             continue
-        _insert(out, row["ticker"], {"yes_value": yes_value, "result": row.get("result", ""),
-                                     "settled_ts": row["settled_ts"]})
+        _insert(out, row["ticker"], outcome)
     return out
 
 
@@ -102,34 +146,35 @@ def save_outcomes(path, new: Dict[str, Dict[str, Any]]) -> None:
         return
     p = Path(path)
     with writer_lock(p):
-        current = load_outcomes(p)
+        damaged = []
+        current = load_outcomes(p, invalid=damaged)
+        if damaged:
+            raise ValueError("Invalid outcome cache. Reconcile a copy before appending.")
         rows = []
-        for ticker, o in sorted(new.items()):
-            if (not isinstance(ticker, str) or not ticker.strip()
-                    or not isinstance(o, dict) or not _valid_time(o.get("settled_ts"))
-                    or type(o.get("yes_value")) not in (int, float)
-                    or not _consistent(o.get("result", ""), o["yes_value"])):
-                raise ValueError("Invalid outcome")
+        checked = {ticker: checked_outcome(ticker, o) for ticker, o in new.items()}
+        for ticker, outcome in sorted(checked.items()):
             if ticker not in current:
-                rows.append({"ticker": ticker, "yes_value": o["yes_value"],
-                             "result": o.get("result", ""), "settled_ts": o["settled_ts"]})
-            _insert(current, ticker, o)
+                rows.append({"ticker": ticker, **outcome})
+            _insert(current, ticker, outcome)
         if rows:
             append_locked(p, rows)
 
 
-async def fetch_outcomes(client, tickers: Iterable[str], batch: int = 40) -> Dict[str, Dict[str, Any]]:
+async def fetch_outcomes(
+    client, tickers: Iterable[str], batch: int = 40
+) -> Dict[str, Dict[str, Any]]:
     """Ask Kalshi how ``tickers`` resolved. Markets that have not settled are left out."""
     wanted: List[str] = sorted(set(tickers))
     found: Dict[str, Dict[str, Any]] = {}
     for i in range(0, len(wanted), batch):
-        chunk = wanted[i:i + batch]
+        chunk = wanted[i : i + batch]
         for path in (LIVE_PATH, HISTORICAL_PATH):
             missing = [t for t in chunk if t not in found]
             if not missing:
                 break
             resp = await client._make_authenticated_request(
-                "GET", path, params={"tickers": ",".join(missing), "limit": 100})
+                "GET", path, params={"tickers": ",".join(missing), "limit": 100}
+            )
             for market in (resp or {}).get("markets") or []:
                 outcome = parse_outcome(market)
                 if outcome and market.get("ticker") in missing:
