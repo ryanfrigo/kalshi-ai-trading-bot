@@ -6,6 +6,27 @@ This page covers the legacy position tracker in [jobs/execute.py](../kalshi_tool
 
 Stop every writer and preserve a private, consistent database backup. Test the migration on an isolated copy first. Do not downgrade a working database or mix old and new writers. The schema adds a nullable `positions.exit_request_id` and separate `exit_receipts` and `exit_fills` tables. It cannot reconstruct orders sent by older versions. The legacy `positions.live` flag was also used by simulation.
 
+## Check a database copy offline
+
+Use an inactive, consistent SQLite backup made after stopping every writer. Preserve all original files, including sidecars. Never delete a write-ahead log to make a check pass.
+
+```bash
+kalshi-bot checkup --database /path/to/copy.db
+kalshi-bot checkup --database /path/to/copy.db --json
+```
+
+With `--database`, the command reads **only this copy** and skips the account, settings, runtime and network. It performs no migration, repair or order operation. It prints fixed review codes. Exit code 1 means review is required.
+
+| Code | Checks |
+| --- | --- |
+| `database` | The named copy must exist, have the expected tables and remain stable. Links, journals and WAL sidecars require separate review. |
+| `entries` | Review request identity, order status, quantity, limit, execution price and fees. Account mode also uses this code for an unreadable default database. |
+| `exits` | Review pending and resting exits, position references, reused IDs, quantities, gross proceeds, fees and any saved fill details. |
+
+An exact duplicate can still represent an invalid second claim. Only one request can claim an exchange order. A final receipt with a fill requires fees, including an explicit zero when appropriate. Confirm missing evidence from original records. A direct acknowledgment may contain only aggregate amounts. A clean check cannot prove that every individual fill was saved or that any activity belonged to a particular operator.
+
+Without `--database`, `checkup` reads the configured account and reviews an optional `trading_system.db` in the launch directory. This file may differ across working directories. Use `history --check --database /path/to/copy.db` separately to inspect recorded trade rows.
+
 ## How to read an exit
 
 | State | What the tracker knows |

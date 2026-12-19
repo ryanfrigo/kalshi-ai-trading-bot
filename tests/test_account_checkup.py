@@ -366,6 +366,19 @@ async def test_unreadable_legacy_database_requires_review_and_no_migration(book,
     assert path.read_bytes() == b"broken"
 
 
+async def test_an_unknown_exit_in_the_default_ledger_cannot_pass_account_review(book, tmp_path):
+    from tests.test_exit_intents import open_case, run
+
+    path = tmp_path / "trading_system.db"
+    db, position, exchange = await open_case(path)
+    exchange.send = lambda kwargs: None
+    await run((db, position, exchange))
+    before = path.read_bytes()
+    assert await checkup(book, today=TODAY) == ["exits"]
+    assert path.read_bytes() == before
+    assert len(exchange.sent) == 1
+
+
 async def test_matching_position_size_cannot_clear_unconfirmed_guarded_receipt(book):
     row = dict(
         ticker=CANARY,

@@ -378,6 +378,23 @@ def cmd_checkup(args: argparse.Namespace) -> None:
     import json
     from contextlib import redirect_stderr, redirect_stdout
 
+    if getattr(args, "database", None) is not None:
+        from kalshi_toolbox.agent.receipt_check import REVIEW as receipt_review, check_database
+
+        issues = check_database(Path(args.database))
+        if args.json:
+            print(json.dumps({"scope": "local_receipts", "coverage_verified": False,
+                              "review_required": bool(issues), "issues": issues}))
+        else:
+            print("Local receipts only · no account access")
+            for issue in issues:
+                print(f"  [{issue}] {receipt_review[issue]}")
+            if not issues:
+                print("  No receipt issues found. Ownership and account coverage remain unverified.")
+        if issues:
+            raise SystemExit(1)
+        return
+
     from kalshi_toolbox.agent.checkup import REVIEW, run_checkup
 
     # The general client logs request errors, which may include account details.
@@ -2031,6 +2048,7 @@ def build_parser() -> argparse.ArgumentParser:
         "checkup", help="Read account and local risk state. Print review flags only. No orders."
     )
     p_checkup.add_argument("--json", action="store_true", help="Emit only fixed review codes")
+    p_checkup.add_argument("--database", metavar="COPY", help="Only inspect receipts in an inactive SQLite copy offline")
     p_checkup.set_defaults(func=cmd_checkup)
 
     # --- brief (agent situational awareness) ---
