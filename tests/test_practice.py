@@ -45,11 +45,14 @@ def test_generated_books_require_no_exchange_or_outcome_file(tmp_path, monkeypat
     assert run(capsys) == result
     assert run(capsys, "--seed", 10) != result
     report = Path("data/reports/practice.html")
-    assert {p for p in tmp_path.rglob("*") if p.is_file()} == {report.resolve()}
+    lock = report.with_suffix(".html.lock")
+    assert {p for p in tmp_path.rglob("*") if p.is_file()} == {report.resolve(), lock.resolve()}
+    assert lock.read_bytes() == b""
     assert payload(report.read_text())["practice"] == 1
     assert "offline-review-v1:practice" in report.read_text()
     if os.name == "posix":
         assert stat.S_IMODE(report.stat().st_mode) == 0o600
+        assert stat.S_IMODE(lock.stat().st_mode) == 0o600
 
 
 def test_starter_runs_with_no_project_import_and_is_never_overwritten(tmp_path, capsys):

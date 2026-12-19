@@ -23,6 +23,12 @@ For a check against cherry-picking, the same 30-step demo across seeds 1 through
 
 The quote example considers ten contracts at 40¢ on the chosen side. It estimates 17¢ in fees, a $4.17 loss if that side loses and a $5.83 profit if it wins. Break-even rises from 41.70% to 42.70% with an extra cent of cost per contract. The command uses whole cents and whole contracts, assumes one fill and a binary $1 or $0 payout, and rounds the break-even percentage up to the next hundredth of a point. A value above 100% means even a win would lose money under those assumptions.
 
+## Save a report safely
+
+Choose a private local directory you control. Keep fictional examples, custom replays and account reports at separate paths. The HTML and Markdown exporters check the generated header, reject symlinks and hard links, and stage a complete owner-only file before replacing an earlier report of the same kind. A rerun can replace edits below the header. Keep notes in a separate document.
+
+An empty sibling such as `review.html.lock` coordinates toolkit writers across refreshes. Leave it in place. These locks cannot control other applications or untrusted parent directories. A new destination requires a filesystem that supports hard links. If saving fails, preserve any existing files and retry with a new name on local storage. On shared devices also restrict the directory's permissions.
+
 ## What each result measures
 
 | View | Inputs and interpretation | Privacy |
