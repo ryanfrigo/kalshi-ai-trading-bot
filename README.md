@@ -59,7 +59,7 @@ Run `kalshi-bot practice --starter my_strategy.py --html` from the development e
 | Part | What it does | Where |
 |---|---|---|
 | REST client | Signed requests, retries, v2 order payloads, pagination for markets, events, positions, fills, orders | `kalshi_toolbox/clients/kalshi_client.py` |
-| WebSocket client | Ticker, trade, order book and fill channels; reconnects; order book gap recovery | `kalshi_toolbox/clients/kalshi_ws.py` |
+| WebSocket client | Ticker, trade, order book and fill channels with [gap recovery per market](docs/STREAM_RECOVERY.md) | `kalshi_toolbox/clients/kalshi_ws.py` |
 | Risk governor | Daily-loss limit, drawdown limit and a manual halt file, checked inside `place_order` | `kalshi_toolbox/risk/risk_governor.py` |
 | Guarded orders | Check risk limits and save a pending request before dispatch. Reconcile unclear outcomes before retrying | `kalshi_toolbox/agent/toolbelt.py` |
 | Fees and prices | Estimate one-order fees and break-even probability, parse the book and v2 prices | `kalshi_toolbox/utils/fees.py`, `kalshi_toolbox/utils/market_prices.py` |

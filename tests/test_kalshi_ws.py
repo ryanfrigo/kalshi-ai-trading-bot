@@ -1,6 +1,6 @@
 """Behaviour tests for kalshi_toolbox/clients/kalshi_ws.py over a fake websocket transport.
 
-No network, no real credentials: a throwaway RSA key is generated per test and
+No network, no real credentials: a throwaway RSA key is generated for this module and
 ``websockets.connect`` is replaced with a fake that hands out scripted sockets.
 """
 
@@ -56,8 +56,11 @@ class FakeWS:
         self.pings = 0
         self.closed = False
         self.close_raises = None
+        self.listening = asyncio.Event()
+        self.sent_message = asyncio.Event()
 
     async def recv(self):
+        self.listening.set()
         item = await self.inbox.get()
         if isinstance(item, BaseException):
             raise item
@@ -65,6 +68,7 @@ class FakeWS:
 
     async def send(self, data):
         self.sent.append(json.loads(data))
+        self.sent_message.set()
 
     async def ping(self):
         self.pings += 1
@@ -77,8 +81,9 @@ class FakeWS:
         self.inbox.put_nowait(_closed(1000, "bye"))
 
 
-@pytest.fixture
-def key_path(tmp_path):
+@pytest.fixture(scope="module")
+def key_path(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("ws-keys")
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     p = tmp_path / "throwaway_test_key.pem"
     p.write_bytes(
@@ -88,7 +93,7 @@ def key_path(tmp_path):
             serialization.NoEncryption(),
         )
     )
-    p.with_suffix(".pub")  # path only; public key is derived in-test
+    p.chmod(0o600)
     return str(p), key.public_key()
 
 
@@ -274,7 +279,7 @@ async def test_unsubscribe_when_disconnected_is_silent(ws):
         ("fill", "on_fill", EVENT_FILL_RECEIVED),
     ],
 )
-async def test_each_channel_reaches_its_callback_and_the_event_bus(ws, bus, msg_type, register, event):
+async def test_each_channel_reaches_its_callback_and_the_event_bus(ws, bus, transport, msg_type, register, event):
     got, bus_got = [], []
 
     async def cb(m):
@@ -283,9 +288,14 @@ async def test_each_channel_reaches_its_callback_and_the_event_bus(ws, bus, msg_
     async def on_event(e):
         bus_got.append(e)
 
+    payload = {"type": msg_type, "msg": {"market_ticker": "MKT"}}
+    if register == "on_orderbook":
+        await _book_connected(ws, transport)
+        if msg_type == "orderbook_delta":
+            await ws._dispatch(_ob("orderbook_snapshot", 7, 1))
+        payload = json.loads(_ob(msg_type, 7, 2))
     getattr(ws, register)(cb)
     bus.subscribe(event, on_event)
-    payload = {"type": msg_type, "msg": {"market_ticker": "MKT"}}
     await ws._dispatch(json.dumps(payload))
     assert got == [payload]
     assert len(bus_got) == 1 and bus_got[0].event_type == event and bus_got[0].data == payload
@@ -397,36 +407,30 @@ async def test_async_context_manager_connects_and_closes(ws, transport):
     assert sock.closed and ws.state is ConnectionState.DISCONNECTED
 
 
-async def test_keepalive_pings_while_connected(ws, transport, monkeypatch):
+@pytest.mark.parametrize("fail_first", [False, True])
+async def test_keepalive_reaches_a_second_ping(ws, transport, monkeypatch, fail_first):
     sock = await _connected(ws, transport)
     monkeypatch.setattr(kalshi_ws, "_PING_INTERVAL_S", 0.01)
-    ws._should_run = True
-    task = asyncio.create_task(ws._keepalive_loop())
-    await _REAL_SLEEP(0.1)
-    ws._should_run = False
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
-    assert sock.pings >= 2
+    second_ping = asyncio.Event()
+    ping = sock.ping
 
-
-async def test_keepalive_survives_a_failed_ping(ws, transport, monkeypatch):
-    sock = await _connected(ws, transport)
-    monkeypatch.setattr(kalshi_ws, "_PING_INTERVAL_S", 0.01)
-    calls = {"n": 0}
-
-    async def flaky():
-        calls["n"] += 1
-        if calls["n"] == 1:
+    async def observed_ping():
+        await ping()
+        if sock.pings == 1 and fail_first:
             raise OSError("ping failed")
+        if sock.pings >= 2:
+            second_ping.set()
 
-    sock.ping = flaky
+    sock.ping = observed_ping
     ws._should_run = True
     task = asyncio.create_task(ws._keepalive_loop())
-    await _REAL_SLEEP(0.1)
-    ws._should_run = False
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
-    assert calls["n"] >= 2
+    try:
+        await asyncio.wait_for(second_ping.wait(), timeout=5)
+        assert sock.pings >= 2
+    finally:
+        ws._should_run = False
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 # ------------------------------------------------------------------- reconnect
@@ -506,7 +510,7 @@ async def test_close_during_backoff_stops_reconnecting(ws, transport, delays, mo
 async def test_closed_by_us_does_not_reconnect(ws, transport, delays):
     sock = await _connected(ws, transport)
     task = asyncio.create_task(ws.run())
-    await _REAL_SLEEP(0.01)
+    await asyncio.wait_for(sock.listening.wait(), timeout=5)
     await ws.close()
     await asyncio.wait_for(task, 5)
     assert sock.closed and len(transport.calls) == 1
@@ -529,8 +533,22 @@ async def test_unexpected_exception_in_loop_triggers_reconnect(ws, transport, de
 # ------------------------------------------------- sequence gaps / resubscribe
 
 
+async def _book_connected(ws, transport, sids=(7,)):
+    sock = await _connected(ws, transport)
+    for sid in sids:
+        await ws.subscribe(["A"], [CHANNEL_ORDERBOOK_DELTA])
+        await ws._dispatch(_ack(sock.sent[-1]["id"], CHANNEL_ORDERBOOK_DELTA, sid))
+    sock.sent.clear()
+    return sock
+
+
 def _ob(kind, sid, seq):
-    return json.dumps({"type": kind, "sid": sid, "seq": seq, "msg": {}})
+    body = {"market_ticker": "A"}
+    if kind == "orderbook_snapshot":
+        body.update(yes_dollars_fp=[], no_dollars_fp=[])
+    else:
+        body.update(price_dollars="0.4000", side="yes", delta_fp="1.00")
+    return json.dumps({"type": kind, "sid": sid, "seq": seq, "msg": body})
 
 
 async def _collecting(ws):
@@ -544,7 +562,7 @@ async def _collecting(ws):
 
 
 async def test_in_order_sequence_passes_through_without_resync(ws, transport):
-    sock = await _connected(ws, transport)
+    sock = await _book_connected(ws, transport)
     got = await _collecting(ws)
     for kind, seq in [("orderbook_snapshot", 1), ("orderbook_delta", 2), ("orderbook_delta", 3)]:
         await ws._dispatch(_ob(kind, 7, seq))
@@ -553,18 +571,18 @@ async def test_in_order_sequence_passes_through_without_resync(ws, transport):
 
 
 async def test_sequence_gap_drops_message_and_requests_snapshot(ws, transport):
-    sock = await _connected(ws, transport)
+    sock = await _book_connected(ws, transport)
     got = await _collecting(ws)
     await ws._dispatch(_ob("orderbook_snapshot", 7, 1))
     await ws._dispatch(_ob("orderbook_delta", 7, 4))  # 2, 3 missing
     assert [g[1] for g in got] == [1]
     assert len(sock.sent) == 1
     assert sock.sent[0]["cmd"] == "update_subscription"
-    assert sock.sent[0]["params"] == {"sid": 7, "action": "get_snapshot"}
+    assert sock.sent[0]["params"] == {"sid": 7, "action": "get_snapshot", "market_tickers": ["A"]}
 
 
 async def test_deltas_stay_dropped_until_snapshot_then_resume(ws, transport):
-    sock = await _connected(ws, transport)
+    sock = await _book_connected(ws, transport)
     got = await _collecting(ws)
     await ws._dispatch(_ob("orderbook_snapshot", 7, 1))
     await ws._dispatch(_ob("orderbook_delta", 7, 4))
@@ -578,7 +596,7 @@ async def test_deltas_stay_dropped_until_snapshot_then_resume(ws, transport):
 async def test_gap_warning_is_logged(ws, transport, monkeypatch):
     from unittest.mock import MagicMock
 
-    await _connected(ws, transport)
+    await _book_connected(ws, transport)
     await ws._dispatch(_ob("orderbook_snapshot", 7, 1))
     log = MagicMock()
     monkeypatch.setattr(type(ws), "logger", log, raising=False)
@@ -587,20 +605,22 @@ async def test_gap_warning_is_logged(ws, transport, monkeypatch):
 
 
 async def test_duplicate_and_old_seq_are_dropped(ws, transport):
-    sock = await _connected(ws, transport)
+    sock = await _book_connected(ws, transport)
     got = await _collecting(ws)
-    for seq in (1, 2, 2, 1, 3):
+    await ws._dispatch(_ob("orderbook_snapshot", 7, 1))
+    for seq in (2, 2, 1, 3):
         await ws._dispatch(_ob("orderbook_delta", 7, seq))
     assert [g[1] for g in got] == [1, 2, 3]
     assert sock.sent == []  # duplicates are not gaps
 
 
 async def test_seq_is_tracked_per_sid(ws, transport):
-    sock = await _connected(ws, transport)
+    sock = await _book_connected(ws, transport, sids=(1, 2))
     got = await _collecting(ws)
     for sid, seq in [(1, 1), (2, 5), (1, 2), (2, 6), (1, 3)]:
-        await ws._dispatch(_ob("orderbook_delta", sid, seq))
-    assert got == [(1, 1, "orderbook_delta"), (2, 5, "orderbook_delta"), (1, 2, "orderbook_delta"),
+        kind = "orderbook_snapshot" if (sid, seq) in ((1, 1), (2, 5)) else "orderbook_delta"
+        await ws._dispatch(_ob(kind, sid, seq))
+    assert got == [(1, 1, "orderbook_snapshot"), (2, 5, "orderbook_snapshot"), (1, 2, "orderbook_delta"),
                    (2, 6, "orderbook_delta"), (1, 3, "orderbook_delta")]
     assert sock.sent == []
     await ws._dispatch(_ob("orderbook_delta", 2, 9))  # gap on sid 2 only
@@ -610,9 +630,9 @@ async def test_seq_is_tracked_per_sid(ws, transport):
 
 
 async def test_failed_snapshot_request_is_retried_on_next_message(ws, transport):
-    sock = await _connected(ws, transport)
+    sock = await _book_connected(ws, transport)
     got = await _collecting(ws)
-    await ws._dispatch(_ob("orderbook_delta", 7, 1))
+    await ws._dispatch(_ob("orderbook_snapshot", 7, 1))
     real_send, calls = sock.send, {"n": 0}
 
     async def flaky(data):
@@ -643,20 +663,20 @@ async def test_messages_without_sid_or_seq_pass_through(ws, transport):
 
 
 async def test_reconnect_resets_sequence_state(ws, transport, delays):
-    first = await _connected(ws, transport, FakeWS())
-    second = FakeWS([_ob("orderbook_delta", 1, 1)])  # new connection restarts seq at 1
+    first = await _book_connected(ws, transport, sids=(1,))
+    second = FakeWS([_ack(2, CHANNEL_ORDERBOOK_DELTA, 1), _ob("orderbook_snapshot", 1, 1)])
     transport.sockets.append(second)
     got = await _collecting(ws)
 
     async def cb(m):
         await ws.close()
 
-    await ws._dispatch(_ob("orderbook_delta", 1, 5))
+    await ws._dispatch(_ob("orderbook_snapshot", 1, 5))
     ws.on_orderbook(cb)
     first.inbox.put_nowait(_closed())
     await asyncio.wait_for(ws.run(), 5)
     assert [g[1] for g in got] == [5, 1]
-    assert second.sent == []
+    assert [m["cmd"] for m in second.sent] == ["subscribe"]
 
 
 async def test_reconnect_restores_exactly_the_prior_subscriptions(ws, transport, delays):
@@ -745,7 +765,7 @@ async def test_snapshot_timeout_unsubscribes_then_resubscribes_and_tracks_new_si
     await ws._dispatch(_ob("orderbook_delta", 9, 2))
     assert [(g[0], g[1]) for g in got] == [(9, 1), (9, 2)]
     await ws._dispatch(_ob("orderbook_delta", 9, 5))  # gap on the NEW sid is detected
-    assert sock.sent[-1]["params"] == {"sid": 9, "action": "get_snapshot"}
+    assert sock.sent[-1]["params"] == {"sid": 9, "action": "get_snapshot", "market_tickers": ["A"]}
 
 
 async def test_fallback_fires_only_once_per_gap(ws, transport, clock):
@@ -785,8 +805,9 @@ async def test_missing_unsubscribed_ack_resubscribes_after_timeout(ws, transport
 async def test_run_loop_checks_timeout_without_traffic(ws, transport, clock, delays):
     sock = await _gapped(ws, transport)
     clock["now"] += 6
+    sock.sent_message.clear()
     task = asyncio.create_task(ws.run())
-    await _REAL_SLEEP(0.05)
+    await asyncio.wait_for(sock.sent_message.wait(), timeout=5)
     assert sock.sent[-1]["cmd"] == "unsubscribe"
     await ws.close()
     await asyncio.wait_for(task, 5)

@@ -12,13 +12,13 @@ import os
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from pathlib import Path
 from typing import Any, Callable, Coroutine, Dict, List, Optional, Set
 
 import websockets
 import websockets.exceptions
 from cryptography.hazmat.primitives import serialization
 
+from kalshi_toolbox.clients.book_sequence import BookSequence, Step
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.events.event_bus import (
     EVENT_FILL_RECEIVED,
@@ -154,7 +154,7 @@ class KalshiWebSocket(TradingLoggerMixin):
 
         # Sequence tracking, per subscription id (sid). seq is only comparable
         # within one sid on one connection, so both are cleared on reconnect.
-        self._last_seq: Dict[int, int] = {}
+        self._books: Dict[int, BookSequence] = {}
         self._awaiting_snapshot: Dict[int, _GapState] = {}
 
         # sid bookkeeping from 'subscribed' acks: sid -> (channel, tickers), and
@@ -255,6 +255,12 @@ class KalshiWebSocket(TradingLoggerMixin):
                 ping_timeout=None,
                 close_timeout=5,
             )
+            # Subscription IDs are scoped to one connection, including a
+            # direct connect() after close().
+            self._books.clear()
+            self._awaiting_snapshot.clear()
+            self._sid_info.clear()
+            self._pending_acks.clear()
             self._state = ConnectionState.CONNECTED
             self.logger.info("WebSocket connected")
         except Exception:
@@ -271,12 +277,6 @@ class KalshiWebSocket(TradingLoggerMixin):
             self.logger.info("Attempting reconnect", backoff_s=backoff)
             try:
                 await self.connect()
-
-                # New connection => new sids and fresh snapshots.
-                self._last_seq.clear()
-                self._awaiting_snapshot.clear()
-                self._sid_info.clear()
-                self._pending_acks.clear()
 
                 # Resubscribe to exactly the (channel, tickers) pairs that were
                 # active, grouping channels that share the same ticker set.
@@ -401,11 +401,19 @@ class KalshiWebSocket(TradingLoggerMixin):
             }))
 
         for sid in whole:
-            self._sid_info.pop(sid, None)
-            self._last_seq.pop(sid, None)
-            self._awaiting_snapshot.pop(sid, None)
+            self._forget_sid(sid)
         for sid, hit in partial:
-            self._sid_info[sid][1].difference_update(hit)
+            if sid in self._books:
+                book = self._books[sid]
+                book.remove(hit)
+                if book.complete and not self._retiring(sid):
+                    self._awaiting_snapshot.pop(sid, None)
+            elif sid in self._sid_info:
+                self._sid_info[sid][1].difference_update(hit)
+        for command, (_, pending) in list(self._pending_acks.items()):
+            pending.difference_update(tickers)
+            if not pending:
+                del self._pending_acks[command]
         self._sub_state.tickers.difference_update(tickers)
         for subscribed in self._sub_state.by_channel.values():
             subscribed.difference_update(tickers)
@@ -440,68 +448,116 @@ class KalshiWebSocket(TradingLoggerMixin):
     # Sequence-gap detection
     # ------------------------------------------------------------------
 
-    async def _accept_sequence(self, msg: Dict[str, Any], msg_type: str) -> bool:
+    def book_in_sequence(self, ticker: str) -> bool:
+        """Has this connection received a baseline with no known gap for the market?
+
+        This does not check time, liquidity, price or whether a consumer processed
+        its callbacks. Discard any cached book when the answer is False.
         """
-        Return True if ``msg`` should be dispatched, False if it must be dropped.
+        if not self.is_connected:
+            return False
+        return any(
+            ticker in book.covered and not self._retiring(sid)
+            for sid, book in self._books.items()
+        )
 
-        Per https://docs.kalshi.com/websockets/orderbook-updates every message
-        carries ``sid`` and a per-subscription ``seq``; deltas must be applied
-        in seq order, and on a gap the local book must be replaced by a fresh
-        snapshot ("Always replace your local book with a received snapshot
-        before applying subsequent deltas"). A repeated ``subscribe`` alone does
-        not resync, so we request ``update_subscription`` / ``get_snapshot``
-        (https://docs.kalshi.com/websockets/websocket-connection, which lists
-        the action but gives no example; the payload below follows its schema).
-
-        Duplicate or older seq -> dropped. Gap -> the out-of-order message is
-        dropped, a snapshot is requested, and deltas for that sid stay dropped
-        until a snapshot arrives. Messages without an integer sid and seq are
-        passed through untouched.
-        """
-        sid, seq = msg.get("sid"), msg.get("seq")
-        if not all(isinstance(v, int) and not isinstance(v, bool) for v in (sid, seq)):
-            return True
-
+    def _retiring(self, sid: int) -> bool:
         state = self._awaiting_snapshot.get(sid)
-        if state is not None:
-            if state.unsubscribed_at is None and msg_type == "orderbook_snapshot":
-                del self._awaiting_snapshot[sid]
-                self._last_seq[sid] = seq
-                return True
-            await self._check_snapshot_timeouts()
-            if state.unsubscribed_at is None and not state.requested:
-                await self._request_snapshot(sid)  # earlier request failed; retry
-            return False
+        return state is not None and state.unsubscribed_at is not None
 
-        last = self._last_seq.get(sid)
-        if last is not None and seq <= last:
-            self.logger.debug("Dropping duplicate/old message", sid=sid, seq=seq, last_seq=last)
-            return False
-        if last is not None and seq != last + 1:
-            self.logger.warning(
-                "Sequence gap detected; requesting fresh snapshot",
-                sid=sid,
-                expected_seq=last + 1,
-                received_seq=seq,
-            )
-            self._awaiting_snapshot[sid] = _GapState(since=_now())
+    def _forget_sid(self, sid: int) -> None:
+        self._sid_info.pop(sid, None)
+        self._books.pop(sid, None)
+        self._awaiting_snapshot.pop(sid, None)
+
+    async def _invalidate_books(self) -> None:
+        """An uninterpretable frame could contain an update for any active book."""
+        for sid, book in list(self._books.items()):
+            changed = bool(book.covered)
+            book.covered.clear()
+            await self._refresh(sid, restart=changed)
+
+    async def _refresh(self, sid: int, *, restart: bool = False) -> None:
+        book = self._books.get(sid)
+        if book is None or self._retiring(sid):
+            return
+        if book.complete:
+            self._awaiting_snapshot.pop(sid, None)
+            return
+        state = self._awaiting_snapshot.setdefault(sid, _GapState(since=_now()))
+        if restart or not state.requested:
+            state.requested = False
             await self._request_snapshot(sid)
+
+    async def _accept_sequence(self, msg: Dict[str, Any], msg_type: str) -> bool:
+        """One sequence per book subscription, one replacement per market."""
+        if msg_type not in ("orderbook_delta", "orderbook_snapshot", "ok"):
+            return True
+        sid = msg.get("sid")
+        if type(sid) is not int or sid < 1:
+            if msg_type != "ok":
+                await self._invalidate_books()
             return False
 
-        self._last_seq[sid] = seq
-        return True
+        if msg_type == "ok" and sid in self._sid_info and sid not in self._books:
+            self._record_added(msg, sid)
+            return False
+        book = self._books.get(sid)
+        if book is None or not self.is_connected:
+            return False
+        if sid in self._awaiting_snapshot:
+            await self._check_snapshot_timeouts()
+            if self._books.get(sid) is not book or self._retiring(sid):
+                return False
+
+        had_coverage = bool(book.covered)
+        step = book.advance(msg.get("seq"))
+        if step is Step.REPEATED:
+            return False
+        if step is Step.INVALID:
+            await self._refresh(sid, restart=had_coverage)
+            return False
+        if step is Step.GAP:
+            self.logger.warning("Order book sequence gap detected")
+
+        if msg_type == "ok":
+            self._record_added(msg, sid)
+            accepted = False
+        else:
+            body = msg.get("msg")
+            ticker = body.get("market_ticker") if isinstance(body, dict) else None
+            if not isinstance(ticker, str) or not ticker or ticker.strip() != ticker:
+                book.covered.clear()
+                await self._refresh(sid, restart=had_coverage)
+                return False
+            accepted = book.accepts(ticker, snapshot=msg_type == "orderbook_snapshot")
+            if not accepted and ticker in book.members and sid not in self._awaiting_snapshot:
+                await self._refresh(sid)
+                return False
+
+        if step is Step.GAP or sid in self._awaiting_snapshot:
+            await self._refresh(sid, restart=step is Step.GAP and had_coverage)
+        return accepted
 
     async def _request_snapshot(self, sid: int) -> None:
-        """Ask the server to resend an orderbook_snapshot for every market on ``sid``."""
+        """Ask only for markets still waiting for a valid replacement."""
+        book = self._books.get(sid)
+        if book is None or book.complete:
+            return
         try:
             await self._ws.send(json.dumps({
                 "id": self._next_msg_id(),
                 "cmd": "update_subscription",
-                "params": {"sid": sid, "action": "get_snapshot"},
+                "params": {
+                    "sid": sid,
+                    "action": "get_snapshot",
+                    "market_tickers": sorted(book.members - book.covered),
+                },
             }))
-            self._awaiting_snapshot[sid].requested = True
+            if sid in self._awaiting_snapshot:
+                self._awaiting_snapshot[sid].requested = True
         except Exception:
-            self.logger.warning("Snapshot request failed", sid=sid)
+            self.logger.warning("Snapshot request failed")
 
     async def _check_snapshot_timeouts(self) -> None:
         """
@@ -537,12 +593,8 @@ class KalshiWebSocket(TradingLoggerMixin):
 
     async def _resubscribe_sid(self, sid: int) -> None:
         """Drop all state for ``sid`` and subscribe its (channel, tickers) afresh."""
-        channel, tickers = self._sid_info.pop(sid, (None, None))
-        if channel is None:  # never saw its ack; only orderbook sids get gap-checked
-            channel = CHANNEL_ORDERBOOK_DELTA
-            tickers = self._sub_state.by_channel.get(channel, set())
-        self._awaiting_snapshot.pop(sid, None)
-        self._last_seq.pop(sid, None)
+        channel, tickers = self._sid_info.get(sid, (None, None))
+        self._forget_sid(sid)
         if not tickers:
             return
         try:
@@ -568,8 +620,30 @@ class KalshiWebSocket(TradingLoggerMixin):
         channels.discard(channel)
         if not channels:
             del self._pending_acks[msg["id"]]
-        # a repeated subscribe on a channel returns the same sid: union the tickers
         self._sid_info.setdefault(sid, (channel, set()))[1].update(tickers)
+        if channel == CHANNEL_ORDERBOOK_DELTA:
+            self._books.setdefault(sid, BookSequence(self._sid_info[sid][1]))
+
+    def _record_added(self, msg: Dict[str, Any], sid: int) -> None:
+        """A repeated subscribe returns ok on the existing sid."""
+        command = msg.get("id")
+        if type(command) is not int or command not in self._pending_acks:
+            return
+        channels, requested = self._pending_acks[command]
+        channel, tickers = self._sid_info[sid]
+        body = msg.get("msg")
+        names = body.get("market_tickers") if isinstance(body, dict) else None
+        if (
+            channel not in channels
+            or not isinstance(names, list)
+            or not all(isinstance(name, str) for name in names)
+            or not requested.issubset(names)
+        ):
+            return
+        tickers.update(requested)
+        channels.discard(channel)
+        if not channels:
+            del self._pending_acks[command]
 
     async def _on_unsubscribed(self, msg: Dict[str, Any]) -> None:
         sid = msg.get("sid")
@@ -579,8 +653,7 @@ class KalshiWebSocket(TradingLoggerMixin):
         if state is not None and state.unsubscribed_at is not None:
             await self._resubscribe_sid(sid)
         else:
-            self._sid_info.pop(sid, None)
-            self._last_seq.pop(sid, None)
+            self._forget_sid(sid)
 
     # ------------------------------------------------------------------
     # Message dispatch
@@ -592,10 +665,12 @@ class KalshiWebSocket(TradingLoggerMixin):
             msg = exchange_object(raw)
         except (ValueError, RecursionError, TypeError):
             self.logger.warning("Dropping invalid WebSocket frame")
+            await self._invalidate_books()
             return
 
         msg_type = msg.get("type")
         if not isinstance(msg_type, str):
+            await self._invalidate_books()
             return
 
         # Map Kalshi message types to our internal channel keys and EventBus event types
@@ -615,6 +690,9 @@ class KalshiWebSocket(TradingLoggerMixin):
             "fill": EVENT_FILL_RECEIVED,
         }
 
+        if msg_type == "ok":
+            await self._accept_sequence(msg, msg_type)
+            return
         if msg_type == "subscribed":
             self._record_subscribed(msg)
             return
