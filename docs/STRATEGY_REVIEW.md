@@ -301,6 +301,12 @@ WebSocket diagnostics omit raw frames, market names, close reasons, callback tra
 
 Explicit command results, terminal output, prior logs, local ledgers and an embedding application's own handlers can still contain sensitive data. Check them privately. Never upload raw logs, credentials or trading evidence to an issue.
 
+### Experimental quote monitor
+
+The example market maker's optional monitor is read-only. A changed price or unverifiable reading flags an order for review. It never requests cancellation or changes the recorded order status. A later price cannot clear the flag. The comparison uses the last trade on the selected side and says nothing about available liquidity.
+
+`active_orders` counts local `placed` records only, which can include simulations. `review_required_orders` counts flagged records. These are in-memory diagnostics. They cannot establish exchange exposure, ownership or pending commitments. Always reconcile all open orders, unresolved requests and fills independently. The example's market-discovery path remains experimental.
+
 ## Saved decision rules
 
 The guarded buy path reads the local `edge_policy.json` before its risk check and verifies it again when reserving the intent in the decision journal. If the gate appears, disappears or changes in between, review the decision again. A damaged or linked file is unreadable. The legacy explicit override bypasses rules and can bypass an unreadable file. Keep it off. Independent clients, other journals and manual activity are outside this check. Changes after reservation cannot recall a submission.

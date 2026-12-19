@@ -7,14 +7,12 @@ test_strategies_unified_immediate.py, and the owner's decision).
 import json
 import math
 import time
-from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from kalshi_toolbox.config.settings import settings
-from kalshi_toolbox.strategies import market_making
 from kalshi_toolbox.strategies.market_making import (
     AdvancedMarketMaker,
     LimitOrder,
@@ -339,13 +337,17 @@ def test_calculation_error_returns_none():
 
 # ---------------------------------------------------------------- tracked orders
 
+
 def test_monitor_only_checks_placed_orders():
     mm = maker({"last_price_dollars": "0.90"})
     placed = LimitOrder("T", "YES", 40.0, 1, status="placed")
     failed = LimitOrder("T", "YES", 40.0, 1, status="failed")
     mm.active_orders["T"] = [placed, failed]
     run(mm.monitor_and_update_orders())
-    assert (placed.status, failed.status) == ("cancelled", "failed")
+    assert (placed.status, failed.status) == ("placed", "failed")
+    assert placed.review_required and not failed.review_required
+    assert mm.get_performance_summary()["review_required_orders"] == 1
+    mm.kalshi_client.get_market.assert_awaited_once_with("T")
 
 
 def test_monitor_leaves_an_order_that_has_not_moved():
@@ -353,7 +355,20 @@ def test_monitor_leaves_an_order_that_has_not_moved():
     placed = LimitOrder("T", "YES", 40.0, 1, status="placed")
     mm.active_orders["T"] = [placed]
     run(mm.monitor_and_update_orders())
-    assert placed.status == "placed"
+    assert placed.status == "placed" and not placed.review_required
+
+
+def test_later_price_cannot_clear_a_review_or_release_an_order():
+    mm = maker({"last_price_dollars": "0.65"})
+    order = LimitOrder("T", "YES", 40.0, 1, status="placed")
+    mm.active_orders["T"] = [order]
+    run(mm.monitor_and_update_orders())
+    mm.kalshi_client.get_market.return_value = {"last_price_dollars": "0.40"}
+    run(mm.monitor_and_update_orders())
+    assert order.review_required and order.status == "placed"
+    assert mm.get_performance_summary()["active_orders"] == 1
+    mm.kalshi_client.cancel_order.assert_not_called()
+    mm.kalshi_client.place_order.assert_not_awaited()
 
 
 def test_monitor_survives_an_error_on_one_market():
@@ -362,7 +377,7 @@ def test_monitor_survives_an_error_on_one_market():
     second = LimitOrder("B", "YES", 40.0, 1, status="placed")
     mm.active_orders = {"A": [LimitOrder("A", "YES", 40.0, 1, status="placed")], "B": [second]}
     run(mm.monitor_and_update_orders())
-    assert second.status == "cancelled"
+    assert second.status == "placed" and second.review_required
 
 
 def test_should_update_is_false_on_an_empty_read():
@@ -376,33 +391,71 @@ def test_should_update_is_false_on_a_read_error():
     assert run(mm._should_update_order(LimitOrder("T", "YES", 40.0, 1))) is False
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "DEAD CODE, nothing calls monitor_and_update_orders. _should_update_order compares every "
-    "order with the YES price, so a NO bid at 40c on a market whose YES last is 60c reads as "
-    "20c away when it sits exactly at the market."))
 def test_should_update_compares_a_no_order_with_the_no_price():
     mm = maker({"last_price_dollars": "0.60"})
     assert run(mm._should_update_order(LimitOrder("T", "NO", 40.0, 1))) is False
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "DEAD CODE, nothing calls it. _update_order marks a live order cancelled and never tells "
-    "the exchange, so the order keeps resting while the bot believes it is gone."))
-def test_update_order_cancels_on_the_exchange():
+@pytest.mark.parametrize("order_id", ["o1", None, "sim_unknown"])
+def test_monitor_neither_claims_nor_attempts_cancellation(order_id):
     mm = maker()
     mm.kalshi_client.cancel_order = AsyncMock(return_value={})
-    order = LimitOrder("T", "YES", 40.0, 1, status="placed", order_id="o1")
+    order = LimitOrder("T", "YES", 40.0, 1, status="placed", order_id=order_id)
     run(mm._update_order(order))
-    mm.kalshi_client.cancel_order.assert_awaited_once()
+    assert order.status == "placed" and order.review_required
+    assert order.order_id == order_id
+    mm.kalshi_client.cancel_order.assert_not_awaited()
+    mm.kalshi_client.place_order.assert_not_awaited()
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "get_performance_summary counts failed and cancelled orders as active, so a run where the "
-    "exchange refused everything still reports active orders."))
+@pytest.mark.parametrize(
+    "book",
+    [
+        {"market": {"ticker": "OTHER", "last_price_dollars": "0.92"}},
+        {"last_price_dollars": "0.92", "yes_price": 40},
+        {"last_price_dollars": "NaN"},
+        {"last_price_dollars": True},
+        {"yes_price": True},
+        {"last_price_dollars": "1.01"},
+        {"market": {"status": "closed", "last_price_dollars": "0.92"}},
+        {"market": {}},
+    ],
+)
+def test_bad_monitor_read_is_flagged_without_changing_order_status(book):
+    mm = maker(book)
+    order = LimitOrder("T", "YES", 40.0, 1, status="placed")
+    mm.active_orders["T"] = [order]
+    run(mm.monitor_and_update_orders())
+    assert order.status == "placed" and order.review_required
+    assert mm.get_performance_summary()["active_orders"] == 1
+    mm.kalshi_client.place_order.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "side, price, expected",
+    [
+        ("YES", "0.4500", False),
+        ("NO", "0.5500", False),
+        ("NO", "0.5499", True),
+        ("NO", "0.6500", False),
+        ("NO", "0.6501", True),
+        ("YES", "0.4501", True),
+    ],
+)
+def test_comparison_uses_exact_cents_on_the_order_side(side, price, expected):
+    mm = maker({"last_price_dollars": price})
+    order = LimitOrder("T", side, 40.0, 1, status="placed")
+    assert run(mm._should_update_order(order)) is expected
+
+
 def test_summary_counts_only_live_orders_as_active():
     mm = maker()
-    mm.active_orders["T"] = [LimitOrder("T", "YES", 40.0, 1, status="failed"),
-                             LimitOrder("T", "NO", 40.0, 1, status="cancelled")]
+    mm.active_orders["T"] = [
+        LimitOrder("T", "YES", 40.0, 1, status="failed"),
+        LimitOrder("T", "YES", 40.0, 1, status="pending"),
+        LimitOrder("T", "NO", 40.0, 1, status="filled"),
+        LimitOrder("T", "NO", 40.0, 1, status="cancelled"),
+    ]
     assert mm.get_performance_summary()["active_orders"] == 0
 
 
@@ -412,8 +465,14 @@ def test_summary_reports_the_counters():
     mm.filled_orders.append(LimitOrder("T", "NO", 40.0, 1))
     mm.total_pnl, mm.markets_traded, mm.win_rate, mm.total_volume = 1.5, 2, 0.5, 9
     assert mm.get_performance_summary() == {
-        "total_pnl": 1.5, "active_orders": 1, "filled_orders": 1,
-        "markets_traded": 2, "win_rate": 0.5, "total_volume": 9}
+        "total_pnl": 1.5,
+        "active_orders": 1,
+        "filled_orders": 1,
+        "review_required_orders": 0,
+        "markets_traded": 2,
+        "win_rate": 0.5,
+        "total_volume": 9,
+    }
 
 
 def test_summary_error_returns_empty():

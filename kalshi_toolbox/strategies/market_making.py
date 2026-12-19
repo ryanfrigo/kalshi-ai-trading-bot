@@ -1,25 +1,15 @@
-"""
-Market Making Strategy - Advanced Liquidity Provision
+"""Experimental paired limit order example.
 
-This strategy implements sophisticated market making by:
-1. Placing limit orders on both YES and NO sides
-2. Calculating optimal spreads based on volatility and edge
-3. Managing inventory risk and position sizing
-4. Rebalancing orders based on market conditions
-
-Key advantages:
-- Earns the spread, though held inventory still carries directional risk
-- Doesn't tie up capital like taking positions
-- Provides liquidity while capturing edge
-- Scales efficiently across many markets
+Quotes can remain open, fill on one side only or lose money. The optional
+monitor flags local records for review. It does not manage resting orders
+or establish that exchange state matches the in-memory counters.
 """
 
-import asyncio
-import logging
 import math
-from datetime import datetime, timedelta
-from typing import Dict, List, Optional, Tuple, NamedTuple
-from dataclasses import dataclass, asdict
+from datetime import datetime
+from decimal import Decimal
+from typing import Dict, List, Optional, Tuple
+from dataclasses import dataclass
 import numpy as np
 
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
@@ -39,13 +29,14 @@ class LimitOrder:
     """Represents a limit order in the market making strategy."""
     market_id: str
     side: str  # "YES" or "NO"
-    price: float  # Price in dollars (0.00-1.00)
+    price: float  # Limit price in cents
     quantity: int
     order_type: str = "limit"
     status: str = "pending"  # pending, placed, filled, cancelled
     order_id: Optional[str] = None
     placed_at: Optional[datetime] = None
     expected_profit: float = 0.0
+    review_required: bool = False
     
     
 @dataclass
@@ -629,84 +620,85 @@ class AdvancedMarketMaker:
             }
 
     async def monitor_and_update_orders(self):
-        """
-        Monitor active orders and update/cancel as needed.
-        """
-        for market_id, orders in self.active_orders.items():
-            try:
-                for order in orders:
-                    if order.status == "placed":
-                        # Check if order is still competitive
-                        should_update = await self._should_update_order(order)
-                        if should_update:
-                            await self._update_order(order)
-                            
-            except Exception as e:
-                self.logger.error(f"Error monitoring orders for {market_id}: {e}")
+        """Flag local orders for review. Never submit, replace or cancel from this loop."""
+        for orders in self.active_orders.values():
+            for order in orders:
+                if order.status != "placed":
+                    continue
+                try:
+                    if await self._should_update_order(order):
+                        await self._update_order(order)
+                except Exception:
+                    order.review_required = True
+                    self.logger.error("Order monitoring failed. Review required.")
 
     async def _should_update_order(self, order: LimitOrder) -> bool:
-        """
-        Determine if an order should be updated based on market conditions.
-        """
+        """Compare the last trade on the order side. A bad read cannot clear a review."""
+        from kalshi_toolbox.utils.balances import fixed_amount
+
         try:
-            # Get current market data
-            market_data = await self.kalshi_client.get_market(order.market_id)
-            if not market_data:
-                return False
-            
-            market_info = market_data.get('market', market_data)  # get_market nests under "market"
-            current_yes_price = self._book_ask(market_info, 'last_price_dollars', 'yes_price')
-            order_price = order.price / 100
-            
-            # Update if market has moved significantly
-            price_diff = abs(current_yes_price - order_price)
-            return price_diff > 0.05  # 5 cent threshold
-            
-        except Exception as e:
-            self.logger.error(f"Error checking order update: {e}")
+            data = await self.kalshi_client.get_market(order.market_id)
+            market = data.get("market", data)
+            if (
+                market.get("ticker", order.market_id) != order.market_id
+                or market.get("status", "active") not in ("active", "open")
+                or order.side not in ("YES", "NO")
+            ):
+                raise ValueError("Cannot verify quote identity")
+
+            prices = set()
+            if "last_price_dollars" in market:
+                prices.add(fixed_amount(str(market["last_price_dollars"])) * 100)
+            if "yes_price" in market:
+                cents = market["yes_price"]
+                if type(cents) is not int:
+                    raise ValueError("Invalid legacy cents")
+                prices.add(Decimal(cents))
+            if len(prices) != 1:
+                raise ValueError("Ambiguous last trade")
+            last = prices.pop()
+            limit = Decimal(str(order.price))
+            if not (0 < last < 100 and 0 < limit < 100):
+                raise ValueError("Out-of-range price")
+            side_price = last if order.side == "YES" else 100 - last
+            return abs(side_price - limit) > 5
+        except Exception:
+            order.review_required = True
+            self.logger.warning("Order price unavailable. Review required.")
             return False
 
     async def _update_order(self, order: LimitOrder):
-        """
-        Update an existing order with new price/quantity.
-        """
-        try:
-            # Cancel old order and place new one
-            order.status = "cancelled"
-            
-            # Recalculate optimal price
-            # This would need to recalculate the market making opportunity
-            
-            self.logger.info(f"Updated order {order.order_id}")
-            
-        except Exception as e:
-            self.logger.error(f"Error updating order: {e}")
+        """A price move cannot prove an exchange cancellation or release a commitment."""
+        if order.status == "placed":
+            order.review_required = True
 
     def get_performance_summary(self) -> Dict:
         """
         Get performance summary of market making strategy.
         """
         try:
-            active_count = sum(len(orders) for orders in self.active_orders.values())
+            orders = [order for group in self.active_orders.values() for order in group]
+            active_count = sum(order.status == "placed" for order in orders)
             filled_count = len(self.filled_orders)
             
             return {
                 'total_pnl': self.total_pnl,
                 'active_orders': active_count,
+                'review_required_orders': sum(order.review_required for order in orders),
                 'filled_orders': filled_count,
                 'markets_traded': self.markets_traded,
                 'win_rate': self.win_rate,
                 'total_volume': self.total_volume
             }
             
-        except Exception as e:
-            self.logger.error(f"Error getting performance summary: {e}")
+        except Exception:
+            self.logger.error("Order summary unavailable.")
             return {}
 
 
 async def run_market_making_strategy(
     db_manager: DatabaseManager,
-    kalshi_client: KalshiClient, 
+    kalshi_client: KalshiClient,
     xai_client: XAIClient
 ) -> Dict:
     """
