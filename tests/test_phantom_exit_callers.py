@@ -43,7 +43,7 @@ def _rest_sell(ticker, side, n):
 class FakeKalshi:
     """Exchange state: held contracts and our resting sells; fills move both."""
 
-    def __init__(self, yes_cents=60, held=10.0, resting=None, ioc=False, fill=None,
+    def __init__(self, yes_cents=60, held=10.0, resting=None, ioc=True, fill=None,
                  positions_fail=False, orders_fail=False):
         self.yes_cents, self.held, self.ioc, self.fill = yes_cents, held, ioc, fill
         self.resting = list(resting or [])
@@ -99,9 +99,8 @@ def _run(tmp_path, kind, client, cycles=1):
 
 
 @pytest.mark.parametrize("kind", CALLERS)
-@pytest.mark.parametrize("ioc", [True, False], ids=["ioc", "gtc"])
-def test_full_fill_closes_position_and_logs_exit(tmp_path, kind, ioc):
-    client = FakeKalshi(ioc=ioc)
+def test_full_fill_closes_position_and_logs_exit(tmp_path, kind):
+    client = FakeKalshi()
     results, after, logs = _run(tmp_path, kind, client)
     assert after is None  # get_position_by_market_id returns open rows only
     assert len(logs) == 1 and logs[0].quantity == pytest.approx(10)
@@ -109,9 +108,8 @@ def test_full_fill_closes_position_and_logs_exit(tmp_path, kind, ioc):
 
 
 @pytest.mark.parametrize("kind", CALLERS)
-@pytest.mark.parametrize("ioc", [True, False], ids=["ioc", "gtc"])
-def test_partial_fill_logs_sold_part_and_shrinks(tmp_path, kind, ioc, capsys, caplog):
-    client = FakeKalshi(ioc=ioc, fill=4)
+def test_partial_fill_logs_sold_part_and_shrinks(tmp_path, kind, capsys, caplog):
+    client = FakeKalshi(fill=4)
     _, after, logs = _run(tmp_path, kind, client)
     assert after.status == "open" and after.quantity == pytest.approx(6)
     assert len(logs) == 1 and logs[0].quantity == pytest.approx(4)
@@ -130,7 +128,7 @@ def test_full_fill_is_not_sold_again_next_cycle(tmp_path, kind):
 
 @pytest.mark.parametrize("kind", CALLERS)
 def test_resting_gtc_is_not_recorded_as_sold_or_sold_twice(tmp_path, kind):
-    client = FakeKalshi(fill=0)
+    client = FakeKalshi(ioc=False, fill=0)
     _, after, logs = _run(tmp_path, kind, client, cycles=2)
     assert after.status == "open" and after.quantity == 10
     assert logs == []
@@ -139,9 +137,9 @@ def test_resting_gtc_is_not_recorded_as_sold_or_sold_twice(tmp_path, kind):
 
 @pytest.mark.parametrize("kind", CALLERS)
 def test_gtc_partial_remainder_resting_is_not_resold(tmp_path, kind):
-    client = FakeKalshi(fill=4)
+    client = FakeKalshi(ioc=False, fill=4)
     _run(tmp_path, kind, client, cycles=2)
-    assert client.sent == [10]  # 4 filled, 6 rest; held 6 - resting 6 = nothing to sell
+    assert client.sent == [10]  # Contradictory reply leaves a durable hold.
 
 
 # --- the sellable guard, at place_sell_limit_order (every exit path uses it) ---
@@ -209,7 +207,7 @@ def test_no_holding_nets_only_orders_positioned_for_yes(tmp_path):
     client._held_on_side = types.MethodType(KalshiClient._held_on_side, client)
     ok, order = _sell(tmp_path, client, side="NO")
     assert client.sent == [6]       # 10 held - 3 sell-no - 1 buy-yes
-    assert ok is True and order["order"]["order_id"] == "o1"
+    assert ok is False and order["order"]["order_id"] == "o1"  # IOC did not fill.
 
 
 def test_unreadable_resting_order_logs_the_missing_fields(tmp_path, capsys, caplog):
@@ -255,12 +253,9 @@ def test_short_page_with_repeated_cursor_blocks_the_sell(tmp_path):
     assert client.sent == []
 
 
-@pytest.mark.parametrize("ioc,reason", [(True, "partial IOC fill under risk halt"),
-                                        (False, "partial fill (profit_take)")],
-                         ids=["halt-ioc", "normal-gtc"])
-def test_partial_exit_rationale_names_the_real_reason(tmp_path, ioc, reason):
-    _, _, logs = _run(tmp_path, "profit", FakeKalshi(ioc=ioc, fill=4))
-    assert logs[0].rationale.endswith(f"EXIT: {reason}")
+def test_partial_exit_rationale_names_the_real_reason(tmp_path):
+    _, _, logs = _run(tmp_path, "profit", FakeKalshi(fill=4))
+    assert logs[0].rationale.endswith("EXIT: partial IOC fill (profit_take)")
 
 
 # --- track.py close loop: no close on mere acceptance ---
@@ -287,7 +282,7 @@ def _track(tmp_path, client, yes_bid=0.46):
     return asyncio.run(go())
 
 
-def test_close_loop_resting_sell_keeps_position_open(tmp_path):
+def test_close_loop_unfilled_sell_keeps_position_open(tmp_path):
     client = FakeKalshi(fill=0)
     after, logs = _track(tmp_path, client)
     assert after.status == "open" and after.quantity == 10 and logs == []
@@ -301,10 +296,34 @@ def test_close_loop_filled_sell_closes_position(tmp_path):
     assert len(logs) == 1 and logs[0].quantity == pytest.approx(10)
 
 
-def test_profit_job_and_close_loop_in_one_run_sell_once(tmp_path):
-    # +62% trips both the profit-taking job and take_profit_price; the job's
-    # sell rests, so the close loop must find nothing sellable.
-    client = FakeKalshi(fill=0)
+@pytest.mark.parametrize("filled", [0, 4])
+def test_profit_job_and_close_loop_in_one_run_sell_once(tmp_path, filled):
+    # A single pass hits both targets. A terminal IOC has no resting remainder
+    # to keep the second loop from trying again at a different price.
+    client = FakeKalshi(fill=filled)
     after, logs = _track(tmp_path, client, yes_bid=0.65)
     assert client.sent == [10]
-    assert after.status == "open" and logs == []
+    assert after.status == "open" and after.quantity == 10 - filled
+    assert [trade.quantity for trade in logs] == ([filled] if filled else [])
+
+
+def test_price_reversal_does_not_dispatch_two_sales_in_one_tracking_pass(tmp_path):
+    from kalshi_toolbox.jobs.track import run_tracking
+
+    class Reversal(FakeKalshi):
+        async def get_market(self, ticker):
+            self.yes_cents = 20 if self.sent else 65
+            return await super().get_market(ticker)
+
+    client = Reversal(fill=0)
+    client.close = AsyncMock()
+
+    async def go():
+        db, _ = await _setup(tmp_path)
+        with patch("kalshi_toolbox.jobs.track.KalshiClient", return_value=client):
+            await run_tracking(db, live=True)
+        assert (await db.get_position_by_market_id("PH-1")).quantity == 10
+        assert not await db.get_all_trade_logs()
+
+    asyncio.run(go())
+    assert client.sent == [10]

@@ -616,8 +616,11 @@ async def test_place_sell_limit_order_refuses_without_live(wire, tmp_path):
     db = DatabaseManager(str(tmp_path / "sell-control.db"))
     await db.initialize()
     pos.id = await db.add_position(pos)
-    ok = await place_sell_limit_order(pos, 0.55, db, c, live=True)
-    assert ok is True and [m for m, _ in wire.mutations] == ["POST"]
+    ok = await place_sell_limit_order(pos, 0.55, db, c, live=True, order_out=order)
+    assert ok is False and [m for m, _ in wire.mutations] == ["POST"]
+    assert order["reduce_only_ioc"] is True and order["order"]["fill_count"] == "0.00"
+    [after] = await db.get_open_live_positions()
+    assert after.quantity == 4 and after.exit_order_id is None and not await db.get_all_trade_logs()
     await c.close()
 
 

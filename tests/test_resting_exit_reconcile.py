@@ -113,7 +113,7 @@ def test_cancelled_exit_clears_the_id_so_a_new_exit_goes_out(tmp_path):
     blocked, sent_while_tracked, result, ok, sent, logs = asyncio.run(go())
     assert blocked is False and sent_while_tracked == []
     assert result == "cleared" and logs == []
-    assert ok is True and sent == [10]
+    assert ok is False and sent == [10]  # Sent but no IOC execution.
 
 
 @pytest.mark.parametrize("get_order", [
@@ -218,20 +218,22 @@ def test_partial_bookkeeping_rolls_back_when_trade_log_insert_fails(tmp_path):
     assert row == ("open", 10, "o1", 0.0) and not logs
 
 
-def test_resting_exit_stores_its_order_id(tmp_path):
+def test_unexpected_resting_reply_keeps_pending_id(tmp_path):
     async def go():
         db = await _db(tmp_path, exit_order=None)
-        await place_profit_taking_orders(db, FakeKalshi(fill=0, yes_cents=60), live=True)
+        await place_profit_taking_orders(db, FakeKalshi(fill=0, yes_cents=60, ioc=False), live=True)
         return await _row(db)
-    assert asyncio.run(go()) == ("open", 10, "o1", 0.0)
+    status, qty, oid, filled = asyncio.run(go())
+    assert (status, qty, filled) == ("open", 10, None) and oid.startswith("coid:")
 
 
-def test_partly_filled_exit_stores_id_and_recorded_fill(tmp_path):
+def test_unexpected_resting_remainder_cannot_shrink_the_position(tmp_path):
     async def go():
         db = await _db(tmp_path, exit_order=None)
-        await place_profit_taking_orders(db, FakeKalshi(fill=4, yes_cents=60), live=True)
+        await place_profit_taking_orders(db, FakeKalshi(fill=4, yes_cents=60, ioc=False), live=True)
         return await _row(db)
-    assert asyncio.run(go()) == ("open", 6, "o1", 4.0)
+    status, qty, oid, filled = asyncio.run(go())
+    assert (status, qty, filled) == ("open", 10, None) and oid.startswith("coid:")
 
 
 def test_partly_filled_exit_is_atomic_when_the_id_write_fails(tmp_path):

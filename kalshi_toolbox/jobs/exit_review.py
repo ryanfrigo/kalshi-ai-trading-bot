@@ -175,7 +175,12 @@ async def reconcile_claim(position, client, db) -> str:
         raise ValueError("missing request")
     if saved["state"] not in ("pending", "resting"):
         return "stale"
-    intent = ExitIntent(coid, fixed_count(saved["requested_count"]), saved["limit_cents"])
+    intent = ExitIntent(
+        coid,
+        fixed_count(saved["requested_count"]),
+        saved["limit_cents"],
+        reduce_only_ioc=saved["ioc"] == 1,
+    )
     history = PrimaryHistory(client)
     ticker = position.market_id
     listing = await find_order_by_request(coid, ticker, history)

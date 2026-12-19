@@ -135,7 +135,7 @@ def _exit_complete(db: sqlite3.Connection, row: dict) -> bool:
     if row["state"] == "rejected":
         return (
             row["order_id"] is None
-            and row["ioc"] is None
+            and row["ioc"] in (None, 1)
             and not fills
             and not filled
             and not proceeds

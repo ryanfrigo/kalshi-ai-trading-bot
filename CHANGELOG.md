@@ -20,6 +20,8 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The daily NO-side example separately saves an intent before submitting a limit order. An ambiguous result blocks further submissions on this path until reviewed. See [interrupted daily orders](docs/STRATEGY_REVIEW.md#interrupted-daily-orders).
 
 ### Changed
+
+- Single-position CLI and MCP closes and new SQLite tracker sales now request price-limited reduce-only immediate-or-cancel execution. [Check the reported quantity](docs/MCP.md#how-to-read-a-close). A partial fill leaves inventory open. The tracker [leaves existing orders alone](docs/EXIT_RECEIPTS.md) and skips another sale for the same market within one tracking pass.
 - Private settlement history now needs count, side, result, dollar cost, payout, fee and net amount together. A discrepancy stops the append and policy update. New multi-order estimates keep six decimal places and distribute rounding consistently. [Review prior files before upgrading](docs/STRATEGY_REVIEW.md#when-a-settlement-can-be-linked).
 - [Settlement history](docs/STRATEGY_REVIEW.md#when-a-settlement-can-be-linked) requests the primary subaccount on every page. Verify older logs before upgrading. Changed timestamps stop reconciliation. Two-sided positions retain their P&L and leave the directional score and policy sample. Per-side totals now sum unrounded amounts.
 - Guarded journal entries with an `order_type` need terminal evidence before new settlement credit. Compare the preserved `requested_price` with the execution `price`. A different order limit, unsupported sale price or duplicate request requires review. Existing saved outcomes are unchanged.

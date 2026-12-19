@@ -29,7 +29,7 @@ MARKETS = {
     "T-RES": {"status": "finalized", "result": "yes", "yes_bid_dollars": 0.0,
               "no_bid_dollars": 0.0},
     # YES held at .40, legacy yes_price 60c (+50%): profit-take sells, then the
-    # take_profit exit is blocked because that sell is (simulated) resting
+    # second threshold skips this already handled market.
     "T-PT": {"status": "active", "yes_price": 60, "yes_bid_dollars": 0.60,
              "yes_ask_dollars": 0.62, "no_bid_dollars": 0.38, "no_ask_dollars": 0.40},
 }
@@ -145,13 +145,14 @@ async def test_preview_reports_the_real_exit_decisions(tmp_path, wire, capsys):
     out = capsys.readouterr().out
     rows = {line.split()[0]: line for line in out.splitlines() if line.startswith("T-")}
     # NO bid .30 vs entry .40 is -25%: the stop-loss job sells first at the
-    # bid, 30c, then the should_exit stop finds nothing sellable
+    # bid, 30c. A second check in the same pass never repeats this request.
     assert "stop_loss: sell 5 @ 30c" in rows["T-NO"]
-    assert "stop_loss_triggered_pnl_-0.15: blocked, nothing sellable" in rows["T-NO"]
+    assert "stop_loss_triggered_pnl_-0.15: already checked this pass" in rows["T-NO"]
+    assert "reduce-only IOC" in rows["T-NO"]
     assert "hold" in rows["T-HOLD"] and "SELL" not in rows["T-HOLD"]
     assert "CLOSE" in rows["T-RES"] and "resolution: DB close at 1.00" in rows["T-RES"]
     assert "profit_take: sell 4 @ 59c" in rows["T-PT"]  # .60 * .98, rounded
-    assert "take_profit: blocked, nothing sellable" in rows["T-PT"]
+    assert "take_profit: already checked this pass" in rows["T-PT"]
     assert "record_partial_exit" in out  # atomic resolution write reported, not made
     assert rc == 0
 
@@ -234,7 +235,11 @@ async def test_proxy_refuses_mutating_methods_and_non_get_on_the_wire(wire):
         await client._inner._make_authenticated_request("POST", "/trade-api/v2/portfolio/events/orders")
     with pytest.raises(ep.ReadOnlyViolation):  # even bypassing the wrapper, httpx refuses
         await client._inner.client.request("DELETE", "https://x/trade-api/v2/portfolio/events/orders/1")
-    resp = await client.place_order(ticker="T", side="no", action="sell", count=1, no_price=30)
+    with pytest.raises(ep.ReadOnlyViolation):
+        await client.place_order(ticker="T", side="no", action="sell", count=1, no_price=30)
+    resp = await client.place_order(ticker="T", side="no", action="sell", count=1,
+                                    no_price=30, reduce_only=True)
+    assert resp["reduce_only_ioc"] is True and resp["order"]["remaining_count"] == "0.00"
     assert resp["order"]["order_id"] == ep.NOT_SENT_ID
     assert log == []
     await client.close()

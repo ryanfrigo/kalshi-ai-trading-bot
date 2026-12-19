@@ -186,8 +186,12 @@ async def run_tracking(db_manager: Optional[DatabaseManager] = None, live: bool 
         # filled exit closes here and never reaches the settlement log below.
         from kalshi_toolbox.jobs.execute import (place_profit_taking_orders, place_stop_loss_orders,
                                       reconcile_resting_exit)
+        # A terminal IOC can leave contracts open without a resting order.
+        # Never use a different threshold to try again in this same pass.
+        handled_markets: set[str] = set()
         for position in (await db_manager.get_open_live_positions()) if live else []:
             if position.exit_order_id:
+                handled_markets.add(position.market_id)
                 try:
                     await reconcile_resting_exit(position, kalshi_client, db_manager)
                 except Exception as e:
@@ -201,6 +205,7 @@ async def run_tracking(db_manager: Optional[DatabaseManager] = None, live: bool 
             kalshi_client=kalshi_client,
             profit_threshold=0.20,  # 20% profit target
             live=live,
+            handled_markets=handled_markets,
         )
         
         logger.info("🛡️ Checking for stop-loss protection...")
@@ -209,6 +214,7 @@ async def run_tracking(db_manager: Optional[DatabaseManager] = None, live: bool 
             kalshi_client=kalshi_client,
             stop_loss_threshold=-0.15,  # 15% stop loss
             live=live,
+            handled_markets=handled_markets,
         )
         
         total_sell_orders = profit_results['orders_placed'] + stop_loss_results['orders_placed']
@@ -298,6 +304,8 @@ async def run_tracking(db_manager: Optional[DatabaseManager] = None, live: bool 
                         continue
 
                     if not is_resolution:
+                        if live and position.market_id in handled_markets:
+                            continue
                         # Sanity guard: a $0 exit on an active market means we're
                         # working from bad market data. Refuse to write a phantom
                         # close — was the source of issue #49.
@@ -319,6 +327,7 @@ async def run_tracking(db_manager: Optional[DatabaseManager] = None, live: bool 
                                 exit_sell_failures += 1
                             continue
                         order = {}
+                        handled_markets.add(position.market_id)
                         await place_sell_limit_order(
                             position=position,
                             limit_price=exit_price,

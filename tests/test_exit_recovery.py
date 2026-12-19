@@ -12,7 +12,7 @@ import pytest
 from kalshi_toolbox.clients.kalshi_client import KalshiAPIError
 from kalshi_toolbox.jobs.execute import reconcile_resting_exit
 from kalshi_toolbox.utils.database import DatabaseManager
-from tests.test_exit_intents import accepted, open_case, read, run
+from tests.test_exit_intents import open_case, read, run
 
 NOW = timezone.utc
 
@@ -80,17 +80,32 @@ def fill(ident, qty, *, price="0.65", fee="0.02", side="YES", at=None, **extra):
     return dict(row, **extra)
 
 
-async def pending(tmp_path, *, side="YES", first=0, cap=10):
+async def pending(tmp_path, *, side="YES", first=0, cap=10, legacy=False):
     db, pos, ex = case = await open_case(tmp_path / "fiction.db", side)
     ex._held_on_side.return_value = cap
-    ex.send = (
-        lambda kw: None
-        if not first
-        else accepted(kw, fill_count=str(first), remaining_count=str(cap - first))
-    )
+    ex.send = lambda kw: None
     await run(case)
     [saved] = read(db)
     [held] = await db.get_open_live_positions()
+    if first or legacy:
+        # Recreate a pre-migration database. New orders cannot request a resting exit.
+        from kalshi_toolbox.utils.exit_receipts import ExitIntent, ExitReceipt
+
+        with sqlite3.connect(db.db_path) as conn:
+            conn.execute("UPDATE exit_receipts SET ioc = NULL")
+        if first:
+            intent = ExitIntent(saved["client_order_id"], Decimal(cap), 60, reduce_only_ioc=False)
+            prior = ExitReceipt(
+                "resting",
+                "fiction-order",
+                Decimal(first),
+                Decimal(cap - first),
+                Decimal("0.62") * first,
+                Decimal("0.0123") * first,
+                False,
+            )
+            assert await db.finish_exit(held, intent, prior)
+            [held] = await db.get_open_live_positions()
     order = dict(
         order_id="fiction-order",
         client_order_id=saved["client_order_id"],
@@ -102,7 +117,8 @@ async def pending(tmp_path, *, side="YES", first=0, cap=10):
         initial_count_fp=str(cap),
         fill_count_fp=str(cap),
         remaining_count_fp="0",
-        time_in_force="good_till_canceled",
+        time_in_force="good_till_canceled" if first or legacy else "immediate_or_cancel",
+        reduce_only=not (first or legacy),
         subaccount_number=0,
         exchange_index=0,
     )
@@ -332,7 +348,7 @@ async def test_partial_at_creation_must_match_the_fill_prefix_even_if_totals_agr
 
 
 async def test_existing_fill_identity_cannot_be_replaced_by_an_equal_amount(tmp_path):
-    db, held, src = await pending(tmp_path)
+    db, held, src = await pending(tmp_path, legacy=True)
     first = fill("a", 3)
     src.pages["portfolio/fills"] = [[first]]
     src.order.update(status="resting", fill_count_fp="3.00", remaining_count_fp="7.00")
@@ -418,8 +434,24 @@ async def test_no_credit_on_an_unfinished_sixth_page(tmp_path):
     await assert_held(db, held, src)
 
 
-async def test_verified_reduction_cannot_have_a_resting_remainder(tmp_path):
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        {"time_in_force": "good_till_canceled"},
+        {"reduce_only": False},
+        {"status": "resting", "remaining_count_fp": "1.00", "fill_count_fp": "9.00"},
+    ],
+)
+async def test_saved_reduction_cannot_be_recovered_as_an_ordinary_order(tmp_path, conflict):
     db, held, src = await pending(tmp_path)
-    src.order.update(time_in_force="immediate_or_cancel", reduce_only=True)
+    src.order.update(conflict)
+    if "status" in conflict:
+        src.pages["portfolio/fills"] = [[fill("a", 9)]]
+    await assert_held(db, held, src)
+
+
+async def test_terminal_history_may_omit_create_flags_but_cannot_rewrite_them(tmp_path):
+    db, held, src = await pending(tmp_path)
+    del src.order["time_in_force"], src.order["reduce_only"]
     assert await review(db, held, src) == "closed"
     assert read(db)[0]["ioc"] == 1

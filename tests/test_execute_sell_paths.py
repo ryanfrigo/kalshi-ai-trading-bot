@@ -32,7 +32,7 @@ _DEFAULT = object()
 
 def _client(order_resp=_DEFAULT, market=None, balance=1_000_000):
     c = MagicMock()
-    c.place_order = (AsyncMock(side_effect=lambda **kw: sell_response(kw, 0))
+    c.place_order = (AsyncMock(side_effect=lambda **kw: sell_response(kw))
                      if order_resp is _DEFAULT else AsyncMock(return_value=order_resp))
     c.get_market = AsyncMock(return_value={"market": market if market is not None else {}})
     c.get_balance = AsyncMock(return_value={"balance": balance})
@@ -66,6 +66,7 @@ async def test_sell_limit_yes_payload():
     kw = c.place_order.call_args.kwargs
     assert (kw["side"], kw["action"], kw["type_"], kw["count"]) == ("yes", "sell", "limit", 4)
     assert kw["yes_price"] == 62 and "no_price" not in kw
+    assert kw["reduce_only"] is True
 
 
 async def test_sell_limit_no_payload_uses_no_price_only():
@@ -74,6 +75,7 @@ async def test_sell_limit_no_payload_uses_no_price_only():
     kw = c.place_order.call_args.kwargs
     assert (kw["side"], kw["action"]) == ("no", "sell")
     assert kw["no_price"] == 31 and "yes_price" not in kw
+    assert kw["reduce_only"] is True
 
 
 @pytest.mark.parametrize("resp", [None, {}, {"error": "x"}])

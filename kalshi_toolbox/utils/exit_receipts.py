@@ -27,12 +27,15 @@ class ExitIntent:
     client_id: str
     requested: Decimal
     limit_cents: int
+    # False is only for reviewing an older request without a saved restriction.
+    reduce_only_ioc: bool = True
 
     def check(self, position) -> None:
         identifier(self.client_id)
         identifier(position.market_id)
         if (
-            type(position.id) is not int
+            self.reduce_only_ioc is not True
+            or type(position.id) is not int
             or position.id < 1
             or position.status != "open"
             or type(position.live) not in (bool, int)
@@ -83,7 +86,7 @@ def direct_exit(response: object, submitted: dict) -> ExitReceipt:
     if not isinstance(response, dict):
         raise ValueError("missing response")
     ioc = response.get("reduce_only_ioc", False)
-    if type(ioc) is not bool:
+    if type(ioc) is not bool or (submitted.get("reduce_only") is True and not ioc):
         raise ValueError("unverified time in force")
     # The client may have tightened a normal limit order to reduce-only IOC.
     if ioc:
@@ -132,18 +135,21 @@ def validate_delta(
     prior = fixed_count(saved["filled"])
     gross = stored_total(saved["proceeds"])
     quantity = contracts(position.quantity)
+    if type(intent.reduce_only_ioc) is not bool:
+        raise ValueError("invalid exit restriction")
     if saved["state"] == "pending":
         if (
             prior
             or gross
             or saved["fees"] is not None
             or saved["remaining"] is not None
-            or saved["ioc"] is not None
+            or saved["ioc"] != (1 if intent.reduce_only_ioc else None)
             or position.exit_order_filled is not None
         ):
             raise ValueError("unexpected pending amounts")
     elif (
-        saved["ioc"] != 0
+        intent.reduce_only_ioc
+        or saved["ioc"] != 0
         or position.exit_order_filled is None
         or prior >= requested
         or prior + fixed_count(saved["remaining"]) != requested
@@ -166,7 +172,13 @@ def validate_delta(
         or (saved["state"] == "pending") != (saved["order_id"] is None)
         or position.exit_order_id != (saved["order_id"] or PENDING_EXIT_PREFIX + intent.client_id)
         or (saved["order_id"] is not None and saved["order_id"] != receipt.order_id)
-        or (saved["ioc"] is not None and saved["ioc"] != receipt.ioc)
+        or (
+            receipt.state != "rejected"
+            and (
+                type(receipt.ioc) is not bool
+                or (saved["ioc"] is not None and saved["ioc"] != receipt.ioc)
+            )
+        )
         or not 0 < requested <= quantity + prior
         or not 1 <= intent.limit_cents <= 99
         or not prior <= receipt.filled <= requested

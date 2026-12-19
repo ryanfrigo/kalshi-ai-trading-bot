@@ -10,8 +10,9 @@ should_exit_position exits and the sellable guard) against two stand-ins:
 - a database that forwards only get_open_live_positions; writes are recorded
   and dropped.
 
-A recorded sell is treated like a resting GTC order that filled nothing, so a
-later step in the same pass sees it through the sellable guard, as it would live.
+The preview assumes zero execution of each reduce-only IOC. The tracker limits
+each market to one attempted sale per pass. No hypothetical order is added to
+the exchange's open orders.
 
 It then calls GET /portfolio/orders?status=resting once and reports the fields
 the sellable guard reads on each resting order. Last, it lists every order
@@ -64,7 +65,6 @@ class ReadOnlyClient:
         self.markets: Dict[str, Dict] = {}
         self.sells: List[Dict] = []
         self.violations: List[str] = []
-        self._not_sent: Dict[str, List[Dict]] = {}
         hooks = inner.client.event_hooks
         hooks.setdefault("request", []).append(_async_refuse)
         inner.client.event_hooks = hooks
@@ -87,12 +87,8 @@ class ReadOnlyClient:
         return await self._inner._held_on_side(ticker, side)
 
     async def get_orders(self, ticker: Optional[str] = None,
-                         status: Optional[str] = None) -> Dict:
-        resp = await self._inner.get_orders(ticker=ticker, status=status)
-        extra = self._not_sent.get(ticker) if status == "resting" else None
-        if extra and isinstance(resp, dict) and isinstance(resp.get("orders"), list):
-            resp = {**resp, "orders": resp["orders"] + extra}
-        return resp
+                         status: Optional[str] = None, cursor: Optional[str] = None) -> Dict:
+        return await self._inner.get_orders(ticker=ticker, status=status, cursor=cursor)
 
     async def get_order(self, order_id: str) -> Dict:
         """GET /portfolio/orders/{order_id}, through the GET-only wrapper."""
@@ -100,16 +96,14 @@ class ReadOnlyClient:
 
     async def place_order(self, **params) -> Dict:
         """Record the order run_tracking would send. Never forwarded."""
+        if params.get("reduce_only") is not True or params.get("action") != "sell":
+            self.violations.append("Unexpected preview order")
+            raise ReadOnlyViolation("Expected a reduce-only sale")
         self.sells.append({"phase": self.phase, **params})
-        held = str(params.get("side", "")).lower()
-        self._not_sent.setdefault(params.get("ticker"), []).append({
-            "ticker": params.get("ticker"), "order_id": NOT_SENT_ID,
-            "outcome_side": "no" if held == "yes" else "yes",
-            "remaining_count_fp": f"{float(params.get('count', 0)):.2f}",
-        })
-        return {"order": {"order_id": NOT_SENT_ID, "fill_count": "0.00",
-                          "remaining_count": f"{float(params['count']):.2f}",
-                          "client_order_id": params.get("client_order_id"), "status": "resting"}}
+        return {"reduce_only_ioc": True,
+                "order": {"order_id": NOT_SENT_ID, "fill_count": "0.00",
+                          "remaining_count": "0.00", "status": "canceled",
+                          "client_order_id": params.get("client_order_id")}}
 
     async def list_all_orders(self) -> List[Dict]:
         """Every order, any status: GET /portfolio/orders paginated by cursor.
@@ -172,9 +166,10 @@ class ReadOnlyDB:
         return True
 
     async def finish_exit(self, position, intent, receipt, *args):
-        """The simulated order always rests unfilled in the read-only client."""
+        """The simulated IOC never fills or rests."""
         self.writes.append(("finish_exit", (), {}))
-        return receipt.order_id == NOT_SENT_ID and not receipt.filled
+        return (receipt.order_id == NOT_SENT_ID and receipt.ioc is True
+                and not receipt.filled and not receipt.remaining)
 
     def __getattr__(self, name: str):
         async def _dropped(*args, **kwargs):
@@ -274,6 +269,11 @@ def exit_rows(positions, client: ReadOnlyClient, db: ReadOnlyDB,
                          + ("" if closes else " (not written)"))
         elif ex[2] <= 0:
             steps.append(f"{ex[1]}: refused, exit price {ex[2]}")
+        elif p.exit_order_id:
+            steps.append(f"{ex[1]}: review existing exit first")
+        elif any(a["ticker"] == t and a["phase"] in ("profit_take", "stop_loss")
+                 for a in result["attempts"]):
+            steps.append(f"{ex[1]}: already checked this pass")
         else:
             steps += _phase_steps(t, f"exit:{ex[1]}", client, result) or [f"{ex[1]}: no sell"]
         sells = [s for s in client.sells if s.get("ticker") == t]
@@ -302,7 +302,7 @@ def _phase_steps(ticker, phase, client, result) -> List[str]:
             o = sold.pop(0)
             cents = o.get("yes_price") if o.get("side") == "yes" else o.get("no_price")
             g = guard.pop(0)["sellable"] if guard else None
-            out.append(f"{name}: sell {o['count']:g} @ {cents}c (sellable {g})")
+            out.append(f"{name}: sell {o['count']:g} @ {cents}c (reduce-only IOC, sellable {g})")
         elif guard:
             g = guard.pop(0)["sellable"]
             out.append(f"{name}: blocked, sellable guard could not confirm holdings/resting orders"

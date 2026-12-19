@@ -31,11 +31,15 @@ Without `--database`, `checkup` reads the configured account and reviews an opti
 
 ## How to read an exit
 
+New tracker sales use a whole-cent price floor and request [reduce-only immediate-or-cancel execution](https://docs.kalshi.com/api-reference/orders/create-order-v2). The tracker saves `ioc=1` **before dispatch**, even if the exchange never sees the request. This records the instruction. An order ID alone cannot establish execution. An old pending row with no saved restriction remains subject to the older reconciliation rules.
+
+For example, an attempted sale of 10 contracts can fill 2.25 and leave a 7.75 holding. An immediate-or-cancel sale leaves no new resting order for that 7.75. Each tracking pass skips a second sale for a market it has already reviewed for an outstanding exit or attempted to sell. A later pass or another process can still act. Never rely on this local rule for account-wide coordination.
+
 | State | What the tracker knows |
 | --- | --- |
 | `pending` | A request was saved before the order call. It may never have left the process, or it may already have traded. Reserve its full possible exposure. |
 | `rejected` | A typed local refusal or definitive exchange rejection. A timeout, duplicate ID or generic exception cannot establish this. |
-| `resting` | An order ID and positive remaining count were verified. Only the filled part can reduce the position. |
+| `resting` | An older exit has a verified order ID and positive remaining count. A new IOC reported as resting stays pending for review. |
 | `terminal` | No outstanding quantity on this order. The position can still have contracts if the order was smaller than the position, partially filled or unfilled. |
 
 `positions.exit_order_id` holds `coid:` plus the request ID while dispatch is unresolved, then the exchange ID while an order rests. The latest request ID stays on the position even after resolution. That prevents a stale worker from submitting again after another worker clears the hold. Each new attempt also competes for a single active ledger row per market.
@@ -45,6 +49,8 @@ A [direct reply](https://docs.kalshi.com/api-reference/orders/create-order-v2) m
 The receipt and fill tables preserve decimal text. The older trade log stores approximate floating-point prices and gross P&L. For a sale at several prices, the tracker divides the total proceeds by the filled quantity only when constructing that display entry. Inspect the exact receipt totals when reconciling a statement. The [rounding tests](../tests/test_receipt_precision.py) exercise both sides under a host application with just one digit of decimal precision.
 
 ## What a restart can verify
+
+An adapter must return `reduce_only_ioc=true` on a direct acknowledgement of a new exit. [Order history](https://docs.kalshi.com/api-reference/orders/get-order) may omit the original create flags. The tracker checks any flags it receives, preserves the saved instruction and still requires terminal quantities with no remaining contract on a new exit. It cannot independently reconstruct omitted conditions.
 
 On a tracking pass, requests with a durable ID use a [GET-only review](../kalshi_toolbox/jobs/exit_review.py). It cannot place, replace or cancel an order. The surrounding legacy tracking job can submit orders in live mode. Never launch that job to inspect a private database.
 

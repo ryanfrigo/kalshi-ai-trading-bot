@@ -1,7 +1,9 @@
 """V2 responses for fake clients. By default the simulated sell executes at its limit."""
 
 
-def sell_response(request, filled=None, *, ioc=False, oid="o1"):
+def sell_response(request, filled=None, *, ioc=None, oid="o1"):
+    if ioc is None:
+        ioc = request.get("reduce_only", False)
     count = request["count"]
     if filled is None:
         filled = count

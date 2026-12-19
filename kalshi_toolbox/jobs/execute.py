@@ -212,7 +212,8 @@ async def place_sell_limit_order(
         side = snapshot.side.lower()
         request = dict(
             ticker=snapshot.market_id, client_order_id=intent.client_id, side=side,
-            action="sell", count=float(count), type_="limit", **{side + "_price": cents},
+            action="sell", count=float(count), type_="limit", reduce_only=intent.reduce_only_ioc,
+            **{side + "_price": cents},
         )
         submitted = build_order_v2_payload(**request)
         if fixed_count(submitted["count"]) != count:
@@ -252,7 +253,7 @@ async def place_sell_limit_order(
     complete = receipt.filled == contracts(snapshot.quantity)
     if receipt.filled and not complete:
         logger.warning("Partial sale recorded. The unsold quantity remains open.")
-    return complete if receipt.ioc else bool(receipt.filled or receipt.remaining)
+    return complete
 
 
 def _order_outcome(o: Dict) -> Optional[str]:
@@ -511,6 +512,8 @@ async def place_profit_taking_orders(
     kalshi_client: KalshiClient,
     profit_threshold: float = 0.25,  # 25% profit target
     live: bool = False,
+    *,
+    handled_markets: set[str] | None = None,
 ) -> Dict[str, int]:
     """
     Place sell limit orders for positions that have reached profit targets.
@@ -527,6 +530,8 @@ async def place_profit_taking_orders(
     logger = get_trading_logger("profit_taking")
     
     results = {'orders_placed': 0, 'positions_processed': 0}
+    if handled_markets is None:
+        handled_markets = set()
     if type(live) is not bool or (live and run_blocks_write()):
         return results
     
@@ -543,6 +548,8 @@ async def place_profit_taking_orders(
         for position in positions:
             try:
                 results['positions_processed'] += 1
+                if live and position.market_id in handled_markets:
+                    continue
                 
                 # Get current market data
                 market_response = await kalshi_client.get_market(position.market_id)
@@ -580,7 +587,7 @@ async def place_profit_taking_orders(
                             if log_paper_exit(position, sell_price, "profit_take"):
                                 results['simulated'] = results.get('simulated', 0) + 1
                             continue
-                        # Place sell limit order
+                        handled_markets.add(position.market_id)
                         order = {}
                         await place_sell_limit_order(
                             position=position,
@@ -610,6 +617,8 @@ async def place_stop_loss_orders(
     kalshi_client: KalshiClient,
     stop_loss_threshold: float = -0.10,  # 10% stop loss
     live: bool = False,
+    *,
+    handled_markets: set[str] | None = None,
 ) -> Dict[str, int]:
     """
     Place sell limit orders for positions that need stop-loss protection.
@@ -626,6 +635,8 @@ async def place_stop_loss_orders(
     logger = get_trading_logger("stop_loss_orders")
     
     results = {'orders_placed': 0, 'positions_processed': 0}
+    if handled_markets is None:
+        handled_markets = set()
     if type(live) is not bool or (live and run_blocks_write()):
         return results
     
@@ -642,6 +653,8 @@ async def place_stop_loss_orders(
         for position in positions:
             try:
                 results['positions_processed'] += 1
+                if live and position.market_id in handled_markets:
+                    continue
                 
                 # Get current market data
                 market_response = await kalshi_client.get_market(position.market_id)
@@ -678,7 +691,7 @@ async def place_stop_loss_orders(
                             if log_paper_exit(position, stop_price, "stop_loss"):
                                 results['simulated'] = results.get('simulated', 0) + 1
                             continue
-                        # Place stop-loss sell order
+                        handled_markets.add(position.market_id)
                         order = {}
                         await place_sell_limit_order(
                             position=position,

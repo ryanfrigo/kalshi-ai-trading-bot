@@ -201,6 +201,7 @@ async def test_local_disposition_and_fee_are_both_required(tmp_path, choice):
         "zero": "terminal",
         "verified": "terminal",
         "null fee": "pending",
+        "resting": "pending",
     }
     assert saved["state"] == expected.get(choice, choice)
     path = Path(db.db_path)

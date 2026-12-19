@@ -1,4 +1,4 @@
-"""A halt-exempt sell goes out IOC, so only its filled part is a close (PR #107 P1).
+"""A tracker sale goes out IOC, so only its filled part is a close (PR #107 P1).
 
 place_sell_limit_order must return True only when the whole position filled. A
 partial fill logs the sold part and leaves the remainder open in the DB; no fill
@@ -75,9 +75,10 @@ def test_ioc_overreported_fill_stays_pending(tmp_path):
     assert not ok and after.exit_order_id.startswith("coid:") and logs == []
 
 
-def test_non_ioc_resting_sell_keeps_existing_behaviour(tmp_path):
+def test_non_ioc_reply_cannot_replace_the_saved_reduction(tmp_path):
     ok, after, logs = _run(tmp_path, {"order": {"order_id": "o1", "fill_count": "0.00", "remaining_count": "10.00"}})
-    assert ok is True  # GTC sell rests; unchanged pre-existing semantics
+    assert ok is False and after.exit_order_id.startswith("coid:")
+    assert after.quantity == 10 and not logs
 
 
 def test_place_order_flags_halt_exempt_response():
