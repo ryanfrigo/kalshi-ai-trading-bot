@@ -129,6 +129,7 @@ def test_a_bad_older_row_suppresses_all_results_even_with_limit_one(home, field,
 
 def test_active_wal_holds_then_clean_wal_preserves_directory(home, capsys):
     create(home)
+    backup = home.with_name("consistent.db")
     with closing(sqlite3.connect(home)) as db:
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("UPDATE trade_logs SET pnl=-1")
@@ -136,10 +137,20 @@ def test_active_wal_holds_then_clean_wal_preserves_directory(home, capsys):
         with pytest.raises(SystemExit):
             run()
         assert BAD not in capsys.readouterr().out
-    before = {p: p.read_bytes() for p in home.parent.glob(NAME + "*")}
-    run("--check")
+        with closing(sqlite3.connect(backup)) as copy:
+            db.backup(copy)
+    before = {p: p.read_bytes() for p in home.parent.glob("*.db*")}
+    # Closing the last writer does not guarantee SQLite removes the sidecars.
+    if any(p.name.startswith(NAME + "-") for p in before):
+        with pytest.raises(SystemExit):
+            run("--check")
+        assert BAD not in capsys.readouterr().out
+    else:
+        run("--check")
+        assert "readable" in capsys.readouterr().out
+    run("--database", str(backup), "--check")
     assert "readable" in capsys.readouterr().out
-    assert before == {p: p.read_bytes() for p in home.parent.glob(NAME + "*")}
+    assert before == {p: p.read_bytes() for p in home.parent.glob("*.db*")}
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "501"])

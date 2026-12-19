@@ -54,6 +54,8 @@ The old `Placed` count could include an acknowledgement without a fill. `Full re
 
 Use an inactive, consistent SQLite backup made after stopping every writer. Preserve all original files, including sidecars. Never delete a write-ahead log to make a check pass.
 
+Some SQLite builds [keep a shared-memory file and write-ahead log after close](https://sqlite.org/walformat.html). The checker still holds a copy with an empty `-wal` or a remaining `-shm`. A hold alone cannot tell you whether a writer is active. After confirming all writers have stopped, use a trusted backup utility based on [SQLite's backup API](https://sqlite.org/backup.html) for a separate, consistent file. Copying only the main database can omit committed records. If the backup still has sidecars, keep it under review.
+
 ```bash
 kalshi-bot checkup --database /path/to/copy.db
 kalshi-bot checkup --database /path/to/copy.db --explain

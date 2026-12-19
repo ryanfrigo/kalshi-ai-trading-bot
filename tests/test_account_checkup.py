@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from contextlib import closing
 from datetime import date
 from decimal import Context, Inexact, ROUND_DOWN, localcontext
 
@@ -398,21 +399,30 @@ async def test_matching_position_size_cannot_clear_unconfirmed_guarded_receipt(b
 
 
 async def test_wal_read_creates_no_new_sidecars(book, tmp_path):
+    from kalshi_toolbox.agent.receipt_check import check_database
     from kalshi_toolbox.utils.database import DatabaseManager
 
     await DatabaseManager().initialize()
     path = tmp_path / "trading_system.db"
+    backup = tmp_path / "consistent.db"
     db = sqlite3.connect(path)
     try:
         assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
         db.execute("CREATE TABLE fake (n INTEGER)")
         db.commit()
         assert await checkup(book, today=TODAY) == ["entries"]
+        with closing(sqlite3.connect(backup)) as copy:
+            db.backup(copy)
     finally:
         db.close()
-    before = {p: p.read_bytes() for p in tmp_path.glob("trading_system.db*")}
-    assert await checkup(book, today=TODAY) == []
-    assert before == {p: p.read_bytes() for p in tmp_path.glob("trading_system.db*")}
+
+    # SQLite builds can retain a zero-length WAL and shared memory after close.
+    # Both artifacts require review. The backup must be readable on either build.
+    before = {p: p.read_bytes() for p in tmp_path.glob("*.db*")}
+    retained = any(p.name.startswith(path.name + "-") for p in before)
+    assert await checkup(book, today=TODAY) == (["entries"] if retained else [])
+    assert check_database(backup) == []
+    assert before == {p: p.read_bytes() for p in tmp_path.glob("*.db*")}
 
 
 def test_cli_does_not_echo_keys_holdings_or_exception_text(book, monkeypatch, capsys):
