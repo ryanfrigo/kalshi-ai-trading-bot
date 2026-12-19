@@ -1722,6 +1722,13 @@ def cmd_setup(args: argparse.Namespace) -> None:
     _cmd_setup(args)
 
 
+def cmd_self_test(args: argparse.Namespace) -> None:
+    """Check the installation without an account, keys, disk database or network."""
+    from kalshi_toolbox.self_test import run
+
+    run(as_json=args.json)
+
+
 def cmd_health(args: argparse.Namespace) -> None:
     """Run health checks on configuration, API, and database."""
 
@@ -1853,6 +1860,14 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    p_self = subparsers.add_parser(
+        "self-test",
+        help="Test the installation offline with fictional inputs and no credentials",
+        description="Check dependencies, report templates, fee math, receipts and in-memory SQLite.",
+    )
+    p_self.add_argument("--json", action="store_true", help="Print a short diagnostic summary")
+    p_self.set_defaults(func=cmd_self_test)
 
     # --- run ---
     p_run = subparsers.add_parser(

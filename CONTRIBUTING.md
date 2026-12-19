@@ -18,6 +18,7 @@ git clone https://github.com/<you>/kalshi-ai-trading-bot.git
 cd kalshi-ai-trading-bot
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev,mcp]"
+kalshi-bot self-test
 pytest -q
 ```
 
@@ -38,6 +39,18 @@ Try the [fictional account exercise](docs/INVESTIGATION.md#contributor-exercise)
 
 ## Bugs and questions
 
-Open an issue with the command you ran, what you expected, what happened, your Python version and the commit hash. Remove tickers and dollar amounts you don't want public.
+For an install or demo bug, start with `kalshi-bot self-test --json`. The launcher also accepts `~/kalshi-ai-trading-bot/bot self-test --json`. From a checkout try `python cli.py self-test --json`. This runs entirely offline with fictional inputs.
+
+Exit code 0 means the six checks passed. Exit code 1 means at least one failed. The JSON includes the Python minor version, operating system family, installed package version if known, check names and missing package names. It excludes paths, usernames, credentials, account details and exception text. A checkout can differ from installed package metadata, so include the short commit hash separately when available.
+
+| Failed check | First step |
+| --- | --- |
+| `python` | Use a Python 3.12 or newer virtual environment. |
+| `dependencies` | Run `python -m pip check` or `uv pip check` in that environment. The offline check discovers modules without importing or checking versions. |
+| `reports` | Reinstall from a clean checkout. Both HTML templates must ship in the wheel. |
+| `quote` or `receipt` | Keep trading paused. Try a fresh installation and report the failing fictional check. |
+| `sqlite` | Check that the interpreter includes SQLite. The test uses an in-memory database and never opens the trading database. |
+
+If the command cannot start, describe the failing step and Python version in your own words. Include expected behavior, actual behavior and a minimal fictional example. Review any diagnostic summary before sharing. Keep account information, private command arguments, real identifiers, paths, logs, `.env` files, screenshots and `health` output private.
 
 Questions go in GitHub Discussions. Security problems go through the private route in [SECURITY.md](SECURITY.md), not a public issue.

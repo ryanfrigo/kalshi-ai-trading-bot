@@ -36,6 +36,7 @@ I ran it on macOS and on Ubuntu 24.04. Windows isn't covered: use WSL, the [Rail
 Then see it work, with no account:
 
 ```bash
+~/kalshi-ai-trading-bot/bot self-test
 ~/kalshi-ai-trading-bot/bot demo --quiet --html
 ~/kalshi-ai-trading-bot/bot attribution --demo --html
 ~/kalshi-ai-trading-bot/bot quote --price-cents 40 --contracts 10
@@ -106,6 +107,7 @@ git clone https://github.com/ryanfrigo/kalshi-ai-trading-bot.git
 cd kalshi-ai-trading-bot
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev,mcp]"
+python cli.py self-test
 python cli.py demo --quiet --html
 python cli.py attribution --demo --html
 ```
@@ -344,7 +346,11 @@ Tests marked `live` talk to the real API and stay skipped unless you set `RUN_LI
 
 ## Troubleshooting
 
-A 401 from Kalshi usually means the key ID and the private key file don't match, or the key was made in the demo environment. Run `python cli.py health` first; it names the failing check.
+Start with `kalshi-bot self-test` or `python cli.py self-test`. It checks Python, required module discovery, two bundled HTML reports, a fictional quote, partial fills and a SQLite rollback in memory. It skips credentials, account state and the network. A pass says nothing about your account or live readiness. If the command is missing, check that you installed the branch you are reading.
+
+For installation questions, run `self-test --json` with the same launcher. Review this short summary before sharing it. [Contributor diagnostics](CONTRIBUTING.md#bugs-and-questions) explains failure codes and safe reports. Keep health output, logs, screenshots and account details private.
+
+For account issues, `python cli.py health` reads your configuration, contacts Kalshi and checks the database. A 401 can mean a mismatched key pair or the wrong environment.
 
 `get_markets` also returns multi-leg combo tickers (`KXMVE...`). To list single markets, page through `get_events(with_nested_markets=True)`.
 
