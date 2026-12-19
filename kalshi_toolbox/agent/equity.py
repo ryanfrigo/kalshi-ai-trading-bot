@@ -46,9 +46,19 @@ ISSUES = {
     "closing": "Supply at least two checkpoints and close before any final external flow.",
     "precision": "The return is outside the supported numeric range.",
     "month": "Use YYYY-MM with checkpoints from UTC month open to next UTC month open.",
-    "month_options": "Use --month with --file. A prior file also requires --month.",
+    "month_options": "Use --month with --file or --ledger. A prior file also requires --month.",
     "previous": "Check the complete preceding calendar month and its source file.",
     "continuity": "The prior closing cash and marks must match the new opening separately.",
+    "ledger_input": "Use a stable, readable UTF-8 JSONL copy up to 8 MiB.",
+    "ledger_schema": "Use the exact ledger fields, identifiers and fixed-point strings.",
+    "sequence": "Start and end at checkpoints. Use UTC in source order.",
+    "scope": "Keep one account scope and one mark policy throughout the ledger.",
+    "inventory": "Compare every market and signed holding with the replayed quantities.",
+    "coverage": "Check the independent count of events since the previous checkpoint.",
+    "duplicate": "An activity ID repeats. Preserve both copies and check the source.",
+    "order": "An order ID changed market or direction. Check the original fills.",
+    "settlement": "Check the settlement result, signed holding, payout and subsequent activity.",
+    "ledger_link": "Check prior cash, inventory, marks, IDs and ending settlements.",
 }
 
 

@@ -252,16 +252,31 @@ def cmd_equity(args: argparse.Namespace) -> None:
     import json
     from kalshi_toolbox.agent.equity import DEMO, ReviewError, review_csv, review_file
 
-    source = "fictional" if args.demo or args.example_csv else "local"
+    ledger = args.ledger is not None or args.demo_ledger or args.example_ledger
+    fictional = args.demo or args.demo_ledger or args.example_csv or args.example_ledger
+    source = "fictional" if fictional else "local"
     try:
         if source == "fictional" and (args.month is not None or args.previous_file is not None):
             raise ReviewError("month_options")
         if args.example_csv:
             print(DEMO, end="")
             return
-        metrics = review_csv(DEMO) if args.demo else review_file(
-            args.file, month=args.month, previous=args.previous_file
-        )
+        if ledger:
+            from kalshi_toolbox.agent import activity, activity_example
+
+            if args.example_ledger:
+                print(activity_example.DEMO, end="")
+                return
+            if args.demo_ledger:
+                metrics = activity.review_jsonl(activity_example.DEMO)
+            else:
+                metrics = activity.review_file(
+                    args.ledger, month=args.month, previous=args.previous_file
+                )
+        else:
+            metrics = review_csv(DEMO) if args.demo else review_file(
+                args.file, month=args.month, previous=args.previous_file
+            )
     except ReviewError as exc:
         if args.json:
             print(json.dumps({"source": source, "status": "review", "issue": exc.code, "row": exc.row}))
@@ -270,20 +285,31 @@ def cmd_equity(args: argparse.Namespace) -> None:
             print(f"Review required{location} · {exc}")
         raise SystemExit(1) from None
 
-    show = args.demo or args.local_totals
+    show = source == "fictional" or args.local_totals
     if args.json:
         result: dict = {"source": source, "status": "arithmetic_checked"}
+        if ledger:
+            result.update(status="activity_checked", coverage_verified=False)
         if args.month:
             result.update(scope="utc_month", previous_link_checked=args.previous_file is not None)
         if show:
             result["metrics"] = metrics
         print(json.dumps(result))
         return
-    print("Fictional example" if args.demo else "Private file")
-    print("Cash arithmetic checks out. Verify marks, flows and coverage against independent records.")
+    print("Fictional example" if source == "fictional" else "Private file")
+    if ledger:
+        if args.demo_ledger:
+            print("Cash rose from $20 to $24.915. Net deposits were $5. The account lost 8.5 cents.")
+        if show:
+            print(f"{metrics['fills']} fills · {metrics['settlements']} settlements · "
+                  f"{metrics['checkpoints']} checkpoints")
+        print("Cash and signed holdings agree. Verify source coverage and marks independently.")
+        print("This account check cannot establish ownership or strategy returns.")
+    else:
+        print("Cash arithmetic checks out. Verify marks, flows and coverage against independent records.")
     if args.month:
-        print("Full UTC month. " + ("Prior cash and marks agree." if args.previous_file
-                                    else "Prior month continuity unchecked."))
+        link = "Prior ledger boundary agrees." if ledger else "Prior cash and marks agree."
+        print("Full UTC month. " + (link if args.previous_file else "Prior month continuity unchecked."))
     if show:
         amounts = [
             ("Gross contract P&L", "gross_contract_pnl_usd"), ("Fees", "fees_usd"),
@@ -2020,9 +2046,13 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument("--demo", action="store_true", help="Walk through a fictional account")
     source.add_argument("--example-csv", action="store_true", help="Print a fictional CSV template")
     source.add_argument("--file", type=Path, help="Private checkpoint CSV. Status only by default.")
+    source.add_argument("--demo-ledger", action="store_true", help="Replay a fictional account with a hidden loss")
+    source.add_argument("--example-ledger", action="store_true", help="Print the fictional activity JSONL")
+    source.add_argument("--ledger", type=Path, metavar="JSONL",
+                        help="Check fills, settlements, holdings and cash offline. Totals hidden by default.")
     p_equity.add_argument("--month", metavar="YYYY-MM", help="Require a complete UTC calendar month")
-    p_equity.add_argument("--previous-file", type=Path, metavar="CSV",
-                          help="Check the previous month and carry forward cash and marks")
+    p_equity.add_argument("--previous-file", type=Path, metavar="COPY",
+                          help="Prior month in the same format. Replay also compares holdings and IDs.")
     p_equity.add_argument("--local-totals", action="store_true", help="Display sensitive aggregate figures")
     p_equity.add_argument("--json", action="store_true", help="Machine-readable check result")
     p_equity.set_defaults(func=cmd_equity)

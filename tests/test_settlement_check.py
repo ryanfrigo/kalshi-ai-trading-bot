@@ -1,9 +1,6 @@
 """Confidentiality and recoverability of the local settlement-log preflight."""
 import json
 import os
-from pathlib import Path
-import subprocess
-import sys
 
 import pytest
 
@@ -11,6 +8,7 @@ from kalshi_toolbox import cli
 from kalshi_toolbox.agent import settlement_check
 from kalshi_toolbox.agent.settle import load_settlements
 from kalshi_toolbox.utils.records import RecordError
+from tests.offline_cli import offline_cli
 from tests.test_shared_settlements import SETTLED
 
 ROW = dict(SETTLED, ticker="DO-NOT-PRINT", event="SECRET-EVENT", note="private note")
@@ -18,34 +16,7 @@ LINE = json.dumps(ROW)
 
 
 def invoke(tmp_path, *args, code=0):
-    # No site packages, API client, credentials, writes, sockets or config.
-    entry = Path(cli.__file__).resolve().parents[1]
-    script = """
-import os, sys
-sys.path.insert(0, sys.argv.pop(1))
-def guard(event, args):
-    if event.startswith('socket.') or event in ('subprocess.Popen', 'os.system'):
-        raise AssertionError(event)
-    if event == 'open' and (str(args[0]).endswith('.env') or args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT)):
-        raise AssertionError('unexpected file access')
-sys.addaudithook(guard)
-from kalshi_toolbox.cli import main
-try:
-    main()
-finally:
-    assert 'kalshi_toolbox.clients.kalshi_client' not in sys.modules
-    assert 'kalshi_toolbox.config.settings' not in sys.modules
-"""
-    result = subprocess.run(
-        [sys.executable, "-I", "-B", "-S", "-c", script, str(entry), "settle", *args],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        timeout=10,
-        env={"PATH": os.defpath, "HOME": str(tmp_path)},
-    )
-    assert result.returncode == code, result.stderr
-    assert not result.stderr
+    output = offline_cli(tmp_path, "settle", *args, code=code)
     for hidden in (
         "DO-NOT-PRINT",
         "SECRET-EVENT",
@@ -55,8 +26,8 @@ finally:
         ".jsonl",
         str(tmp_path),
     ):
-        assert hidden not in result.stdout
-    return result.stdout
+        assert hidden not in output
+    return output
 
 
 def test_consistent_file_repeats_ignore_whitespace_and_echo_no_private_values(tmp_path):

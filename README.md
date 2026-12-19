@@ -67,7 +67,7 @@ Run `kalshi-bot practice --starter my_strategy.py --html` from the development e
 | Guarded orders | Check risk limits and save a pending request before dispatch. Reconcile unclear outcomes before retrying | `kalshi_toolbox/agent/toolbelt.py` |
 | Fees and prices | Estimate one-order fees and break-even probability, parse the book and v2 prices | `kalshi_toolbox/utils/fees.py`, `kalshi_toolbox/utils/market_prices.py` |
 | Paper trading | Log signals to SQLite, settle them and compare gross P&L with estimated net P&L | `kalshi_toolbox/paper/` |
-| Portfolio review | Reconcile a checkpoint CSV, deposits, withdrawals, fees and marks offline | `kalshi_toolbox/agent/equity.py` |
+| Portfolio review | [Replay actual fills against signed holdings](docs/ACTIVITY.md) or check a cash and marks CSV offline | `kalshi_toolbox/agent/equity.py`, `kalshi_toolbox/agent/activity.py` |
 | Edge measurement | Brier score, log loss, edge against the book, calibration, forward-only split | `kalshi_toolbox/agent/edge.py` |
 | Edge Policy | Turns your settled trades into a pre-trade gate | `kalshi_toolbox/agent/policy.py` |
 | Market scan and corpus | Capture active markets from public event pages and check saved files offline | [Capture guide](docs/CORPUS.md) |
@@ -191,7 +191,7 @@ Seven runnable scripts live in [`examples/`](examples/):
 | `attribution` | [Check shared-account fills by order ID](docs/STRATEGY_REVIEW.md#review-a-shared-account). Try `python cli.py attribution --demo --html` offline |
 | `quote` | Estimate break-even probability and payoff after fees and extra costs, offline |
 | `depth` | [Explore partial fills and fee rounding](docs/DEPTH.md) offline with `python cli.py depth --demo --html` |
-| `equity` | [Check an offline portfolio ledger](docs/STRATEGY_REVIEW.md#reconcile-a-portfolio-offline). Try `python cli.py equity --demo` without keys |
+| `equity` | [Check aggregate cash flows](docs/STRATEGY_REVIEW.md#reconcile-a-portfolio-offline) or [replay an account](docs/ACTIVITY.md). Find the hidden loss with `python cli.py equity --demo-ledger` without keys |
 | `status`, `brief` | Balance and positions; `brief` adds the governor verdict as JSON |
 | `trade`, `close` | One guarded order, or one guarded exit |
 | `close-all` | Attempt account-wide limit exits. This can affect manual positions. Check the exchange for unfilled quantities |

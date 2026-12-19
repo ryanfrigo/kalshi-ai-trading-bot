@@ -103,6 +103,8 @@ Track calibration, Brier and log loss alongside net return, drawdown, turnover, 
 
 ## Reconcile a portfolio offline
 
+Have individual fills and signed holdings? [Replay them against independent checkpoints](ACTIVITY.md) with `equity --ledger COPY`. The CSV check below works with aggregate cash flows and total marks. It cannot catch a swap of two equally valued positions.
+
 An account can start and end at $100 and still lose money. Try the built-in fictional ledger.
 
 ```bash
