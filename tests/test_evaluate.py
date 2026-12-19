@@ -46,7 +46,7 @@ def _isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(settings.trading, "daily_ai_budget", 10.0)
     monkeypatch.setattr(settings.trading, "daily_ai_cost_limit", 10.0)
     monkeypatch.setattr(settings.trading, "max_ai_cost_per_decision", 0.08)
-    monkeypatch.setattr(ev, "_read_xai_tracker_from_pickle", lambda: None)
+    monkeypatch.setattr(ev, "_read_wrapper", lambda: ev.Meter("missing"))
     logger = RecLogger()
     monkeypatch.setattr(ev, "get_trading_logger", lambda name: logger)
     return logger
@@ -83,7 +83,8 @@ async def trade(db, pnl, exit_dt, rationale=None):
 def tracker(**kw):
     base = dict(date=TODAY, total_cost=0.0, request_count=0, daily_limit=50.0, is_exhausted=False)
     base.update(kw)
-    return base
+    return ev.Meter("current", base["total_cost"], base["request_count"],
+                    base["is_exhausted"], base["daily_limit"])
 
 
 # --------------------------------------------------------------------------- xai pickle reader
@@ -98,29 +99,27 @@ def write_pickle(**kw):
 
 
 # capture the real function before the autouse fixture replaces it
-_real_reader_fn = ev._read_xai_tracker_from_pickle
+_real_reader_fn = ev._read_wrapper
 
 
 def test_pickle_today_is_read():
     write_pickle()
-    assert _real_reader_fn() == {"date": TODAY, "total_cost": 1.5, "request_count": 7,
-                                 "daily_limit": 20.0, "is_exhausted": False}
+    assert _real_reader_fn() == ev.Meter("legacy", 1.5, 7, False, 20.0)
 
 
-def test_pickle_stale_date_missing_file_and_garbage_return_none():
-    assert _real_reader_fn() is None  # no file
+def test_pickle_stale_date_missing_file_and_garbage_are_distinct():
+    assert _real_reader_fn().state == "missing"
     write_pickle(date=day(1))
-    assert _real_reader_fn() is None  # yesterday's tracker is ignored
+    assert _real_reader_fn().state == "stale"
     open("logs/daily_ai_usage.pkl", "wb").write(b"not a pickle")
-    assert _real_reader_fn() is None  # corrupt file swallowed
+    assert _real_reader_fn().state == "unavailable"
 
 
 def test_pickle_missing_attrs_use_defaults():
     os.makedirs("logs", exist_ok=True)
     with open("logs/daily_ai_usage.pkl", "wb") as f:
         pickle.dump(SimpleNamespace(date=TODAY), f)
-    assert _real_reader_fn() == {"date": TODAY, "total_cost": 0.0, "request_count": 0,
-                                 "daily_limit": 50.0, "is_exhausted": False}
+    assert _real_reader_fn() == ev.Meter("legacy", 0.0, 0, False, 50.0)
 
 
 # --------------------------------------------------------------------------- analyze_ai_costs
@@ -169,7 +168,7 @@ async def test_budget_recommendations_boundary_default_limits(db, cost, soft, ha
     r = await ev.analyze_ai_costs(db)
     recs = " ".join(r["recommendations"])
     assert ("Near soft budget" in recs) is soft
-    assert ("Near hard xAI limit" in recs) is hard
+    assert ("Near local AI limit" in recs) is hard
 
 
 async def test_soft_and_hard_thresholds_are_independent(db, monkeypatch):
@@ -177,10 +176,10 @@ async def test_soft_and_hard_thresholds_are_independent(db, monkeypatch):
     monkeypatch.setattr(settings.trading, "daily_ai_cost_limit", 20.0)
     await cost_row(db, TODAY, 4.01, 1, 100)       # > 0.8*5, < 0.8*20
     recs = " ".join((await ev.analyze_ai_costs(db))["recommendations"])
-    assert "Near soft budget threshold: $4.010 / $5.00" in recs and "Near hard" not in recs
+    assert "Near soft budget threshold: $4.010 / $5.00" in recs and "Near local AI limit" not in recs
     await sql(db, "UPDATE daily_cost_tracking SET total_ai_cost = 16.01")
     recs = " ".join((await ev.analyze_ai_costs(db))["recommendations"])
-    assert "Near soft budget" in recs and "Near hard xAI limit: $16.010 / $20.00" in recs
+    assert "Near soft budget" in recs and "Near local AI limit: $16.010 / $20.00" in recs
 
 
 @pytest.mark.parametrize("weekly,flag", [(50.0, False), (50.01, True)])
@@ -213,7 +212,7 @@ async def test_expensive_markets_and_breakdown_window_and_order(db):
 
 
 async def test_xai_pickle_higher_than_db_wins(db, monkeypatch):
-    monkeypatch.setattr(ev, "_read_xai_tracker_from_pickle", lambda: tracker(total_cost=3.0, request_count=12))
+    monkeypatch.setattr(ev, "_read_wrapper", lambda: tracker(total_cost=3.0, request_count=12))
     await cost_row(db, TODAY, 1.0, 1, 1)
     r = await ev.analyze_ai_costs(db)
     assert r["daily_costs"][TODAY]["cost"] == 3.0 and r["daily_costs"][TODAY]["xai_requests"] == 12
@@ -222,7 +221,7 @@ async def test_xai_pickle_higher_than_db_wins(db, monkeypatch):
 
 
 async def test_db_higher_than_pickle_wins(db, monkeypatch):
-    monkeypatch.setattr(ev, "_read_xai_tracker_from_pickle", lambda: tracker(total_cost=0.5, request_count=2))
+    monkeypatch.setattr(ev, "_read_wrapper", lambda: tracker(total_cost=0.5, request_count=2))
     await cost_row(db, TODAY, 1.0, 1, 1)
     assert (await ev.analyze_ai_costs(db))["daily_costs"][TODAY]["cost"] == 1.0
 
@@ -230,7 +229,7 @@ async def test_db_higher_than_pickle_wins(db, monkeypatch):
 @pytest.mark.parametrize("cost,reqs,paused", [(0.0, 0, False),   # stale/fresh-day false positive cleared
                                               (2.0, 0, True), (0.0, 3, True), (5.0, 9, True)])
 async def test_exhausted_flag_only_kept_when_usage_confirms(db, monkeypatch, cost, reqs, paused):
-    monkeypatch.setattr(ev, "_read_xai_tracker_from_pickle",
+    monkeypatch.setattr(ev, "_read_wrapper",
                         lambda: tracker(total_cost=cost, request_count=reqs, is_exhausted=True))
     r = await ev.analyze_ai_costs(db)
     assert r["trading_paused"] is paused
@@ -238,7 +237,7 @@ async def test_exhausted_flag_only_kept_when_usage_confirms(db, monkeypatch, cos
 
 
 async def test_nan_tracker_cost_does_not_poison_result(db, monkeypatch):
-    monkeypatch.setattr(ev, "_read_xai_tracker_from_pickle",
+    monkeypatch.setattr(ev, "_read_wrapper",
                         lambda: tracker(total_cost=float("nan"), request_count=1))
     await cost_row(db, TODAY, 1.0, 1, 1)
     r = await ev.analyze_ai_costs(db)
@@ -246,26 +245,27 @@ async def test_nan_tracker_cost_does_not_poison_result(db, monkeypatch):
 
 
 async def test_none_tracker_cost_does_not_crash(db, monkeypatch):
-    monkeypatch.setattr(ev, "_read_xai_tracker_from_pickle", lambda: tracker(total_cost=None, request_count=1))
+    monkeypatch.setattr(ev, "_read_wrapper", lambda: tracker(total_cost=None, request_count=1))
     await cost_row(db, TODAY, 1.0, 1, 1)
     r = await ev.analyze_ai_costs(db)
     assert r["daily_costs"][TODAY]["cost"] == 1.0  # None counts as 0
 
 
 async def test_none_tracker_cost_and_requests_count_as_zero(db, monkeypatch):
-    monkeypatch.setattr(ev, "_read_xai_tracker_from_pickle",
+    monkeypatch.setattr(ev, "_read_wrapper",
                         lambda: tracker(total_cost=None, request_count=None, is_exhausted=True))
     r = await ev.analyze_ai_costs(db)
     assert r["daily_costs"][TODAY]["cost"] == 0.0 and r["xai_requests_today"] == 0
-    assert r["trading_paused"] is False  # exhausted flag with no usage is still cleared
+    assert r["meter_status"] == "unavailable" and r["trading_paused"] is True
 
 
-async def test_nan_tracker_cost_understates_when_db_is_zero(db, monkeypatch):
-    """Pins the fail-open side of the NaN case: nothing in the DB + NaN tracker => reported $0."""
-    monkeypatch.setattr(ev, "_read_xai_tracker_from_pickle",
+async def test_nan_tracker_cannot_report_a_clean_zero(db, monkeypatch):
+    """A zero fallback for arithmetic must carry an explicit incomplete status."""
+    monkeypatch.setattr(ev, "_read_wrapper",
                         lambda: tracker(total_cost=float("nan"), request_count=4))
     r = await ev.analyze_ai_costs(db)
     assert r["daily_costs"][TODAY]["cost"] == 0.0
+    assert r["meter_status"] == "unavailable" and r["trading_paused"]
 
 
 # --------------------------------------------------------------------------- analyze_trading_performance
@@ -383,9 +383,9 @@ async def test_high_cost_alert_threshold(monkeypatch, log, cost, alert):
     assert bool(log.find("warning", "HIGH COST ALERT: Consider immediate actions")) is alert
 
 
-async def test_summary_reports_recommendation_count_and_open_positions(monkeypatch, log):
+async def test_summary_reports_recommendation_count_without_open_positions(monkeypatch, log):
     s = await status_for(monkeypatch, log, recs=["a", "b"], positions=(4, 2.0))
-    assert s["total_recommendations"] == 2 and s["open_positions"] == 4
+    assert s["total_recommendations"] == 2 and "open_positions" not in s
 
 
 async def test_run_evaluation_swallows_sub_analysis_error(monkeypatch, log):
@@ -394,15 +394,15 @@ async def test_run_evaluation_swallows_sub_analysis_error(monkeypatch, log):
     monkeypatch.setattr(ev, "analyze_ai_costs", boom)
     await ev.run_evaluation()  # does not raise
     (err,) = log.find("error", "Error in evaluation job")
-    assert err["error"] == "db locked"
+    assert err["error"] == "evaluation_failed"
 
 
 async def test_run_evaluation_end_to_end_on_temp_db(log):
-    """Real analyses against a fresh DatabaseManager() created in tmp cwd; healthy and quiet."""
+    """Real analyses against a fresh DatabaseManager() created in tmp cwd; no evidence on a fresh day."""
     await ev.run_evaluation()
     assert os.path.exists("trading_system.db")
     (s,) = log.find("info", "System Health Summary")
-    assert s["status"] == "🟢 HEALTHY" and s["open_positions"] == 0
+    assert s["status"] == "NO USAGE EVIDENCE" and s["daily_budget_used"] == "unavailable"
     assert not log.find("error", "Error in evaluation job")
 
 

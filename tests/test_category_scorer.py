@@ -10,14 +10,9 @@ Who uses it (grep):
   * kalshi_toolbox/strategies/portfolio_enforcer.py:59 builds a CategoryScorer, but nothing instantiates
     PortfolioEnforcer (cli.py:81 only imports it).
   * NOT on `cli.py daily` (SafeCompounder) and NOT in jobs/decide.py. No gate reads it.
-  * update_score() has no caller outside this module, so the stored scores are the hard-coded
-    KNOWN_DATA seed until someone wires trade outcomes in.
-
-Strict xfails pin real defects (file:line + example). Fixed bug -> XPASS(strict) -> delete marker.
+  * No current caller records trade outcomes. Tests supply synthetic KNOWN_DATA fixtures.
 """
-import math
 import sqlite3
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -97,7 +92,7 @@ def test_every_seed_scores_to_its_hand_value(cat, hand):
 
 
 def test_sample_score_ramps_then_caps_at_40_points():
-    # 40 pts is reached once log200(n+1)*80 >= 40, i.e. n >= 14 (the docstring's "~13pts at 5" is 27).
+    # 40 pts is reached once log200(n+1)*80 >= 40, i.e. n >= 14.
     s = lambda n: _compute_score(0.5, 0.0, n, 0.0)
     assert s(0) < s(1) < s(5) < s(13) < s(14)
     assert s(14) == s(15) == s(1000)
@@ -136,10 +131,6 @@ def test_score_is_always_within_0_100_over_a_grid():
                     assert 0.0 <= _compute_score(wr, roi, n, tr) <= 100.0
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "kalshi_toolbox/strategies/category_scorer.py:88,101,104 `max(0.0, min(1.0, nan))` returns 1.0: NaN roi/win-rate/"
-    "trend each clamp to the TOP of their range, so _compute_score(nan, nan, 10, nan) = 87.2 "
-    "(STRONG, 20% allocation) instead of failing closed."))
 def test_nan_inputs_do_not_score_high():
     assert _compute_score(NAN, NAN, 10, NAN) < BLOCK_THRESHOLD
 
@@ -180,6 +171,13 @@ def test_score_label_boundaries(score, label):
 # ------------------------------------------------------------ infer_category
 @pytest.mark.parametrize("ticker,title,cat", [
     ("KXNCAAB-26MAR-DUKE", "", "NCAAB"),
+    ("KXACC-1", "", "NCAAB"),
+    ("KXACCESS-1", "", "OTHER"),
+    ("KXSOLAR-1", "", "OTHER"),
+    ("KXSOL-1", "", "CRYPTO"),
+    ("KXHOUSEPRICE-1", "", "OTHER"),
+    ("KXOTHER-ETH-DEC", "", "OTHER"),
+    ("KXRAINNYC-1", "", "WEATHER"),
     ("kxnba-1", "", "NBA"),
     ("KXNFLGAME-1", "", "NFL"),
     ("KXNHL-1", "", "NHL"),
@@ -213,19 +211,10 @@ def test_ticker_prefix_wins_over_title():
     assert infer_category("KXNBA-1", "Federal Reserve rate decision") == "NBA"
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "kalshi_toolbox/strategies/category_scorer.py:430 bare startswith('KXSEC') (no delimiter) files any ticker "
-    "that merely starts KXSEC... as NCAAB, the one category the seed scores 62.8 / 10% allocation: "
-    "infer_category('KXSECRETARY-28') == 'NCAAB'. A mislabel into the best-scored bucket loosens "
-    "the gate (same for KXACC*, KXAAC*)."))
 def test_prefix_match_does_not_pull_unrelated_tickers_into_ncaab():
     assert infer_category("KXSECRETARY-28") != "NCAAB"
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "kalshi_toolbox/strategies/category_scorer.py:474 substring 'RAIN' matches inside KXUKRAINE-CEASEFIRE, so a "
-    "geopolitics market is scored as WEATHER (also KXSOLAR -> CRYPTO via 'SOL', KXHOUSEPRICE -> "
-    "POLITICS via 'HOUSE')."))
 def test_substring_match_does_not_misfile_ukraine_as_weather():
     assert infer_category("KXUKRAINE-CEASEFIRE") != "WEATHER"
 
@@ -333,25 +322,24 @@ async def test_scores_persist_across_instances(scorer, db_path):
     assert await other.get_score("NCAAB") == 62.8
 
 
-async def test_update_score_invalidates_own_cache(scorer):
+async def test_update_score_immediately_visible(scorer):
     assert await scorer.get_score("NCAAB") == 62.8
     await scorer.update_score("NCAAB", False, -1.0)
     assert await scorer.get_score("NCAAB") == 47.6
 
 
-async def test_nan_roi_is_rejected_and_nothing_is_written(scorer, db_path):
-    with pytest.raises(sqlite3.IntegrityError):
-        await scorer.update_score("N", True, NAN)
+@pytest.mark.parametrize("roi", [NAN, float("inf"), -float("inf"), True])
+async def test_invalid_roi_is_rejected_and_nothing_is_written(scorer, db_path, roi):
+    with pytest.raises(ValueError):
+        await scorer.update_score("N", True, roi)
     assert sql(db_path, "select count(*) from category_trade_log where category='N'") == [(0,)]
     assert sql(db_path, "select count(*) from category_scores where category='N'") == [(0,)]
 
 
 # ------------------------------------------------------------ stale and corrupt scores
-async def test_cache_serves_a_stale_score_within_the_ttl_then_refreshes(scorer, db_path):
+async def test_reads_another_process_update_immediately(scorer, db_path):
     assert await scorer.get_score("NCAAB") == 62.8
     sql(db_path, "update category_scores set score=0 where category='NCAAB'")   # e.g. another process
-    assert await scorer.get_score("NCAAB") == 62.8                              # stale, within 15 min
-    scorer._cache_ts["NCAAB"] = datetime.now(timezone.utc) - timedelta(minutes=16)
     assert await scorer.get_score("NCAAB") == 0.0
     assert await scorer.is_blocked("NCAAB") is True
 
@@ -367,29 +355,18 @@ async def test_non_numeric_stored_score_raises_rather_than_allowing(scorer, db_p
         await CategoryScorer(db_path).is_blocked("CPI")
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "kalshi_toolbox/strategies/category_scorer.py:209 get_score() returns the stored value unvalidated: a "
-    "corrupt score of 1e9 on ECON (seeded 21.8, blocked) reads as not-blocked with a 20% "
-    "allocation. Scores are 0-100; anything outside should read as blocked."))
 async def test_out_of_range_stored_score_cannot_loosen_a_blocked_category(scorer, db_path):
     sql(db_path, "update category_scores set score=1e9 where category='ECON'")
     fresh = CategoryScorer(db_path)
     assert await fresh.is_blocked("ECON") is True
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "kalshi_toolbox/strategies/category_scorer.py:302 force_block() sets the `blocked` column, but "
-    "is_blocked()/get_score()/get_max_allocation_pct() only read `score`: force_block('NCAAB') on a "
-    "62.8-score category leaves is_blocked False and a 10% allocation."))
 async def test_force_block_actually_blocks(scorer):
     await scorer.force_block("NCAAB", "manual")
     assert await scorer.is_blocked("NCAAB") is True
     assert await scorer.get_max_allocation_pct("NCAAB") == 0.0
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "kalshi_toolbox/strategies/category_scorer.py:286 update_score() recomputes `blocked` from the score, so "
-    "the next recorded trade silently clears a manual force_block flag."))
 async def test_manual_block_survives_the_next_trade(scorer, db_path):
     await scorer.force_block("NCAAB", "manual")
     await scorer.update_score("NCAAB", False, -0.1)
@@ -400,6 +377,34 @@ async def test_force_block_creates_a_zero_score_row_for_unknown_category(scorer)
     await scorer.force_block("FRESH")
     assert await scorer.get_score("FRESH") == 0.0
     assert await scorer.is_blocked("FRESH") is True
+
+
+@pytest.mark.parametrize("category", ["FRESH", "NCAAB", "CPI"])
+async def test_override_visible_across_instances_and_reinitialization(scorer, db_path, category):
+    other = CategoryScorer(db_path)
+    await other.get_score(category)
+    await scorer.force_block(category)
+    assert await other.get_score(category) == 0.0
+    await other.initialize()
+    for _ in range(6):
+        assert await other.update_score(category, True, 0.5) == 0.0
+    sql(db_path, "UPDATE category_scores SET blocked=0 WHERE category=?", category)
+    assert await scorer.get_max_allocation_pct(category) == 0.0
+    row = next(r for r in await other.get_all_scores() if r["category"] == category)
+    assert row["score"] >= BLOCK_THRESHOLD and row["blocked"] == 1
+    assert "0%  BLOCKED" in scorer.format_scores_table([row])
+    assert "(manual)" in scorer.format_scores_table([row])
+
+
+async def test_legacy_high_score_block_is_retained_but_automatic_low_score_can_improve(scorer, db_path):
+    sql(db_path, "DROP TABLE category_manual_blocks")
+    sql(db_path, "UPDATE category_scores SET blocked=1 WHERE category='NCAAB'")
+    await scorer.initialize()
+    await scorer.initialize()
+    assert await scorer.update_score("NCAAB", True, 0.5) == 0.0
+    for _ in range(12):
+        await scorer.update_score("CPI", True, 0.5)
+    assert not await scorer.is_blocked("CPI")
 
 
 # ------------------------------------------------------------ table formatting

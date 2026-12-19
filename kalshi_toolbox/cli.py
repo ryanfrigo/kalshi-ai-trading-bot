@@ -36,7 +36,6 @@ def cmd_run(args: argparse.Namespace) -> None:
 
     live = getattr(args, "live", False)
     paper = getattr(args, "paper", False)
-    disciplined = getattr(args, "disciplined", False)
     safe_compounder = getattr(args, "safe_compounder", False)
 
     if live and paper:
@@ -63,25 +62,36 @@ def cmd_run(args: argparse.Namespace) -> None:
     print("🤖  AI DIRECTIONAL MODE (default)")
     print("   Single-model OpenRouter call per decision (fallback chain on error).")
     print("   Position size and loss limits come from the risk governor and settings.py; category scores are display-only (cli.py scores).")
-    print("   Use --safe-compounder for conservative math-only mode.")
+    print("   Use --safe-compounder for the NO-side rule example.")
 
     from kalshi_toolbox.bot import TradingBot
-    from kalshi_toolbox.strategies.category_scorer import CategoryScorer
-    from kalshi_toolbox.strategies.portfolio_enforcer import PortfolioEnforcer
-
-    # Apply disciplined settings overrides
     from kalshi_toolbox.config import settings as cfg
-    cfg.settings.trading.min_confidence_to_trade = 0.45
-    cfg.settings.trading.max_position_size_pct = 3.0
-    cfg.settings.trading.kelly_fraction = 0.25
-    cfg.max_drawdown = 0.15
-    cfg.max_sector_exposure = 0.30
 
-    bot = TradingBot(live_mode=live_mode)
+    # The example may tighten local limits, never relax them. Restore process
+    # settings even when initialization fails or a caller interrupts the loop.
+    trading = cfg.settings.trading
+    bounds = [
+        (trading, "min_confidence_to_trade", 0.45, max, 1),
+        (trading, "max_position_size_pct", 3.0, min, 100),
+        (trading, "kelly_fraction", 0.25, min, 1),
+        (cfg, "max_drawdown", 0.15, min, 1),
+        (cfg, "max_sector_exposure", 0.30, min, 1),
+    ]
+    saved = [(trading, key, getattr(trading, key)) for key in ("live_trading_enabled", "paper_trading_mode")]
     try:
+        for owner, field, bound, tighten, maximum in bounds:
+            value = getattr(owner, field)
+            if type(value) not in (int, float) or not 0 < value <= maximum:
+                raise SystemExit(f"Check the configured {field} before starting the strategy.")
+            saved.append((owner, field, value))
+            setattr(owner, field, tighten(value, bound))
+        bot = TradingBot(live_mode=live_mode)
         asyncio.run(bot.run())
     except KeyboardInterrupt:
         print("\nTrading bot stopped by user.")
+    finally:
+        for owner, field, value in saved:
+            setattr(owner, field, value)
 
 
 def _run_safe_compounder(
@@ -98,7 +108,7 @@ def _run_safe_compounder(
     from kalshi_toolbox.strategies.safe_compounder import SafeCompounder
 
     print("🔒 SAFE COMPOUNDER MODE")
-    print("   NO-side only | Edge-based | Near-certain outcomes")
+    print("   NO-side rule example. Outcomes are uncertain.")
     if not live_mode:
         print("   DRY RUN — no real orders will be placed")
     if loop:
@@ -194,7 +204,7 @@ def cmd_daily(args: argparse.Namespace) -> None:
             print(
                 f"  RESULT: orders={results.get('placed', 0)} "
                 f"filled={results.get('filled', 0)} "
-                f"deployed=${results.get('total_deployed', 0)/100:.2f} "
+                f"order_principal=${results.get('total_deployed', 0)/100:.2f} "
                 f"errors={results.get('errors', 0)} | "
                 f"equity ${snap['equity_cents']/100:.2f}"
             )
@@ -208,12 +218,186 @@ def cmd_daily(args: argparse.Namespace) -> None:
         print("\nDaily run interrupted by user.")
 
 
+def cmd_quote(args: argparse.Namespace) -> None:
+    """Show binary payoff and the price of risk without reading an account."""
+    import json
+
+    from kalshi_toolbox.utils.fees import review_quote
+
+    try:
+        result = review_quote(args.price_cents, args.contracts, args.extra_cents)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    if args.json:
+        print(json.dumps(result))
+        return
+    print(f"{args.contracts:,} contracts at {args.price_cents}¢ · "
+          f"estimated taker fee ${result['estimated_fee_cents'] / 100:,.2f}")
+    for label, scenario in [("Base", result["base"]), (f"+{args.extra_cents}¢ each", result["stressed"])]:
+        print(f"  {label:<12} break-even {scenario['break_even_pct']:6.2f}%   "
+              f"win ${scenario['win_pnl_cents'] / 100:+,.2f}   "
+              f"loss ${scenario['loss_pnl_cents'] / 100:+,.2f}")
+    print("Illustration only. One fill held to a binary payout. Check actual fees and depth.")
+
+
+def cmd_equity(args: argparse.Namespace) -> None:
+    """Check offline cash and performance arithmetic. Keep private inputs quiet."""
+    import json
+    from kalshi_toolbox.agent.equity import DEMO, ReviewError, review_csv, review_file
+
+    source = "fictional" if args.demo or args.example_csv else "local"
+    try:
+        if source == "fictional" and (args.month is not None or args.previous_file is not None):
+            raise ReviewError("month_options")
+        if args.example_csv:
+            print(DEMO, end="")
+            return
+        metrics = review_csv(DEMO) if args.demo else review_file(
+            args.file, month=args.month, previous=args.previous_file
+        )
+    except ReviewError as exc:
+        if args.json:
+            print(json.dumps({"source": source, "status": "review", "issue": exc.code, "row": exc.row}))
+        else:
+            location = f" at row {exc.row}" if exc.row else ""
+            print(f"Review required{location} · {exc}")
+        raise SystemExit(1) from None
+
+    show = args.demo or args.local_totals
+    if args.json:
+        result: dict = {"source": source, "status": "arithmetic_checked"}
+        if args.month:
+            result.update(scope="utc_month", previous_link_checked=args.previous_file is not None)
+        if show:
+            result["metrics"] = metrics
+        print(json.dumps(result))
+        return
+    print("Fictional example" if args.demo else "Private file")
+    print("Cash arithmetic checks out. Verify marks, flows and coverage against independent records.")
+    if args.month:
+        print("Full UTC month. " + ("Prior cash and marks agree." if args.previous_file
+                                    else "Prior month continuity unchecked."))
+    if show:
+        amounts = [
+            ("Gross contract P&L", "gross_contract_pnl_usd"), ("Fees", "fees_usd"),
+            ("Rebates", "rebates_usd"), ("Other activity", "other_net_usd"),
+            ("Net account P&L", "net_pnl_usd"),
+        ]
+        if args.month:
+            amounts = [
+                ("Opening equity", "opening_equity_usd"), ("Deposits", "deposits_usd"),
+                ("Withdrawals", "withdrawals_usd"), ("Contract cash", "contract_cash_usd"),
+                ("Change in marks", "change_in_marks_usd"),
+                *amounts, ("Closing equity", "closing_equity_usd"),
+            ]
+        for label, field in amounts:
+            value = Decimal(metrics[field])
+            amount = format(abs(value), ",.6f")
+            while amount.endswith("0") and len(amount.split(".")[1]) > 2:
+                amount = amount[:-1]
+            print(f"  {label:<24} {'-' if value < 0 else ''}${amount}")
+        for label, field in (("Time-weighted return", "time_weighted_return_pct"),
+                             ("Max observed drawdown", "max_observed_drawdown_pct")):
+            print(f"  {label:<24} {metrics[field]}%")
+    else:
+        print("Totals are hidden. Use --local-totals in a private terminal to display them.")
+
+
+def cmd_attribution(args: argparse.Namespace) -> None:
+    """Check order evidence privately. The demo deliberately contains coverage gaps."""
+    import json
+    from contextlib import redirect_stderr, redirect_stdout
+
+    from kalshi_toolbox.agent.attribution import (
+        MESSAGES, account_fills, example, load_rows, review_sources,
+    )
+
+    source = "fictional" if args.demo else "primary" if args.account_since is not None else "local"
+    error = "input"
+    destination = getattr(args, "html", None)
+    with open(os.devnull, "w") as sink, redirect_stdout(sink), redirect_stderr(sink):
+        try:
+            if destination is not None and (
+                not args.demo or args.journal is not None or args.manual_ids is not None
+            ):
+                error = "demo_only"
+                raise ValueError
+            if args.demo:
+                if args.journal is not None or args.manual_ids is not None:
+                    raise ValueError
+                if destination is None:
+                    report = example()
+                else:
+                    from kalshi_toolbox.sim.investigation import write_investigation
+
+                    error = "html"
+                    report = write_investigation(destination)
+            else:
+                if not args.journal:
+                    error = "journal_required"
+                    raise ValueError
+                journal = load_rows(args.journal)
+                manual = load_rows(args.manual_ids) if args.manual_ids is not None else []
+                if args.account_since is not None:
+                    error = "account_read"
+                    fills = asyncio.run(account_fills(args.account_since))
+                else:
+                    fills = load_rows(args.fills)
+                error = "input"
+                report = review_sources(fills, journal, manual, totals=args.local_totals)
+        except Exception:
+            report = {"observed": [], "issues": [error], "review_required": True}
+
+    if args.json:
+        print(json.dumps({"source": source, **report}))
+    else:
+        print({"fictional": "Fictional example", "primary": "Primary account · read only",
+               "local": "Private files"}[source])
+        for code in dict.fromkeys(report["observed"] + report["issues"]):
+            count = report.get("orders", {}).get(code)
+            label = code if count is None else f"{code} · {count}"
+            print(f"  [{label}] {MESSAGES[code]}")
+        for route, number in report.get("journal_routes", {}).items():
+            print(f"  Journal route · {route} · {number}")
+        print("Order evidence only. Verify window coverage and ownership before using any P&L.")
+        if report.get("investigation_written"):
+            print(f"Open the fictional investigation offline in a browser at {destination}")
+    if report["review_required"] and (not args.demo or not report["observed"]):
+        raise SystemExit(1)
+
+
+def cmd_checkup(args: argparse.Namespace) -> None:
+    """Print only fixed diagnostics, even on a client or configuration failure."""
+    import json
+    from contextlib import redirect_stderr, redirect_stdout
+
+    from kalshi_toolbox.agent.checkup import REVIEW, run_checkup
+
+    # The general client logs request errors, which may include account details.
+    # This dedicated CLI runs alone and never sets up file logging.
+    with open(os.devnull, "w") as sink, redirect_stdout(sink), redirect_stderr(sink):
+        try:
+            issues = asyncio.run(run_checkup())
+        except Exception:
+            issues = ["account_read"]
+    if args.json:
+        print(json.dumps({"review_required": bool(issues), "issues": issues}))
+    else:
+        print("Account check · read only")
+        for issue in issues:
+            print(f"  [{issue}] {REVIEW[issue]}")
+        if not issues:
+            print("  No issues detected in the checks performed. Manual review still applies.")
+    if issues:
+        sys.exit(1)
+
+
 def cmd_brief(args: argparse.Namespace) -> None:
     """Print a structured situational-awareness snapshot for the agent (JSON)."""
     import json
     from kalshi_toolbox.utils.logging_setup import setup_logging
 
-    setup_logging(log_level="WARNING")
+    setup_logging(log_level="WARNING", write_files=False)
 
     async def _b() -> None:
         from kalshi_toolbox.clients.kalshi_client import KalshiClient
@@ -233,7 +417,7 @@ def cmd_trade(args: argparse.Namespace) -> None:
     import json
     from kalshi_toolbox.utils.logging_setup import setup_logging
 
-    setup_logging(log_level="WARNING")
+    setup_logging(log_level="WARNING", write_files=False)
 
     async def _t() -> None:
         from kalshi_toolbox.clients.kalshi_client import KalshiClient
@@ -244,8 +428,8 @@ def cmd_trade(args: argparse.Namespace) -> None:
             res = await place_guarded_order(
                 client, ticker=args.ticker, side=args.side, count=args.count,
                 price=args.price, type_=args.type, rationale=args.rationale or "",
-                est_prob=args.est_prob, category=args.category or "",
-                max_position_pct=args.max_pct, dry=not args.live,
+                est_prob=args.est_prob, category=args.category or "", method=getattr(args, "method", None),
+                max_position_pct=args.max_pct, dry=not args.live, submission_route="cli",
                 override_policy=getattr(args, "override_policy", False),
                 expiration_ts=(int(time.time()) + args.expires_min * 60) if getattr(args, "expires_min", None) else None,
             )
@@ -261,7 +445,7 @@ def cmd_close(args: argparse.Namespace) -> None:
     import json
     from kalshi_toolbox.utils.logging_setup import setup_logging
 
-    setup_logging(log_level="WARNING")
+    setup_logging(log_level="WARNING", write_files=False)
 
     async def _c() -> None:
         from kalshi_toolbox.clients.kalshi_client import KalshiClient
@@ -271,7 +455,7 @@ def cmd_close(args: argparse.Namespace) -> None:
         try:
             res = await close_position(
                 client, ticker=args.ticker, count=args.count, price=args.price,
-                rationale=args.rationale or "close position", dry=not args.live,
+                rationale=args.rationale or "close position", dry=not args.live, submission_route="cli",
             )
             print(json.dumps(res, indent=2))
         finally:
@@ -285,7 +469,7 @@ def cmd_settle(args: argparse.Namespace) -> None:
     import json
     from kalshi_toolbox.utils.logging_setup import setup_logging
 
-    setup_logging(log_level="WARNING")
+    setup_logging(log_level="WARNING", write_files=False)
 
     async def _s() -> None:
         from kalshi_toolbox.clients.kalshi_client import KalshiClient
@@ -299,7 +483,7 @@ def cmd_settle(args: argparse.Namespace) -> None:
             raw = await fetch_settlements(client, limit=300)
             mine = [s for s in (settlement_pnl(r) for r in raw) if s]
             new = record_settlements(mine)
-            summary = summarize_settlements(load_settlements())
+            summary = summarize_settlements(load_settlements(strict=True))
             print(json.dumps({"new_this_run": len(new), "new": new, "realized_edge": summary}, indent=2))
         finally:
             await client.close()
@@ -320,56 +504,54 @@ def cmd_fills(args: argparse.Namespace) -> None:
     import json
     from kalshi_toolbox.utils.logging_setup import setup_logging
 
-    setup_logging(log_level="WARNING")
+    setup_logging(log_level="WARNING", write_files=False)
     dry = getattr(args, "dry", False)
 
     async def _f() -> None:
         from kalshi_toolbox.clients.kalshi_client import KalshiClient
-        from kalshi_toolbox.agent.journal import load_journal, reconcile_fills, write_journal
-        from kalshi_toolbox.agent.pending import resolve_pending, _fill, _TERMINAL
-        from kalshi_toolbox.strategies.safe_compounder import _fetch_all_pages
+        from kalshi_toolbox.agent.fill_review import eligible_orders, review_orders
+        from kalshi_toolbox.agent.journal import is_pending, load_journal, write_journal
+        from kalshi_toolbox.agent.pending import check_resting_claims, resolve_pending
+        from kalshi_toolbox.utils.pagination import fetch_all_pages
 
-        journal = load_journal()
+        original = load_journal(strict=True)
         client = KalshiClient()
-        skipped: list = []
-        fills: list = []
+        orders = []
         try:
-            # Resolve outcome_unknown records first (read-only GETs); resolved
-            # ones then flow through the normal fill reconciliation below.
-            journal, pending_changes = await resolve_pending(journal, client)
-            candidates = [
-                r for r in journal
-                if r.get("order_id") and not r.get("outcome") and not r.get("voided")
-            ]
-            # Every page, and raise on a bad reply. An order in this set is left alone.
-            resting = await _fetch_all_pages(client.get_orders, "orders", status="resting")
-            resting_ids = {o.get("order_id") for o in resting if o.get("order_id")}
-            # Ask the order itself. Only an order that says it ended, with a fill count
-            # that fits its status, is evidence: a void is permanent, and an empty
-            # list reply can't be told from a real empty result.
+            # A newly resolved request already has a terminal order receipt.
+            # Preserve it rather than querying twice across different snapshots.
+            journal, pending_changes = await resolve_pending(original, client)
+            # A receipt cannot override a later resting order with the same
+            # exchange OR request ID, even if the proposed resolution is a void.
+            resting = await fetch_all_pages(client.get_orders, "orders", status="resting", allow_null=True)
+            journal, pending_changes, resting_ids, skipped = check_resting_claims(
+                original, journal, pending_changes, resting
+            )
+            # A request just recovered from a unique current/archive lookup
+            # already has a terminal snapshot. Do not read it a second time.
+            resting_ids.update(
+                row["order_id"] for old, row in zip(original, journal, strict=True)
+                if is_pending(old) and isinstance(row.get("order_id"), str)
+            )
+            candidates = eligible_orders(journal, resting_ids)
             for rec in candidates:
                 oid = rec["order_id"]
-                if oid in resting_ids:
-                    continue
                 try:
                     order = (await client.get_order(oid))["order"]
-                    filled = _fill(order)
-                    status = order["status"]
-                    if order["order_id"] != oid or status not in _TERMINAL \
-                            or (status == "executed" and filled == 0):
-                        raise ValueError("order hasn't proved it ended")
-                    fills.append({"order_id": oid, "count_fp": filled})
+                    if isinstance(order, dict) and order.get("order_id") == oid:
+                        orders.append(order)
                 except Exception:
-                    # Fail safe: no evidence -> record stays untouched.
-                    skipped.append({"ticker": rec.get("ticker"), "order_id": oid})
-                    resting_ids.add(oid)
+                    # Missing evidence is reported by review_orders. Never
+                    # synthesize an empty fill or expose response text.
+                    continue
         finally:
             await client.close()
 
-        updated, changes = reconcile_fills(journal, fills, resting_ids)
+        updated, changes, missing = review_orders(journal, None, resting_ids, orders)
+        skipped.extend(missing)
         changes = pending_changes + changes
         if changes and not dry:
-            write_journal(updated)
+            write_journal(updated, expected=original)
         print(json.dumps({
             "dry": dry,
             "records": len(journal),
@@ -398,7 +580,7 @@ def cmd_learnings(args: argparse.Namespace) -> None:
     from datetime import date as _date
     from kalshi_toolbox.utils.logging_setup import setup_logging
 
-    setup_logging(log_level="WARNING")
+    setup_logging(log_level="WARNING", write_files=False)
 
     dry = getattr(args, "dry", False)
     as_json = getattr(args, "json", False)
@@ -409,7 +591,7 @@ def cmd_learnings(args: argparse.Namespace) -> None:
         from kalshi_toolbox.agent.settle import fetch_settlements, settlement_pnl
         from kalshi_toolbox.agent.journal import load_journal, write_journal, DEFAULT_JOURNAL_PATH
         from kalshi_toolbox.agent.learnings import (
-            reconcile_outcomes, calibration_table, edge_breakdown,
+            reconcile_outcomes, calibration_table, edge_breakdown, unassigned_settlements,
             flag_rules, append_learnings, load_learnings, DEFAULT_LEARNINGS_PATH,
         )
 
@@ -420,11 +602,12 @@ def cmd_learnings(args: argparse.Namespace) -> None:
             await client.close()
 
         settlements = [s for s in (settlement_pnl(r) for r in raw) if s]
-        journal = load_journal()
+        journal = load_journal(strict=True)
         reconciled, newly = reconcile_outcomes(journal, settlements)
         if not dry and newly:
-            write_journal(reconciled, DEFAULT_JOURNAL_PATH)
+            write_journal(reconciled, DEFAULT_JOURNAL_PATH, expected=journal)
 
+        unassigned = unassigned_settlements(reconciled, settlements)
         calibration = calibration_table(reconciled)
         edges = edge_breakdown(reconciled)
         candidates = flag_rules(calibration, edges, today)
@@ -439,6 +622,7 @@ def cmd_learnings(args: argparse.Namespace) -> None:
                 "date": today,
                 "dry": dry,
                 "reconciled": newly,
+                "unassigned_settlements": unassigned,
                 "settled_total": sum(1 for r in reconciled if r.get("outcome")),
                 "calibration": calibration,
                 "edges": edges,
@@ -451,6 +635,8 @@ def cmd_learnings(args: argparse.Namespace) -> None:
         print(f"  LEARNINGS — {today}{'  (DRY: no writes)' if dry else ''}")
         print("=" * 64)
         print(f"  Reconciled this run: {newly} new outcome(s)")
+        if unassigned:
+            print(f"  Review {unassigned} settled market(s) with unassigned buys. Check attribution.")
         settled_n = sum(1 for r in reconciled if r.get("outcome"))
         print(f"  Settled journal trades: {settled_n} / {len(reconciled)}")
         print()
@@ -544,7 +730,26 @@ def cmd_demo(args: argparse.Namespace) -> None:
     """Run two bots on generated markets. No keys, no account, no real orders."""
     from kalshi_toolbox.sim.commands import run_demo
 
-    run_demo(days=args.days, seed=args.seed, quiet=args.quiet)
+    try:
+        run_demo(days=args.days, seed=args.seed, quiet=args.quiet, html=args.html)
+    except (ValueError, OSError) as exc:
+        raise SystemExit(str(exc)) from None
+
+
+def cmd_practice(args: argparse.Namespace) -> None:
+    """Replay a trusted strategy against two fictional liquidity assumptions."""
+    from kalshi_toolbox.sim.practice import run_practice
+
+    sys.exit(run_practice(seed=args.seed, strategy=args.strategy, starter_path=args.starter,
+                          html=args.html, as_json=args.json))
+
+
+def cmd_corpus_check(args: argparse.Namespace) -> None:
+    """Read local snapshot files without loading a strategy or exchange settings."""
+    from kalshi_toolbox.data.quality import run_check
+
+    sys.exit(run_check(folder=args.corpus, start=args.start, end=args.end, demo=args.demo,
+                       require_depth=args.require_depth, as_json=args.json))
 
 
 def cmd_backtest(args: argparse.Namespace) -> None:
@@ -555,6 +760,7 @@ def cmd_backtest(args: argparse.Namespace) -> None:
         strategy=args.strategy, corpus_dir=args.corpus, outcomes_path=args.outcomes,
         start=args.start, end=args.end, cash=args.cash, count=args.count,
         max_orders_per_day=args.max_orders_per_day, fetch=not args.no_fetch, as_json=args.json,
+        html=args.html, require_depth=args.require_depth,
     ))
 
 
@@ -577,14 +783,15 @@ def cmd_policy(args: argparse.Namespace) -> None:
     from kalshi_toolbox.agent.settle import load_settlements, DEFAULT_SETTLEMENTS_PATH
     from kalshi_toolbox.agent.learnings import edge_breakdown, calibration_table
     from kalshi_toolbox.agent.policy import build_settled_records, derive_policy, load_policy
+    from kalshi_toolbox.agent.policy_history import matches_derivation
 
     today = _date.today().isoformat()
     if getattr(args, "demo", False):
         settlements = load_settlements(str(_DEMO_FIXTURES / "demo_settlements.jsonl"))
         journal = load_journal(str(_DEMO_FIXTURES / "demo_journal.jsonl"))
     else:
-        settlements = load_settlements(DEFAULT_SETTLEMENTS_PATH)
-        journal = load_journal(DEFAULT_JOURNAL_PATH)
+        settlements = load_settlements(DEFAULT_SETTLEMENTS_PATH, strict=True)
+        journal = load_journal(DEFAULT_JOURNAL_PATH, strict=True)
 
     records = build_settled_records(journal, settlements)
     policy = derive_policy(edge_breakdown(records), calibration_table(records), date=today)
@@ -594,11 +801,19 @@ def cmd_policy(args: argparse.Namespace) -> None:
         return
 
     _render_policy(policy)
-    active = load_policy()
+    if getattr(args, "demo", False):
+        return
+    from kalshi_toolbox.utils.records import RecordError
+
+    try:
+        active = load_policy(strict=True)
+    except RecordError:
+        print("  Saved gate is unreadable. Preserve the original and inspect an isolated copy.")
+        return
     if active is None:
         print("  No active gate saved yet. Run `cli improve` to persist this as")
         print("  the pre-trade gate (data/runtime/edge_policy.json).")
-    elif active != policy:
+    elif not matches_derivation(active, policy):
         print("  NOTE: the saved active gate differs from this fresh derivation.")
         print("  Run `cli improve` to update it.")
 
@@ -617,19 +832,14 @@ def cmd_improve(args: argparse.Namespace) -> None:
     machine output. Falls back to the local settlements log if the live pull fails
     (e.g. no keys), so the loop still runs offline.
 
-    A saved gate is kept when this run derives from fewer settled trades than it
-    did: that means records were lost, and the gate must not open because of it.
-    Delete the gate file to rebuild from what is left.
-
-    A saved gate that can't be read stops the run before anything is pulled or
-    written. place_guarded_order refuses to trade on that file, and improve must
-    not undo that: a person decides, by deleting it.
+    An unreadable gate stops the run before any exchange reads. Preserve
+    prior files and reconcile a copy when inputs are missing or have changed.
     """
     import json
     from datetime import date as _date
     from kalshi_toolbox.utils.logging_setup import setup_logging
 
-    setup_logging(log_level="WARNING")
+    setup_logging(log_level="WARNING", write_files=False)
     dry = getattr(args, "dry", False)
     as_json = getattr(args, "json", False)
     today = _date.today().isoformat()
@@ -637,19 +847,32 @@ def cmd_improve(args: argparse.Namespace) -> None:
     async def _i() -> None:
         from kalshi_toolbox.agent.settle import (
             fetch_settlements, settlement_pnl, record_settlements,
-            load_settlements, DEFAULT_SETTLEMENTS_PATH,
+            load_settlements, unseen_settlements, DEFAULT_SETTLEMENTS_PATH,
         )
         from kalshi_toolbox.agent.journal import load_journal, write_journal, DEFAULT_JOURNAL_PATH
-        from kalshi_toolbox.agent.learnings import reconcile_outcomes, edge_breakdown, calibration_table
+        from kalshi_toolbox.agent.learnings import (
+            reconcile_outcomes, edge_breakdown, calibration_table, unassigned_settlements,
+        )
         from kalshi_toolbox.agent.policy import (
             merge_settlement_records, derive_policy, diff_policy,
-            load_policy, policy_is_well_formed, save_policy, DEFAULT_POLICY_PATH,
+            load_policy, policy_matches, save_policy, DEFAULT_POLICY_PATH,
+        )
+        from kalshi_toolbox.agent.policy_history import (
+            evidence_for, evidence_missing, without_evidence,
         )
 
-        loaded = load_policy(DEFAULT_POLICY_PATH)
-        if Path(DEFAULT_POLICY_PATH).exists() and not (loaded is not None and policy_is_well_formed(loaded)):
-            print(f"  Saved gate at {DEFAULT_POLICY_PATH} is unreadable, so trading stays refused and "
-                  f"nothing was written. Inspect it, then delete it to rebuild.", file=sys.stderr)
+        from kalshi_toolbox.risk.risk_governor import runtime_file
+
+        from kalshi_toolbox.utils.records import RecordError, same_records, writer_lock
+
+        gate_path = runtime_file(DEFAULT_POLICY_PATH).absolute()
+        journal_path = runtime_file(DEFAULT_JOURNAL_PATH).absolute()
+        settlement_path = runtime_file(DEFAULT_SETTLEMENTS_PATH).absolute()
+        try:
+            loaded = load_policy(str(gate_path), strict=True)
+        except RecordError:
+            print(f"  Saved gate at {gate_path} is unreadable. Nothing was written. "
+                  "Preserve the original and reconcile an isolated copy.", file=sys.stderr)
             sys.exit(1)
 
         # 1. SETTLE — pull authoritative outcomes (fall back to local on failure).
@@ -665,27 +888,32 @@ def cmd_improve(args: argparse.Namespace) -> None:
             mine = [s for s in (settlement_pnl(r) for r in raw) if s]
             pulled = len(mine)
             if not dry and mine:
-                record_settlements(mine, DEFAULT_SETTLEMENTS_PATH)
-        except Exception as exc:  # offline / no keys — use what we already have
-            print(f"  (live settlement pull unavailable: {exc}; using local log)", file=sys.stderr)
+                record_settlements(mine, str(settlement_path))
+        except RecordError:
+            raise  # Unusable records are not an offline run. Preserve the prior gate.
+        except Exception:
+            print("  Live settlement pull unavailable. Using the local log.", file=sys.stderr)
 
-        settlements = load_settlements(DEFAULT_SETTLEMENTS_PATH)
+        settlements = load_settlements(str(settlement_path), strict=True)
         if dry:  # preview what a real run would see, without recording it
-            seen = {(r.get("ticker"), r.get("settled_time")) for r in settlements}
-            settlements = settlements + [
-                r for r in mine if (r.get("ticker"), r.get("settled_time")) not in seen]
+            settlements = settlements + unseen_settlements(settlements, mine)
 
         # 2. RECONCILE — join settlements back into the journal.
-        journal = load_journal(DEFAULT_JOURNAL_PATH)
+        journal = load_journal(str(journal_path), strict=True)
         reconciled, newly = reconcile_outcomes(journal, settlements)
+        unassigned = unassigned_settlements(reconciled, settlements)
         if not dry and newly:
-            write_journal(reconciled, DEFAULT_JOURNAL_PATH)
+            write_journal(reconciled, str(journal_path), expected=journal)
 
         # 3. DERIVE — re-derive the policy from the whole settled record. Reuse
         # the reconciled list from step 2 (single reconciliation per run).
         records = merge_settlement_records(reconciled, settlements)
-        new_policy = derive_policy(
-            edge_breakdown(records), calibration_table(records), date=today)
+        breakdown = edge_breakdown(records)
+        new_policy = derive_policy(breakdown, calibration_table(records), date=today)
+        journal_n = sum(1 for r in reconciled if r.get("outcome"))
+        new_policy["meta"]["journal_settled_n"] = journal_n
+        evidence = evidence_for(reconciled, settlements)
+        new_policy["meta"]["evidence"] = evidence
 
         # 4. DIFF — what did the newest settlements change?
         old_policy = loaded or {"meta": {}, "blocks": [], "warnings": [], "haircuts": []}
@@ -694,26 +922,52 @@ def cmd_improve(args: argparse.Namespace) -> None:
         old_meta = old_policy.get("meta")
         old_n = old_meta.get("settled_n") if isinstance(old_meta, dict) else None
         new_n = new_policy["meta"]["settled_n"]
-        gate_kept = type(old_n) is int and new_n < old_n
+        # Settlement-only rows can replace missing journal rows one for one.
+        # They lack the method and forecast that created the old rules.
+        old_journal_n = old_meta.get("journal_settled_n") if isinstance(old_meta, dict) else None
+        lost_method = any(
+            b["dimension"] == "method"
+            and breakdown["by_method"].get(b["label"], {}).get("n", 0)
+            < (b["n"] if type(b.get("n")) is int else 1)
+            for b in old_policy.get("blocks", [])
+        )
+        gate_kept = ((type(old_n) is int and new_n < old_n)
+                     or (type(old_journal_n) is int and journal_n < old_journal_n)
+                     or lost_method or evidence_missing(old_meta, evidence))
         if gate_kept:
             print(f"  (saved gate kept: it came from {old_n} settled trades, this run has {new_n}. "
-                  f"Delete {DEFAULT_POLICY_PATH} to rebuild.)", file=sys.stderr)
+                  f"Check missing or changed settlement, journal or method evidence before rebuilding "
+                  f"{gate_path}.)", file=sys.stderr)
             new_policy = old_policy
         delta = diff_policy(old_policy, new_policy)
 
         # 5. PERSIST — save as the active gate (unless dry).
-        if not dry and not gate_kept:
-            save_policy(new_policy, DEFAULT_POLICY_PATH)
+        if dry or gate_kept:
+            if not policy_matches(str(gate_path), loaded):
+                raise RecordError("Saved gate changed during review. Reconcile before retrying.")
+        else:
+            # Always acquire in this order. No network reads under a lock.
+            with writer_lock(journal_path), writer_lock(settlement_path):
+                current = load_journal(str(journal_path), strict=True)
+                history = load_settlements(str(settlement_path), strict=True)
+                if not (same_records(current, reconciled if newly else journal)
+                        and same_records(history, settlements)):
+                    raise RecordError("Evidence changed during the review. Reconcile before retrying.")
+                save_policy(new_policy, str(gate_path), expected=loaded)
 
         if as_json:
             print(json.dumps({
                 "date": today, "dry": dry, "settlements_pulled": pulled,
-                "reconciled": newly, "gate_kept": gate_kept, "diff": delta, "policy": new_policy,
+                "unassigned_settlements": unassigned,
+                "reconciled": newly, "gate_kept": gate_kept, "diff": delta,
+                "policy": without_evidence(new_policy),
             }, indent=2))
             return
 
         _render_policy(new_policy)
         print(f"  LOOP: pulled {pulled} settlement(s), reconciled {newly} new outcome(s)")
+        if unassigned:
+            print(f"  Review {unassigned} settled market(s) with unassigned buys. Check attribution.")
         print()
         print("  CHANGES since the last saved gate:")
         changed = False
@@ -732,9 +986,9 @@ def cmd_improve(args: argparse.Namespace) -> None:
         if dry:
             print("  DRY: nothing written (no settlements recorded, journal + gate untouched).")
         elif gate_kept:
-            print(f"  Kept the saved gate → {DEFAULT_POLICY_PATH}")
+            print(f"  Kept the saved gate → {gate_path}")
         else:
-            print(f"  Saved active gate → {DEFAULT_POLICY_PATH}")
+            print(f"  Saved active gate → {gate_path}")
         print("=" * 64)
 
     asyncio.run(_i())
@@ -753,11 +1007,10 @@ def cmd_edge(args: argparse.Namespace) -> None:
     Read-only: it MEASURES, it never trades or writes. Pass --json for machine
     output instead of the human table.
     """
-    import json
     from datetime import date as _date
     from kalshi_toolbox.utils.logging_setup import setup_logging
 
-    setup_logging(log_level="WARNING")
+    setup_logging(log_level="WARNING", write_files=False)
 
     as_json = getattr(args, "json", False)
     today = _date.today().isoformat()
@@ -776,10 +1029,10 @@ def cmd_edge(args: argparse.Namespace) -> None:
             await client.close()
 
         settlements = [s for s in (settlement_pnl(r) for r in raw) if s]
-        journal = load_journal()
+        journal = load_journal(strict=True)
         # Read-only: reconcile in memory only; we never persist here.
         reconciled, _ = reconcile_outcomes(journal, settlements)
-        report = edge_report(reconciled, today)
+        report = edge_report(reconciled, today, settlements=settlements)
         _print_edge_report(report, as_json)
 
     asyncio.run(_e())
@@ -805,6 +1058,9 @@ def _print_edge_report(report: dict, as_json: bool) -> None:
         f"suspect: {report['n_suspect']}  |  "
         f"unknown: {report['n_unknown']}"
     )
+    if "unassigned_settlements" in report:
+        print(f"  Unassigned settled markets: {report['unassigned_settlements']}  |  "
+              f"older forward outcomes to verify: {report['unverified_outcomes']}")
     print("  (only FORWARD-settled trades — market resolved AFTER I traded —")
     print("   count toward edge; suspect/unknown are excluded as un-confirmable.)")
     print()
@@ -863,20 +1119,20 @@ def cmd_report(args: argparse.Namespace) -> None:
     failing. Pass --stdout to print instead of writing the file.
     """
     from datetime import date as _date
-    from pathlib import Path
     from kalshi_toolbox.utils.logging_setup import setup_logging
 
-    setup_logging(log_level="WARNING")
+    setup_logging(log_level="WARNING", write_files=False)
 
     from kalshi_toolbox.agent.edge import edge_report
     from kalshi_toolbox.agent.journal import load_journal
     from kalshi_toolbox.agent.learnings import reconcile_outcomes
     from kalshi_toolbox.agent.policy import load_policy
     from kalshi_toolbox.agent.report import render_report
+    from kalshi_toolbox.utils.local_html import write_account_report
     from kalshi_toolbox.agent.settle import load_settlements, summarize_settlements
 
-    settlements = load_settlements()
-    journal = load_journal()
+    settlements = load_settlements(strict=True)
+    journal = load_journal(strict=True)
     # In-memory only — this command never writes journal or settlement state.
     reconciled, _ = reconcile_outcomes(journal, settlements)
 
@@ -897,13 +1153,13 @@ def cmd_report(args: argparse.Namespace) -> None:
         pass  # offline render is a supported mode, not an error
 
     # A governor peak re-baseline must not hide the all-time drawdown.
-    from kalshi_toolbox.risk.risk_governor import resolve_audit_path
+    from kalshi_toolbox.risk.risk_governor import resolve_audit_path, runtime_file
 
     audit = resolve_audit_path()
     if equity and audit.exists():
         import json
 
-        rebases = [json.loads(l) for l in audit.read_text().splitlines() if l.strip()]
+        rebases = [json.loads(line) for line in audit.read_text().splitlines() if line.strip()]
         rebases = [r for r in rebases if r.get("action") == "rebase_peak"]
         if rebases:
             equity["rebase"] = {
@@ -915,15 +1171,14 @@ def cmd_report(args: argparse.Namespace) -> None:
         date=_date.today().isoformat(),
         equity=equity,
         settle_summary=summarize_settlements(settlements),
-        edge=edge_report(reconciled, _date.today().isoformat()),
+        edge=edge_report(reconciled, _date.today().isoformat(), settlements=settlements),
         policy=load_policy(),
     )
     if getattr(args, "stdout", False):
         print(md)
         return
-    out = Path("data/runtime/report.md")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(md, encoding="utf-8")
+    out = runtime_file("report.md")
+    write_account_report(out, md)
     print(f"wrote {out}")
 
 
@@ -943,7 +1198,7 @@ def cmd_verify(args: argparse.Namespace) -> None:
     import re
     from kalshi_toolbox.utils.logging_setup import setup_logging
 
-    setup_logging(log_level="WARNING")
+    setup_logging(log_level="WARNING", write_files=False)
 
     as_json = getattr(args, "json", False)
     ticker = args.ticker
@@ -959,8 +1214,11 @@ def cmd_verify(args: argparse.Namespace) -> None:
             ob = await client.get_orderbook(ticker, depth=10)
             o = ob.get("orderbook_fp", {}) or {}
             yes = [(float(p), float(s)) for p, s in (o.get("yes_dollars") or [])]
-            yb = max((p for p, _s in yes), default=None)  # best yes bid
-            no_ask = round(1 - yb, 2) if yb is not None else None
+            if any(not math.isfinite(p) or not math.isfinite(s) or p < 0 or s < 0
+                   for p, s in yes):
+                raise ValueError("invalid YES bid or depth")
+            yb = max((p for p, size in yes if size > 0), default=None)
+            no_ask = float(1 - Decimal(str(yb))) if yb is not None else None
             if no_ask is None or no_ask <= 0:
                 raise RuntimeError(
                     f"no executable NO ask for {ticker} (empty/one-sided book) — nothing to fade"
@@ -1050,7 +1308,8 @@ def cmd_verify(args: argparse.Namespace) -> None:
         print("   edge still recomputed off the live book)")
     print("=" * 70)
     print(f"  {candidate['question']}")
-    print(f"  NO ask: {no_ask:.2f}  (implied YES {implied_yes}%)")
+    quote = f"{no_ask:.2f}" if no_ask == round(no_ask, 2) else f"{no_ask:.4f}"
+    print(f"  NO ask: {quote}  (implied YES {implied_yes}%)")
     print("-" * 70)
     print(f"  recommend:  {verdict['recommend']}   (size: {verdict['size_hint']})")
     print(f"  edge:       {verdict['edge_pts']:+d} pts   survives skeptic: {verdict['survives']}")
@@ -1065,21 +1324,18 @@ def cmd_status(args: argparse.Namespace) -> None:
 
     async def _status() -> None:
         from kalshi_toolbox.clients.kalshi_client import KalshiClient
-        from kalshi_toolbox.strategies.safe_compounder import _fetch_all_pages
+        from kalshi_toolbox.utils.balances import balance_cents
+        from kalshi_toolbox.utils.pagination import fetch_all_pages
 
         client = KalshiClient()
         try:
             # Fetch balance
-            balance_resp = await client.get_balance()
-            balance_cents = balance_resp.get("balance", 0)
-            balance_usd = balance_cents / 100.0
-
-            # Fetch positions — Kalshi API v2 returns event_positions and market_positions
-            portfolio_value_cents = balance_resp.get("portfolio_value", 0)
+            cash_cents, portfolio_value_cents = balance_cents(await client.get_balance())
+            balance_usd = cash_cents / 100.0
             portfolio_value_usd = portfolio_value_cents / 100.0
 
             # Every page: one page undercounts a large account and looks complete.
-            event_positions = await _fetch_all_pages(client.get_positions, "event_positions")
+            event_positions = await fetch_all_pages(client.get_positions, "event_positions")
             active_positions = [
                 p for p in event_positions
                 if float(p.get("event_exposure_dollars", "0")) > 0
@@ -1153,124 +1409,66 @@ def cmd_scores(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
+def _usage_directory(value: str) -> Path:
+    if not value.strip():
+        raise argparse.ArgumentTypeError("Choose a nonempty private directory.")
+    return Path(value)
+
+
+def cmd_costs(args: argparse.Namespace) -> None:
+    """Inspect overlapping local cost records. No API or model call."""
+    import json
+
+    from kalshi_toolbox.agent.costs import cost_review, display
+
+    report = cost_review(args.directory, values=args.values)
+    print(json.dumps(report, allow_nan=False) if args.json else display(report))
+    if not args.demo and report["status"] != "consistent":
+        raise SystemExit(1)
+
+
 def cmd_history(args: argparse.Namespace) -> None:
-    """Show trade history with category breakdown."""
+    """Review local trade logs. The check flag omits all identifying details."""
+    from kalshi_toolbox.agent.history import HistoryError, history
+
     limit = getattr(args, "limit", 50)
-
-    async def _history():
-        import aiosqlite
-
-        db_path = Path(__file__).parent.parent / "trading_system.db"
-        if not db_path.exists():
-            print("No trading database found.")
-            return
-
-        async with aiosqlite.connect(str(db_path)) as db:
-            db.row_factory = aiosqlite.Row
-
-            # Fresh installs lack trade_logs; don't create it, just say so.
-            # blocked_trades only exists if PortfolioEnforcer has run, so it's optional.
-            cur = await db.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' "
-                "AND name IN ('trade_logs', 'blocked_trades')"
-            )
-            tables = {r[0] for r in await cur.fetchall()}
-            if "trade_logs" not in tables:
-                print("No trade history yet.")
-                return
-            cur = await db.execute("SELECT COUNT(*) FROM trade_logs")
-            if not (await cur.fetchone())[0]:
-                print("No trade history yet.")
-                return
-
-            # Overall stats
-            cursor = await db.execute("""
-                SELECT
-                    COUNT(*) as total,
-                    SUM(CASE WHEN pnl > 0 THEN 1 ELSE 0 END) as wins,
-                    SUM(pnl) as total_pnl,
-                    AVG(pnl) as avg_pnl
-                FROM trade_logs
-            """)
-            overview = await cursor.fetchone()
-
-            print("=" * 70)
-            print("  TRADE HISTORY")
-            print("=" * 70)
-            if overview and overview["total"]:
-                total = overview["total"]
-                wins = overview["wins"] or 0
-                pnl = overview["total_pnl"] or 0.0
-                print(f"  Total Trades:  {total}")
-                print(f"  Win Rate:      {wins/total*100:.1f}%")
-                print(f"  Total P&L:     ${pnl:.2f}")
-                print(f"  Avg per trade: ${(pnl/total):.2f}")
-            print()
-
-            # Category breakdown
-            cursor = await db.execute("""
-                SELECT
-                    strategy as category,
-                    COUNT(*) as trades,
-                    SUM(CASE WHEN pnl > 0 THEN 1 ELSE 0 END) as wins,
-                    SUM(pnl) as total_pnl
-                FROM trade_logs
-                GROUP BY strategy
-                ORDER BY total_pnl DESC
-            """)
-            cats = await cursor.fetchall()
-
-            if cats:
-                print(f"  {'Category':<22} {'Trades':>7} {'WR':>6} {'P&L':>10}")
-                print(f"  {'-'*22} {'-'*7} {'-'*6} {'-'*10}")
-                for row in cats:
-                    cat = row["category"] or "unknown"
-                    t = row["trades"]
-                    w = row["wins"] or 0
-                    p = row["total_pnl"] or 0.0
-                    wr = f"{w/t*100:.0f}%" if t > 0 else "n/a"
-                    print(f"  {cat:<22} {t:>7} {wr:>6} ${p:>9.2f}")
-                print()
-
-            # Recent trades
-            cursor = await db.execute(f"""
-                SELECT market_id, side, entry_price, exit_price, quantity, pnl,
-                       entry_timestamp, strategy
-                FROM trade_logs
-                ORDER BY entry_timestamp DESC
-                LIMIT {limit}
-            """)
-            trades = await cursor.fetchall()
-
-            if trades:
-                print(f"  Recent {limit} trades:")
-                print(f"  {'Market':<28} {'Side':>4} {'Entry':>6} {'Exit':>6} {'Qty':>4} {'P&L':>8} {'Category'}")
-                print(f"  {'-'*28} {'-'*4} {'-'*6} {'-'*6} {'-'*4} {'-'*8} {'-'*12}")
-                for t in trades:
-                    ts = (t["entry_timestamp"] or "")[:10]
-                    cat = t["strategy"] or ""
-                    print(
-                        f"  {t['market_id'][:28]:<28} {t['side']:>4} "
-                        f"{t['entry_price']:>6.2f} {t['exit_price']:>6.2f} "
-                        f"{t['quantity']:>4} ${t['pnl']:>7.2f}  {cat}"
-                    )
-
-            # Blocked trades summary
-            if "blocked_trades" in tables:
-                cursor2 = await db.execute("""
-                    SELECT COUNT(*) FROM blocked_trades
-                """)
-                r2 = await cursor2.fetchone()
-                if r2 and r2[0]:
-                    print(f"\n  ⛔ {r2[0]} trades blocked by portfolio enforcer")
-
-            print("=" * 70)
-
     try:
-        asyncio.run(_history())
-    except Exception as exc:
-        print(f"Error fetching history: {exc}")
-        sys.exit(1)
+        report = history(limit, getattr(args, "database", None))
+    except HistoryError as exc:
+        print(exc)
+        if exc.issue in ("missing", "empty"):
+            return
+        raise SystemExit(1) from None
+    if getattr(args, "check", False):
+        print("Local trade rows readable. Account coverage and ownership are unverified.")
+        return
+
+    totals = report.total
+    print("=" * 70)
+    print("  Local trade logs · account coverage, fees and ownership unverified")
+    print(f"  Total Trades:  {totals.trades}")
+    print(f"  Win Rate:      {totals.wins/totals.trades*100:.1f}%")
+    print(f"  Total P&L:     ${totals.pnl:.2f}")
+    print(f"  Avg per trade: ${totals.pnl/totals.trades:.2f}")
+    print()
+    print(f"  {'Recorded label':<22} {'Trades':>7} {'WR':>6} {'P&L':>10}")
+    print(f"  {'-'*22} {'-'*7} {'-'*6} {'-'*10}")
+    for label, group in sorted(report.labels.items(), key=lambda item: item[1].pnl, reverse=True):
+        wr = f"{group.wins/group.trades*100:.0f}%"
+        print(f"  {label:<22} {group.trades:>7} {wr:>6} ${group.pnl:>9.2f}")
+    print()
+    print(f"  Recent {len(report.recent)} by entry time:")
+    print(f"  {'Market':<28} {'Side':>4} {'Entry':>6} {'Exit':>6} {'Qty':>4} {'P&L':>8}  Label")
+    print(f"  {'-'*28} {'-'*4} {'-'*6} {'-'*6} {'-'*4} {'-'*8} {'-'*12}")
+    for t in report.recent:
+        print(
+            f"  {t['market_id'][:28]:<28} {t['side']:>4} "
+            f"{t['entry_price']:>6.2f} {t['exit_price']:>6.2f} "
+            f"{t['quantity']:>4} ${t['pnl']:>7.2f}  {t['strategy'] or ''}"
+        )
+    if report.blocked:
+        print(f"\n  {report.blocked} trades blocked by portfolio enforcer")
+    print("=" * 70)
 
 
 def open_positions_from_v2(rows: list[dict]) -> list[tuple[str, float]]:
@@ -1284,7 +1482,7 @@ def open_positions_from_v2(rows: list[dict]) -> list[tuple[str, float]]:
     for row in rows:
         ticker = row.get("ticker")
         raw = row.get("position_fp", row.get("position"))
-        if not ticker or raw is None:
+        if not isinstance(ticker, str) or not ticker.strip() or raw is None or isinstance(raw, bool):
             raise ValueError(f"no ticker or no count: {row!r}")
         signed = float(raw)
         if not math.isfinite(signed):
@@ -1334,6 +1532,7 @@ def cmd_close_all(args: argparse.Namespace) -> None:
     print("=" * 56)
     print("  CLOSE ALL POSITIONS")
     print("=" * 56)
+    print("  Account-wide scope includes manual and unassigned holdings.")
     if not live_mode:
         print("  DRY RUN — no orders will be sent. Pass --live to actually sell.")
     print()
@@ -1351,8 +1550,8 @@ def cmd_close_all(args: argparse.Namespace) -> None:
     async def _close() -> int:
         """Returns how many positions it could not sell or could not read."""
         from kalshi_toolbox.clients.kalshi_client import KalshiClient
-        from kalshi_toolbox.jobs.execute import _order_outcome, _sellable_contracts
-        from kalshi_toolbox.strategies.safe_compounder import _fetch_all_pages
+        from kalshi_toolbox.jobs.execute import _filled_count, _order_outcome, _sellable_contracts
+        from kalshi_toolbox.utils.pagination import fetch_all_pages
         client = KalshiClient()
         rows: list = []
 
@@ -1369,7 +1568,7 @@ def cmd_close_all(args: argparse.Namespace) -> None:
             failed = 0
             market_positions = []
             try:
-                await _fetch_all_pages(positions_page, "market_positions")
+                await fetch_all_pages(positions_page, "market_positions")
             except Exception as exc:
                 if not rows:
                     raise
@@ -1454,15 +1653,21 @@ def cmd_close_all(args: argparse.Namespace) -> None:
 
                 try:
                     resp = await client.place_order(**order_params)
-                    if resp and "order" in resp:
+                    order = resp.get("order") if isinstance(resp, dict) else None
+                    if not isinstance(order, dict) or not order.get("order_id"):
+                        print(f"  ❌ {ticker}: unexpected response. Verify the order on Kalshi.")
+                        failed += 1
+                    elif resp.get("reduce_only_ioc") and _filled_count(order) != quantity:
+                        print(f"  ❌ {ticker}: IOC full fill unconfirmed "
+                              f"({_filled_count(order):g} confirmed of {quantity:g}). "
+                              f"Check order_id={order['order_id']} before retrying.")
+                        failed += 1
+                    else:
                         print(
                             f"  ✅ {ticker}: sell {quantity} {side.upper()} "
-                            f"@ {best_bid_cents}¢ — order_id={resp['order'].get('order_id', '?')}"
+                            f"@ {best_bid_cents}¢ — order_id={order['order_id']}"
                         )
                         placed += 1
-                    else:
-                        print(f"  ❌ {ticker}: unexpected response {resp}")
-                        failed += 1
                 except Exception as exc:
                     print(f"  ❌ {ticker}: order failed — {exc}")
                     failed += 1
@@ -1472,8 +1677,11 @@ def cmd_close_all(args: argparse.Namespace) -> None:
             # position. close-all cancels nothing, so it only names them.
             sides = {t: "yes" if c > 0 else "no" for t, c in market_positions}
             try:
-                resting = await _fetch_all_pages(client.get_orders, "orders", status="resting")
-                on_held = [o for o in resting if isinstance(o, dict) and o.get("ticker") in sides]
+                resting = await fetch_all_pages(client.get_orders, "orders", status="resting")
+                if any(not isinstance(o, dict) or not isinstance(o.get("ticker"), str)
+                       or not o["ticker"].strip() for o in resting):
+                    raise RuntimeError("unidentified resting order")
+                on_held = [o for o in resting if o["ticker"] in sides]
                 add_back = sorted({o["ticker"] for o in on_held
                                    if _order_outcome(o) == sides[o["ticker"]]})
                 unread = sorted({o["ticker"] for o in on_held if _order_outcome(o) is None})
@@ -1593,8 +1801,6 @@ def cmd_health(args: argparse.Namespace) -> None:
 
     # 4. Database
     try:
-        import aiosqlite
-
         async def _check_db() -> None:
             from kalshi_toolbox.utils.database import DatabaseManager
             db_manager = DatabaseManager()
@@ -1726,6 +1932,60 @@ def build_parser() -> argparse.ArgumentParser:
                          help="Logging verbosity (default: INFO)")
     p_daily.set_defaults(func=cmd_daily)
 
+    p_quote = subparsers.add_parser("quote", help="Offline binary payoff and break-even estimate")
+    p_quote.add_argument("--price-cents", type=int, required=True, help="Chosen side price in whole cents")
+    p_quote.add_argument("--contracts", type=int, default=1)
+    p_quote.add_argument("--extra-cents", type=int, default=1, help="Stress cost per contract")
+    p_quote.add_argument("--json", action="store_true")
+    p_quote.set_defaults(func=cmd_quote)
+
+    p_costs = subparsers.add_parser(
+        "costs", help="Compare local AI spending counters offline", allow_abbrev=False
+    )
+    cost_source = p_costs.add_mutually_exclusive_group(required=True)
+    cost_source.add_argument("--demo", action="store_true", help="Investigate a fictional mismatch")
+    cost_source.add_argument("--directory", type=_usage_directory, help="Inactive private working directory copy")
+    p_costs.add_argument("--values", action="store_true", help="Include amounts and counts locally")
+    p_costs.add_argument("--json", action="store_true")
+    p_costs.set_defaults(func=cmd_costs)
+
+    p_equity = subparsers.add_parser(
+        "equity", help="Check cash flows and marked equity offline", allow_abbrev=False,
+    )
+    source = p_equity.add_mutually_exclusive_group(required=True)
+    source.add_argument("--demo", action="store_true", help="Walk through a fictional account")
+    source.add_argument("--example-csv", action="store_true", help="Print a fictional CSV template")
+    source.add_argument("--file", type=Path, help="Private checkpoint CSV. Status only by default.")
+    p_equity.add_argument("--month", metavar="YYYY-MM", help="Require a complete UTC calendar month")
+    p_equity.add_argument("--previous-file", type=Path, metavar="CSV",
+                          help="Check the previous month and carry forward cash and marks")
+    p_equity.add_argument("--local-totals", action="store_true", help="Display sensitive aggregate figures")
+    p_equity.add_argument("--json", action="store_true", help="Machine-readable check result")
+    p_equity.set_defaults(func=cmd_equity)
+
+    p_sources = subparsers.add_parser(
+        "attribution", help="Check fill IDs or investigate a fictional account offline.",
+        allow_abbrev=False,
+    )
+    source = p_sources.add_mutually_exclusive_group(required=True)
+    source.add_argument("--demo", action="store_true", help="Try fictional mixed activity offline")
+    p_sources.add_argument("--html", nargs="?", const="data/reports/investigation.html",
+                           metavar="FILE", help="Write an interactive fictional case with --demo only")
+    source.add_argument("--fills", metavar="JSONL", help="Private primary-account fill rows")
+    source.add_argument("--account-since", metavar="YYYY-MM-DD",
+                        help="Read primary-account fills since 00:00 UTC, including archived fills")
+    p_sources.add_argument("--journal", metavar="JSONL", help="Required decision journal except for --demo")
+    p_sources.add_argument("--manual-ids", metavar="JSONL", help="Optional owner-verified order ID rows")
+    p_sources.add_argument("--local-totals", action="store_true", help="Show counts of orders by source")
+    p_sources.add_argument("--json", action="store_true", help="Machine-readable evidence flags")
+    p_sources.set_defaults(func=cmd_attribution)
+
+    p_checkup = subparsers.add_parser(
+        "checkup", help="Read account and local risk state. Print review flags only. No orders."
+    )
+    p_checkup.add_argument("--json", action="store_true", help="Emit only fixed review codes")
+    p_checkup.set_defaults(func=cmd_checkup)
+
     # --- brief (agent situational awareness) ---
     p_brief = subparsers.add_parser(
         "brief",
@@ -1754,6 +2014,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_trade.add_argument("--est-prob", dest="est_prob", type=float, default=None,
                          help="Your estimated probability the bought side wins (drives edge + calibration)")
     p_trade.add_argument("--rationale", default="", help="Why you're making this trade (journaled)")
+    p_trade.add_argument("--method", help="Research method for the policy gate and decision journal")
     p_trade.add_argument("--category", default="", help="Market category (journaled)")
     p_trade.add_argument("--max-pct", dest="max_pct", type=float, default=0.10,
                          help="Max fraction of equity per position (default 0.10)")
@@ -1888,7 +2149,34 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo.add_argument("--days", type=int, default=30, help="Simulated days (default 30)")
     p_demo.add_argument("--seed", type=int, default=6, help="Random seed (default 6)")
     p_demo.add_argument("--quiet", action="store_true", help="Print the two reports only")
+    p_demo.add_argument("--html", nargs="?", const="data/reports/demo.html", metavar="FILE",
+                        help="Write an interactive offline comparison (default data/reports/demo.html)")
     p_demo.set_defaults(func=cmd_demo)
+
+    p_practice = subparsers.add_parser(
+        "practice", help="Try a strategy on fictional markets, with and without displayed size.",
+        description="Run the built-in example, save a starter, or load trusted Python code. "
+                    "Only run files you trust. Code can access your files and the network.",
+    )
+    choice = p_practice.add_mutually_exclusive_group()
+    choice.add_argument("--starter", metavar="FILE.py", help="Write a new editable starter file")
+    choice.add_argument("--strategy", metavar="FILE.py", help="Execute a trusted decide(market) file")
+    p_practice.add_argument("--seed", type=int, default=6, help="Generated sample seed (default 6)")
+    p_practice.add_argument("--html", nargs="?", const="data/reports/practice.html", metavar="FILE",
+                            help="Save a private report (default data/reports/practice.html)")
+    p_practice.add_argument("--json", action="store_true", help="Print aggregate results only")
+    p_practice.set_defaults(func=cmd_practice)
+
+    p_quality = subparsers.add_parser(
+        "corpus-check", help="Check saved daily snapshots offline before loading a strategy."
+    )
+    p_quality.add_argument("--corpus", help="Snapshot folder (default data/corpus)")
+    p_quality.add_argument("--demo", action="store_true", help="Try three fictional snapshots in memory")
+    p_quality.add_argument("--start", default="", help="First UTC day, YYYYMMDD")
+    p_quality.add_argument("--end", default="", help="Last UTC day, YYYYMMDD")
+    p_quality.add_argument("--require-depth", action="store_true", help="Require both displayed sizes")
+    p_quality.add_argument("--json", action="store_true", help="Print fixed codes and aggregate counts")
+    p_quality.set_defaults(func=cmd_corpus_check)
 
     p_bt = subparsers.add_parser(
         "backtest",
@@ -1901,6 +2189,8 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_bt.add_argument("--strategy", required=True, help="Python file with a decide(market) function")
+    p_bt.add_argument("--html", nargs="?", const="data/reports/backtest.html", metavar="FILE",
+                      help="Write an aggregate private replay (default data/reports/backtest.html)")
     p_bt.add_argument("--corpus", default="data/corpus", help="Snapshot folder (default data/corpus)")
     p_bt.add_argument("--outcomes", default=None,
                       help="Outcome cache file (default <corpus>/outcomes.jsonl)")
@@ -1913,6 +2203,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="Most fills taken in one day (default 20)")
     p_bt.add_argument("--no-fetch", dest="no_fetch", action="store_true",
                       help="Do not ask Kalshi for settlement results; use the cache only")
+    p_bt.add_argument("--require-depth", action="store_true",
+                      help="Limit fills to displayed whole contracts, skipping missing sizes")
     p_bt.add_argument("--json", action="store_true", help="Print the summary and trades as JSON")
     p_bt.set_defaults(func=cmd_backtest)
 
@@ -1938,15 +2230,13 @@ def build_parser() -> argparse.ArgumentParser:
     # --- improve ---
     p_improve = subparsers.add_parser(
         "improve",
-        help="Run the self-improvement loop: settle → reconcile → re-derive the Edge Policy → persist the gate",
+        help="Review settlement history and update the saved decision rules",
         description=(
-            "The visible heartbeat of the learning system. Pull Kalshi's "
-            "authoritative settlements, reconcile them into the decision journal, "
-            "re-derive the Edge Policy from the whole settled record, diff it "
-            "against the saved gate to show WHAT the newest settlements changed, "
-            "then save the new policy as the active pre-trade gate. Default writes; "
-            "pass --dry for a full read-only preview. Falls back to the local "
-            "settlements log when the live pull is unavailable (no keys/offline)."
+            "Read recent primary-account settlements and reconcile the journal. "
+            "Compare proposed decision rules with the saved policy. Writes by default. "
+            "Use --dry for a preview. If the account read fails, the command uses "
+            "the local settlement log. A change to previously used evidence can "
+            "keep the existing policy in force."
         ),
     )
     p_improve.add_argument("--dry", action="store_true",
@@ -1994,15 +2284,17 @@ def build_parser() -> argparse.ArgumentParser:
     # --- history ---
     p_history = subparsers.add_parser(
         "history",
-        help="Show trade history with category breakdown",
-        description="Display closed trade history grouped by category, win rate, and P&L.",
+        help="Read the working directory's local trade history",
+        description="Review private local trade rows. Account coverage and labels are unverified.",
     )
     p_history.add_argument(
         "--limit",
         type=int,
         default=50,
-        help="Number of recent trades to show (default: 50)",
+        help="Recent trades to show, 1 to 500 (default 50)",
     )
+    p_history.add_argument("--database", help="Explicit local SQLite copy (default ./trading_system.db)")
+    p_history.add_argument("--check", action="store_true", help="Omit all private rows and totals")
     p_history.set_defaults(func=cmd_history)
 
     # --- status ---
@@ -2068,6 +2360,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
+    if args.func is cmd_improve:
+        from kalshi_toolbox.utils.records import RecordError
+
+        try:
+            args.func(args)
+        except (RecordError, OSError):
+            parser.exit(1, "Policy update stopped. Preserve the files and reconcile a copy.\n")
+        return
     args.func(args)
 
 

@@ -98,6 +98,30 @@ def test_custom_bot_decide_rule(monkeypatch):
         bot.parse_watchlist(["KXA-1=2"])
 
 
+@pytest.mark.parametrize("example", ["02_account_brief", "06_custom_bot"])
+async def test_examples_stop_on_incomplete_private_snapshots(example, monkeypatch, capsys):
+    import importlib.util
+    from unittest.mock import AsyncMock
+
+    spec = importlib.util.spec_from_file_location(example, REPO / "examples" / f"{example}.py")
+    bot = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bot)
+    client = AsyncMock()
+    monkeypatch.setattr(bot, "KalshiClient", lambda: client)
+    monkeypatch.setattr(bot, "account_brief", AsyncMock(return_value={
+        "equity": None, "cash": None, "governor": {"halted": True}, "read_errors": ["PRIVATE"]
+    }))
+    if example == "02_account_brief":
+        await bot.main()
+        client.close.assert_awaited_once()
+    else:
+        await bot.cycle(client, {"FIRST": 0.7}, live=False)
+    message = capsys.readouterr().out
+    assert "PRIVATE" not in message and "$" not in message
+    client.get_orderbook.assert_not_awaited()
+    client.place_order.assert_not_awaited()
+
+
 def test_readme_cli_commands_exist():
     readme = (REPO / "README.md").read_text()
     sub = next(a for a in build_parser()._actions if a.dest == "command")

@@ -95,6 +95,35 @@ def _render(**overrides):
 # Full render
 # ---------------------------------------------------------------------------
 
+def test_report_explains_journal_coverage_and_restricts_the_output_file(tmp_path):
+    import os
+    import pytest
+    from kalshi_toolbox.utils.local_html import write_account_report
+
+    review = _render(edge=dict(_edge(), unassigned_settlements=2, unverified_outcomes=1,
+                               verdict="ATTRIBUTION REVIEW REQUIRED"))
+    assert "Settled markets with unassigned buys | 2" in review
+    assert "Older forward outcomes to verify | 1" in review
+    path = tmp_path / "private" / "report.md"
+    write_account_report(path, review)
+    assert path.read_text() == review
+    if os.name == "posix":
+        assert path.stat().st_mode & 0o777 == 0o600
+        path.chmod(0o644)
+    write_account_report(path, _render())
+    if os.name == "posix":
+        assert path.stat().st_mode & 0o777 == 0o600
+    assert path.read_text() == _render()
+    other = tmp_path / "notes.md"
+    other.write_text("preserve this")
+    link = tmp_path / "link.md"
+    link.symlink_to(path)
+    for target in (link, other, tmp_path / "out.txt"):
+        with pytest.raises(ValueError):
+            write_account_report(target, review)
+    assert path.read_text() == _render() and other.read_text() == "preserve this"
+
+
 def test_full_render_contains_every_section():
     md = _render()
     for heading in (

@@ -19,6 +19,8 @@ Key innovations:
 - Risk-adjusted allocation rather than equal capital weights
 """
 
+import math
+
 import numpy as np
 from typing import Dict, List
 from scipy.optimize import minimize
@@ -30,7 +32,7 @@ from kalshi_toolbox.clients.kalshi_client import KalshiClient
 from kalshi_toolbox.clients.xai_client import XAIClient
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
-from kalshi_toolbox.utils.position_sizing import binary_market_payout_odds, kelly_fraction
+from kalshi_toolbox.utils.position_sizing import binary_kelly_fraction
 
 from kalshi_toolbox.strategies.portfolio.models import MarketOpportunity, PortfolioAllocation
 
@@ -117,14 +119,6 @@ class AdvancedPortfolioOptimizer:
             # Step 3: Calculate Kelly fractions
             kelly_fractions = self._calculate_kelly_fractions(enhanced_opportunities)
             
-            # Step 3.5: Update opportunities with Kelly fractions
-            for opp in enhanced_opportunities:
-                kelly_val = kelly_fractions.get(opp.market_id, 0.0)
-                # Update the opportunity object in place
-                opp.kelly_fraction = kelly_val
-                opp.fractional_kelly = kelly_val * 0.5  # Conservative Kelly
-                opp.risk_adjusted_fraction = opp.fractional_kelly
-            
             # Step 4: Apply correlation adjustments
             correlation_matrix = await self._estimate_correlation_matrix(enhanced_opportunities)
             adjusted_fractions = self._apply_correlation_adjustments(kelly_fractions, correlation_matrix)
@@ -135,7 +129,17 @@ class AdvancedPortfolioOptimizer:
             )
             
             # Step 6: Apply risk constraints
-            final_allocation = self._apply_risk_constraints(optimal_allocation, enhanced_opportunities)
+            # Treat fractional Kelly as a hard ceiling. The rank fallback
+            # and an out-of-bounds solver result must obey it as well.
+            bounded = {}
+            for market, weight in optimal_allocation.items():
+                cap = adjusted_fractions.get(market, 0.0)
+                if math.isfinite(weight) and math.isfinite(cap) and min(weight, cap) > 0:
+                    bounded[market] = min(weight, cap)
+            scale = min(1.0, 0.8 / sum(bounded.values())) if bounded else 1.0
+            final_allocation = self._apply_risk_constraints(
+                {key: weight * scale for key, weight in bounded.items()}, enhanced_opportunities
+            )
             
             # Step 7: Calculate portfolio metrics
             portfolio_metrics = self._calculate_portfolio_metrics(
@@ -222,20 +226,15 @@ class AdvancedPortfolioOptimizer:
                 # Calculate basic Kelly fraction: f* = (bp - q) / b
                 # Where p = win probability, q = lose probability, b = odds
                 
-                win_prob = opp.predicted_probability
+                opp.kelly_fraction = opp.fractional_kelly = opp.risk_adjusted_fraction = 0.0
+                if (not 0 <= opp.confidence <= 1 or not math.isfinite(opp.time_to_expiry)
+                        or opp.time_to_expiry <= 0):
+                    kelly_fractions[opp.market_id] = 0.0
+                    continue
+                kelly_standard = binary_kelly_fraction(
+                    opp.predicted_probability, opp.market_probability, opp.edge
+                )
 
-                # Calculate odds from market price (even odds for degenerate prices)
-                if opp.market_probability > 0 and opp.market_probability < 1:
-                    odds = binary_market_payout_odds(opp.market_probability, bet_yes=True)
-                else:
-                    odds = 1.0
-
-                # Standard Kelly calculation (shared kernel; see kalshi_toolbox/utils/position_sizing.py)
-                if opp.edge > 0 and win_prob > 0.5:
-                    kelly_standard = kelly_fraction(win_prob, odds)
-                else:
-                    kelly_standard = 0.0
-                
                 # Apply Kelly Criterion Extension for dynamic markets
                 # Adjust for market regime and time decay
                 regime_multiplier = self._get_regime_multiplier()
@@ -365,6 +364,8 @@ class AdvancedPortfolioOptimizer:
         """
         adjusted_fractions = kelly_fractions.copy()
         market_ids = list(kelly_fractions.keys())
+        if len(market_ids) < 2:
+            return adjusted_fractions
         
         try:
             for i, market_id in enumerate(market_ids):
@@ -474,14 +475,14 @@ class AdvancedPortfolioOptimizer:
             
             # Try optimization with more relaxed constraints
             try:
-                # Constraints - force meaningful allocation
+                # A strategy may hold cash when no position warrants allocation.
                 constraints = [
                     {'type': 'ineq', 'fun': lambda w: 0.80 - np.sum(w)},  # Sum <= 80% (reasonable max)
-                    {'type': 'ineq', 'fun': lambda w: np.sum(w) - 0.05},  # Sum >= 5% (force minimum allocation)
                 ]
                 
                 # Bounds for each weight
-                bounds = [(0, min(self.max_position_fraction, 0.3)) for _ in range(n)]  # Cap at 30%
+                bounds = [(0, min(self.max_position_fraction, 0.3, kelly_fractions.get(opp.market_id, 0.0)))
+                          for opp in opportunities]
                 
                 # Optimize
                 result = minimize(
@@ -584,13 +585,13 @@ class AdvancedPortfolioOptimizer:
                 if not opp:
                     continue
                 
-                # Apply minimum position size
-                dollar_allocation = fraction * self.total_capital
+                if not math.isfinite(fraction) or fraction <= 0:
+                    continue
+                # Apply the minimum to the capped size.
+                final_fraction = min(fraction, self.max_position_fraction)
+                dollar_allocation = final_fraction * self.total_capital
                 if dollar_allocation < self.min_position_size:
                     continue
-                
-                # Apply maximum position fraction
-                final_fraction = min(fraction, self.max_position_fraction)
                 
                 # Check if this would exceed total capital
                 if total_allocation + final_fraction <= 1.0:
@@ -611,7 +612,7 @@ class AdvancedPortfolioOptimizer:
             
         except Exception as e:
             self.logger.error(f"Error applying risk constraints: {e}")
-            return allocation
+            return {}
 
     def _calculate_portfolio_metrics(
         self,

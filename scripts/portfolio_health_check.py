@@ -19,7 +19,7 @@ from typing import Dict, List
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
-from kalshi_toolbox.strategies.safe_compounder import _fetch_all_pages
+from kalshi_toolbox.utils.pagination import fetch_all_pages
 from kalshi_toolbox.utils.database import DatabaseManager
 from kalshi_toolbox.utils.market_prices import held_side_mid, signed_position
 
@@ -35,7 +35,7 @@ async def get_portfolio_health() -> Dict:
         available_cash = balance_response['balance'] / 100
         
         # Get current positions
-        market_positions = await _fetch_all_pages(kalshi_client.get_positions, 'market_positions')
+        market_positions = await fetch_all_pages(kalshi_client.get_positions, 'market_positions')
         
         total_position_value = 0
         position_details = []

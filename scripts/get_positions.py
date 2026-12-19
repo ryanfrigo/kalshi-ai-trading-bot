@@ -4,7 +4,7 @@ import asyncio
 import sys
 sys.path.append('.')
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
-from kalshi_toolbox.strategies.safe_compounder import _fetch_all_pages
+from kalshi_toolbox.utils.pagination import fetch_all_pages
 from kalshi_toolbox.utils.database import DatabaseManager
 from kalshi_toolbox.utils.market_prices import signed_position
 
@@ -12,7 +12,7 @@ async def get_positions():
     # Get Kalshi positions
     kalshi_client = KalshiClient()
     try:
-        rows = await _fetch_all_pages(kalshi_client.get_positions, 'market_positions')
+        rows = await fetch_all_pages(kalshi_client.get_positions, 'market_positions')
         print('=== KALSHI POSITIONS ===')
         market_positions = [p for p in rows if signed_position(p) != 0]
         print(f'Total positions: {len(market_positions)}')

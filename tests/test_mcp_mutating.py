@@ -31,8 +31,6 @@ import kalshi_toolbox.mcp_server as server
 from kalshi_toolbox.clients import kalshi_client as kc_mod
 from kalshi_toolbox.clients.kalshi_client import KalshiAPIError, KalshiClient
 
-pytestmark = pytest.mark.asyncio
-
 ORDERS = "/trade-api/v2/portfolio/events/orders"
 _IN_PLACE_ORDER = contextvars.ContextVar("in_place_order", default=False)
 
@@ -66,11 +64,16 @@ class Exchange:
                 body = json.loads(request.content)
                 self.posts.append(body)
                 oid = f"O-{len(self.posts)}"
-                self.resting.append({"order_id": oid, "ticker": body["ticker"],
-                                     "book_side": body["side"], "status": "resting",
-                                     "remaining_count_fp": body["count"]})
-                return httpx.Response(201, json={"order_id": oid, "fill_count": "0.00",
-                                                 "status": "resting"})
+                immediate = body["time_in_force"] == "immediate_or_cancel"
+                if not immediate:
+                    self.resting.append({"order_id": oid, "ticker": body["ticker"],
+                                         "book_side": body["side"], "status": "resting",
+                                         "remaining_count_fp": body["count"]})
+                return httpx.Response(201, json={
+                    "order_id": oid, "client_order_id": body["client_order_id"],
+                    "fill_count": "0.00", "remaining_count": "0.00" if immediate else body["count"],
+                    "status": "canceled" if immediate else "resting",
+                })
             return httpx.Response(405, json={"error": "fake exchange: mutation refused"})
         if path == "/trade-api/v2/portfolio/balance":
             return httpx.Response(200, json={"balance": self.balance,
@@ -177,6 +180,8 @@ async def test_trade_confirm_true_places_exactly_one_gated_order(ex):
     p = ex.posts[0]
     assert (p["ticker"], p["side"], p["count"], p["price"]) == ("T-A", "bid", "10.00", "0.5000")
     assert len(_journal_lines()) == 1
+    assert json.loads(_journal_lines()[0])["submission_route"] == "mcp"
+    assert "submission_route" not in p
 
 
 async def test_trade_buy_no_maps_to_yes_leg_ask(ex):
@@ -243,7 +248,8 @@ async def test_trade_caps_a_huge_count_to_ten_percent_of_equity(ex):
 async def test_trade_caps_to_cash_when_cash_is_the_tighter_limit(ex):
     ex.balance, ex.portfolio_value = 2_000, 98_000   # $20 cash, $1,000 equity
     out = await server.trade(ticker="T-A", side="yes", count=100, confirm=True)
-    assert out["count"] == 40 and "cash" in out["cap_reason"]
+    # 38 × 50c + 67c in estimated fees fits. 39 × 50c + 69c does not.
+    assert out["count"] == 38 and "cash" in out["cap_reason"]
 
 
 async def test_raising_max_position_pct_is_clamped_live(ex):
@@ -254,11 +260,17 @@ async def test_raising_max_position_pct_is_clamped_live(ex):
     assert out["count"] == 200 and [p["count"] for p in ex.posts] == ["200.00"]
 
 
-@pytest.mark.parametrize("pct", [1.0, 0.5, 0.11, math.inf, math.nan])
+@pytest.mark.parametrize("pct", [1.0, 0.5, 0.11])
 async def test_dry_run_does_not_report_a_size_above_the_ten_percent_cap(ex, pct):
     """D2: max_position_pct can only lower the configured 10% cap."""
     out = await server.trade(ticker="T-A", side="yes", count=1000, max_position_pct=pct)
     assert out["ok"] and out["count"] == 200  # $100 of $1,000 at 50c
+
+
+@pytest.mark.parametrize("pct", [math.inf, math.nan, 0, -0.1, True, 5])
+async def test_invalid_cap_does_not_fall_back_to_a_larger_order(ex, pct):
+    out = await server.trade(ticker="T-A", side="yes", count=1, max_position_pct=pct, confirm=True)
+    assert not out["ok"] and ex.posts == []
 
 
 async def test_max_position_pct_can_lower_the_cap(ex):
@@ -287,7 +299,7 @@ async def test_cap_counts_resting_buys(ex):
 # trade: price bounds 1..99c
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("price", [0.0, 0.004, -0.5, 0.995, 1.0, 1.5, 50.0])
+@pytest.mark.parametrize("price", [0.0, 0.004, -0.5, 0.505, 0.509, 0.995, 1.0, 1.5, 50.0])
 @pytest.mark.parametrize("confirm", [False, True])
 async def test_trade_price_outside_1_to_99_cents_is_refused(ex, price, confirm):
     out = await server.trade(ticker="T-A", side="yes", count=1, price=price, confirm=confirm)
@@ -295,16 +307,16 @@ async def test_trade_price_outside_1_to_99_cents_is_refused(ex, price, confirm):
     assert ex.posts == []
 
 
-@pytest.mark.parametrize("price, cents", [(0.01, 1), (0.99, 99), (0.505, 50)])
+@pytest.mark.parametrize("price, cents", [(0.01, 1), (0.99, 99), (0.29, 29)])
 async def test_trade_price_on_the_bounds_is_accepted(ex, price, cents):
     out = await server.trade(ticker="T-A", side="yes", count=1, price=price, confirm=True)
     assert out["price_cents"] == cents and ex.posts[0]["price"] == f"{cents / 100:.4f}"
 
 
 @pytest.mark.parametrize("price", [math.nan, math.inf, -math.inf])
-async def test_trade_non_finite_price_raises_before_any_order(ex, price):
-    with pytest.raises((ValueError, OverflowError)):
-        await server.trade(ticker="T-A", side="yes", count=1, price=price, confirm=True)
+async def test_trade_non_finite_price_refused_before_any_order(ex, price):
+    out = await server.trade(ticker="T-A", side="yes", count=1, price=price, confirm=True)
+    assert not out["ok"]
     assert ex.posts == []
 
 
@@ -330,12 +342,19 @@ async def test_trade_on_untradeable_market_is_refused(ex, market):
 # trade: input validation (counts, side strings, ticker injection)
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("count", [0, -1, -10**9])
+@pytest.mark.parametrize("count", [0, -1, -10**9, 1.5, True])
 @pytest.mark.parametrize("confirm", [False, True])
 async def test_trade_non_positive_count_is_refused(ex, count, confirm):
     out = await server.trade(ticker="T-A", side="yes", count=count, confirm=confirm)
-    assert out["ok"] is False and "size capped to 0" in out["reason"]
-    assert ex.posts == []
+    assert out["ok"] is False and "positive whole number" in out["reason"]
+    assert ex.posts == [] and ex.log == []
+
+
+@pytest.mark.parametrize("bad", [True, -0.1, 101, 1.01, math.nan, math.inf])
+async def test_invalid_estimate_is_rejected_before_account_access(ex, bad):
+    out = await server.trade(ticker="T-A", side="yes", count=2, est_prob=bad, confirm=True)
+    assert not out["ok"] and "probability" in out["reason"]
+    assert not ex.log and not ex.posts
 
 
 @pytest.mark.parametrize("side", ["YES", "Yes", "NO", "nO"])
@@ -428,6 +447,8 @@ async def test_close_confirm_sells_the_held_side_at_the_bid(ex):
     # sell NO at the 50c NO bid = bid the YES leg at 50c
     assert (p["side"], p["price"], p["count"]) == ("bid", "0.5000", "6.00")
     assert len(_journal_lines()) == 1
+    assert json.loads(_journal_lines()[0])["submission_route"] == "mcp"
+    assert "submission_route" not in p
 
 
 @pytest.mark.parametrize("count, sent", [(10**9, "10.00"), (11, "10.00"), (3, "3.00")])
@@ -444,7 +465,7 @@ async def test_close_non_positive_count_is_refused(ex, count):
     assert out["ok"] is False and ex.posts == []
 
 
-@pytest.mark.parametrize("fp", [None, "0.00", "0.40"])
+@pytest.mark.parametrize("fp", [None, "0.00"])
 async def test_close_with_no_position_is_refused(ex, fp):
     if fp is not None:
         ex.positions["T-A"] = fp
@@ -453,15 +474,23 @@ async def test_close_with_no_position_is_refused(ex, fp):
     assert ex.posts == []
 
 
-@pytest.mark.parametrize("price, cents", [(5.0, 99), (0.99, 99), (0.01, 1)])
-async def test_close_explicit_price_is_clamped_to_99(ex, price, cents):
+@pytest.mark.parametrize("fp", ["0.40", "-0.99"])
+async def test_whole_close_discloses_a_fractional_remainder(ex, fp):
+    ex.positions["T-A"] = fp
+    out = await server.close(ticker="T-A", confirm=True)
+    assert out == {"ok": False, "reason": "fractional holding only", "ticker": "T-A"}
+    assert ex.posts == []
+
+
+@pytest.mark.parametrize("price, cents", [(0.29, 29), (0.99, 99), (0.01, 1)])
+async def test_close_preserves_explicit_whole_cent_limits(ex, price, cents):
     ex.positions["T-A"] = "2.00"
     out = await server.close(ticker="T-A", price=price, confirm=True)
     assert out["price_cents"] == cents and ex.posts[0]["price"] == f"{cents / 100:.4f}"
 
 
-@pytest.mark.parametrize("price", [0.0, 0.004, -1.0])
-async def test_close_price_below_one_cent_is_refused(ex, price):
+@pytest.mark.parametrize("price", [0.0, 0.004, -1.0, 5.0, 0.504, 0.509, math.nan])
+async def test_close_unrepresentable_price_is_refused(ex, price):
     ex.positions["T-A"] = "2.00"
     out = await server.close(ticker="T-A", price=price, confirm=True)
     assert out["ok"] is False and ex.posts == []
@@ -524,6 +553,9 @@ async def test_close_under_drawdown_halt_goes_out_reduce_only_ioc(ex):
     p = ex.posts[0]
     assert p["reduce_only"] is True and p["time_in_force"] == "immediate_or_cancel"
     assert p["count"] == "10.00"
+    saved = json.loads(_journal_lines()[0])
+    assert saved["order_type"] == "limit" and saved["reduce_only_ioc"] is True
+    assert saved["client_order_id"] == p["client_order_id"] and not ex.resting
 
 
 async def test_trade_under_drawdown_halt_cannot_buy_via_close(ex):
@@ -587,10 +619,9 @@ def _snapshot(root: Path):
 async def test_read_only_tools_send_only_gets_and_never_touch_the_order_path(ex, tmp_path):
     import sqlite3
     ex.positions["T-A"] = "3.00"
-    # history reads <repo>/trading_system.db relative to the module file: point it at tmp
-    fake_src = tmp_path / "repo" / "kalshi_toolbox"
-    fake_src.mkdir(parents=True)
-    db = tmp_path / "repo" / "trading_system.db"
+    # History and scores read the same local database. Isolate history before
+    # the scorer initializes its own tables in that file.
+    db = tmp_path / "trading_system.db"
     con = sqlite3.connect(db)
     con.execute("CREATE TABLE trade_logs (market_id, side, entry_price, exit_price, quantity, "
                 "pnl, entry_timestamp, strategy)")
@@ -599,9 +630,11 @@ async def test_read_only_tools_send_only_gets_and_never_touch_the_order_path(ex,
     con.close()
     before_db = db.read_bytes()
 
-    with patch.object(server, "__file__", str(fake_src / "mcp_server.py")), \
-         patch.object(KalshiClient, "place_order", AsyncMock(side_effect=AssertionError("order"))):
+    with patch.object(KalshiClient, "place_order", AsyncMock(side_effect=AssertionError("order"))):
         before = _snapshot(tmp_path)
+        history = await server.history(limit=5)
+        assert db.read_bytes() == before_db
+        assert _snapshot(tmp_path) == before
         out = {
             "brief": await server.brief(),
             "status": await server.status(),
@@ -610,7 +643,7 @@ async def test_read_only_tools_send_only_gets_and_never_touch_the_order_path(ex,
             "edge": await server.edge(),
             "policy": await server.policy(),
             "scores": await server.scores(),
-            "history": await server.history(limit=5),
+            "history": history,
             "hunt": await server.hunt(top=3),
         }
         after = _snapshot(tmp_path)
@@ -618,13 +651,14 @@ async def test_read_only_tools_send_only_gets_and_never_touch_the_order_path(ex,
     assert ex.gets_only() and ex.posts == [], [r for r in ex.log if r[0] != "GET"]
     assert out["brief"]["positions"][0]["ticker"] == "T-A"
     assert out["history"]["total_trades"] == 1
-    assert db.read_bytes() == before_db
     # Local files those tools write (none is the account, none is an order):
     # brief/trade's governor check persists its baseline, and scores creates the
     # category-score tables in ./trading_system.db. settle appends to the
     # settlements log only when there are new settlements (none here).
     changed = {k for k in after if before.get(k) != after[k]}
-    assert changed == {"data/runtime/risk_governor_state.json", "trading_system.db"}, changed
+    lock = "data/runtime/risk_governor_state.json.lock"
+    assert changed == {"data/runtime/risk_governor_state.json", lock, "trading_system.db"}, changed
+    assert after[lock] == b""
 
 
 async def test_learnings_default_dry_writes_no_journal_or_learnings(ex, tmp_path):
@@ -688,10 +722,12 @@ async def test_learnings_dry_previews_then_not_dry_writes_once(ex, tmp_path):
     journal.parent.mkdir(parents=True, exist_ok=True)
     tickers = [f"T-{i}" for i in range(5)]
     journal.write_text("".join(
-        json.dumps({"ticker": t, "side": "no", "category": "sports", "outcome": None}) + "\n"
+        json.dumps({"ticker": t, "side": "no", "category": "sports", "outcome": None,
+                    "order_id": "oid-" + t, "action": "buy", "count": 1, "price": 0.5}) + "\n"
         for t in tickers))
     before = journal.read_bytes()
     raw = [{"ticker": t, "event_ticker": "E", "no_count_fp": "1.00", "market_result": "yes",
+            "yes_count_fp": "0.00", "yes_total_cost_dollars": "0", "fee_cost": "0",
             "no_total_cost_dollars": "0.50", "revenue": 0, "settled_time": "2026-01-02T00:00:00Z"}
            for t in tickers]
 

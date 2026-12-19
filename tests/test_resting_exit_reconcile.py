@@ -7,7 +7,7 @@ id stays stored and is retried every pass (loud error from the third).
 Kalshi is faked (no network); the DB is a temp SQLite file.
 """
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 import aiosqlite
@@ -130,6 +130,92 @@ def test_unreadable_order_changes_nothing(tmp_path, get_order):
     result, row, logs = _reconcile(tmp_path, get_order)
     assert result == "unchanged"
     assert row == ("open", 10, "o1", 0.0) and logs == []
+
+
+@pytest.mark.parametrize("override", [
+    {"order_id": "different"}, {"subaccount_number": 1}, {"exchange_index": 1},
+    {"outcome_side": "yes", "book_side": "bid"}, {"book_side": "bid"},
+    {"outcome_side": None}, {"fill_count_fp": True}, {"fill_count_fp": "5.005"},
+    {"fill_count_fp": "10.01"}, {"fill_count_fp": "0.00"},
+    {"initial_count_fp": "4.00"}, {"remaining_count_fp": "0.01"},
+    {"yes_price_dollars": "1.0000"}, {"no_price_dollars": "0.6000"},
+])
+def test_untrusted_exit_receipt_preserves_position_and_fill_baseline(tmp_path, override):
+    reply = _order(5, "executed")
+    reply["order"].update(override)
+    result, row, logs = _reconcile(tmp_path, AsyncMock(return_value=reply))
+    assert result == "unchanged" and row == ("open", 10, "o1", 0.0) and not logs
+
+
+def test_total_order_fill_above_baseline_plus_quantity_is_not_clipped(tmp_path):
+    result, row, logs = _reconcile(tmp_path, AsyncMock(return_value=_order(10.01, "executed")),
+                                   quantity=6, exit_order=("o1", 4.0))
+    assert result == "unchanged" and row == ("open", 6, "o1", 4.0) and not logs
+
+
+@pytest.mark.parametrize(("quantity", "status", "expected"), [
+    (3, "resting", ("open", 7, "o1", 3.0)),
+    (4, "canceled", ("open", 6, None, None)),
+    (10, "executed", ("closed", 10, None, None)),
+])
+def test_two_workers_book_one_receipt_exactly_once(tmp_path, quantity, status, expected):
+    async def go():
+        first = await _db(tmp_path)
+        second = DatabaseManager(db_path=first.db_path)
+        (a,), (b,) = await asyncio.gather(first.get_open_live_positions(), second.get_open_live_positions())
+        client = AsyncMock()
+        client.get_order.return_value = _order(quantity, status)
+        results = await asyncio.gather(
+            reconcile_resting_exit(a, client, first),
+            reconcile_resting_exit(b, client, second),
+        )
+        return results, await _row(first), await first.get_all_trade_logs()
+    results, row, logs = asyncio.run(go())
+    assert row == expected and [entry.quantity for entry in logs] == [quantity]
+    assert results.count("stale") == 1
+
+
+@pytest.mark.parametrize("old_reply", [
+    _order(0, "canceled"), _order(10, "executed"), _order(1, "resting"),
+    RuntimeError("timeout"),
+])
+def test_a_stale_reader_cannot_clear_or_overwrite_another_exit(tmp_path, old_reply):
+    async def go():
+        db = await _db(tmp_path)
+        (pos,) = await db.get_open_live_positions()
+        client = AsyncMock()
+
+        async def changed(oid):
+            await db.set_exit_order(pos.id, "replacement", 0.0)
+            if isinstance(old_reply, Exception):
+                raise old_reply
+            return old_reply
+
+        client.get_order.side_effect = changed
+        result = await reconcile_resting_exit(pos, client, db)
+        return result, await _row(db), await db.get_all_trade_logs()
+    result, row, logs = asyncio.run(go())
+    assert row == ("open", 10, "replacement", 0.0) and not logs
+    assert result == "stale"
+
+
+def test_partial_bookkeeping_rolls_back_when_trade_log_insert_fails(tmp_path):
+    async def go():
+        db = await _db(tmp_path)
+        (pos,) = await db.get_open_live_positions()
+        client = AsyncMock()
+        client.get_order.return_value = _order(3, "resting")
+        async with aiosqlite.connect(db.db_path) as conn:
+            await conn.execute("""
+                CREATE TRIGGER fail_test BEFORE INSERT ON trade_logs
+                BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;
+            """)
+            await conn.commit()
+        with pytest.raises(aiosqlite.IntegrityError):
+            await reconcile_resting_exit(pos, client, db)
+        return await _row(db), await db.get_all_trade_logs()
+    row, logs = asyncio.run(go())
+    assert row == ("open", 10, "o1", 0.0) and not logs
 
 
 def test_resting_exit_stores_its_order_id(tmp_path):
@@ -320,10 +406,21 @@ def test_404_not_found_in_historical_keeps_the_id_and_counts_a_failure(tmp_path,
 
 
 def test_404_historical_paging_is_capped(tmp_path):
-    hist = AsyncMock(return_value=_historical([], "more"))  # never ends
+    hist = AsyncMock(side_effect=[_historical([], str(i)) for i in range(6)])
     result, row, logs, _ = _reconcile_404(tmp_path, hist)
     assert result == "unchanged" and row[2] == "o1"
     assert hist.await_count == 5
+
+
+@pytest.mark.parametrize("last", [
+    {"orders": [_order(1, "executed")["order"]]},
+    {"orders": None}, {"orders": [], "cursor": "again"}, {},
+])
+def test_404_lookup_needs_all_archive_pages_to_agree(tmp_path, last):
+    hist = AsyncMock(side_effect=[_historical([_order(2, "canceled")["order"]], "again"), last])
+    result, row, logs, _ = _reconcile_404(tmp_path, hist)
+    assert result == "unchanged" and row == ("open", 10, "o1", 0.0) and not logs
+    assert hist.await_count == 2
 
 
 def test_404_historical_lookup_error_keeps_the_id(tmp_path):
@@ -355,7 +452,10 @@ def test_resolution_is_not_booked_while_an_exit_order_is_unreconciled(tmp_path):
     from kalshi_toolbox.jobs.track import run_tracking
     client = AsyncMock()
     client.get_order = AsyncMock(side_effect=RuntimeError("HTTP 503"))
-    client.get_market = AsyncMock(return_value={"market": {"status": "finalized", "result": "yes"}})
+    client.get_market = AsyncMock(side_effect=lambda ticker: {"market": {
+        "ticker": ticker, "status": "finalized", "result": "yes",
+        "settlement_ts": datetime.now(timezone.utc).isoformat(),
+    }})
 
     async def go():
         db = await _db(tmp_path)
@@ -369,8 +469,8 @@ def test_resolution_is_not_booked_while_an_exit_order_is_unreconciled(tmp_path):
     (b_row, b_logs), row, logs = asyncio.run(go())
     assert b_row == ("open", 10, "o1", 0.0) and b_logs == []
     assert row[0] == "closed" and row[2] is None
-    assert sorted(l.quantity for l in logs) == [4, 6]  # the sale (6) + settlement of the rest
-    sale = next(l for l in logs if l.quantity == 6)
+    assert sorted(trade.quantity for trade in logs) == [4, 6]  # the sale (6) + settlement of the rest
+    sale = next(trade for trade in logs if trade.quantity == 6)
     assert sale.exit_price == pytest.approx(0.60)
 
 
@@ -387,29 +487,19 @@ def _reconcile_fill(tmp_path, order):
     return asyncio.run(go())
 
 
-def test_a_resting_exit_without_an_order_id_stores_nothing(tmp_path):
-    result, row, logs = _reconcile_fill(tmp_path, {"status": "resting", "fill_count_fp": "0.00"})
-    assert result == "resting"
+@pytest.mark.parametrize("order", [
+    {"status": "resting", "fill_count_fp": "0.00"},
+    {"status": "resting", "fill_count_fp": "4.00"},
+    {"order_id": "o7", "status": "resting", "fill_count_fp": "0.004"},
+    {"order_id": "o7", "client_order_id": "never-sent", "fill_count": "4.00"},
+])
+def test_unclaimed_exit_cannot_create_a_sale_or_install_an_arbitrary_order(tmp_path, order):
+    result, row, logs = _reconcile_fill(tmp_path, order)
+    assert result == "none"
     assert row == ("open", 10, None, None) and logs == []
 
 
-def test_a_partial_fill_without_an_order_id_still_books_the_sold_part(tmp_path):
-    result, row, logs = _reconcile_fill(tmp_path, {"status": "resting", "fill_count_fp": "4.00"})
-    assert result == "partial"
-    assert row == ("open", 6, None, None)
-    assert [l.quantity for l in logs] == [4]
-
-
-def test_a_sub_cent_fill_still_tracks_the_resting_exit(tmp_path):
-    # 0.004 rounds to 0 sold, but the order rests: its id must be kept so a later
-    # fill is booked instead of being settled a second time.
-    result, row, logs = _reconcile_fill(
-        tmp_path, {"order_id": "o7", "status": "resting", "fill_count_fp": "0.004"})
-    assert result == "partial"
-    assert row == ("open", 10, "o7", 0.004) and logs == []
-
-
-def test_a_partly_filled_exit_starts_with_zero_read_failures(tmp_path):
+def test_unexplained_prior_read_failures_block_a_new_sell(tmp_path):
     async def go():
         db = await _db(tmp_path, exit_order=None)
         async with aiosqlite.connect(db.db_path) as conn:
@@ -420,7 +510,7 @@ def test_a_partly_filled_exit_starts_with_zero_read_failures(tmp_path):
             cur = await conn.execute("SELECT exit_order_id, exit_order_read_failures "
                                      "FROM positions WHERE market_id = 'RX-1'")
             return await cur.fetchone()
-    assert asyncio.run(go()) == ("o1", 0)
+    assert asyncio.run(go()) == (None, 2)
 
 
 def test_a_partial_ioc_exit_under_a_halt_stores_no_resting_id(tmp_path):
@@ -433,7 +523,7 @@ def test_a_partial_ioc_exit_under_a_halt_stores_no_resting_id(tmp_path):
         return await _row(db), await db.get_all_trade_logs()
     row, logs = asyncio.run(go())
     assert row == ("open", 6, None, None)
-    assert [l.quantity for l in logs] == [4]
+    assert [trade.quantity for trade in logs] == [4]
 
 
 def test_one_crashing_reconcile_does_not_stop_the_others_or_the_exit_pass(tmp_path):

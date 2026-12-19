@@ -5,9 +5,13 @@ Database manager for the Kalshi trading system.
 import aiosqlite
 from dataclasses import dataclass, asdict
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Optional, List, Dict
 
 from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin
+from kalshi_toolbox.utils.entry_receipts import EntryReceipt
+from kalshi_toolbox.utils.exit_receipts import ExitIntent, ExitReceipt, contracts, validate_delta
+from kalshi_toolbox.utils.exit_fills import SaleFill, check_fills, persist_fills
 
 
 @dataclass
@@ -47,6 +51,7 @@ class Position:
     exit_order_id: Optional[str] = None  # exit sell resting on the book, reconciled each cycle
     exit_order_filled: Optional[float] = None  # its fill count already recorded
     exit_order_read_failures: Optional[int] = None  # consecutive unreadable reads of it
+    exit_request_id: Optional[str] = None  # latest durable attempt, retained across refusal
 
 @dataclass
 class TradeLog:
@@ -85,7 +90,7 @@ class DatabaseManager(TradingLoggerMixin):
     def __init__(self, db_path: str = "trading_system.db"):
         """Initialize database connection."""
         self.db_path = db_path
-        self.logger.info("Initializing database manager", db_path=db_path)
+        self.logger.info("Initializing database manager")
 
     async def initialize(self) -> None:
         """Initialize database schema and run migrations."""
@@ -95,8 +100,8 @@ class DatabaseManager(TradingLoggerMixin):
         os.makedirs(db_dir, exist_ok=True)
 
         async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("BEGIN IMMEDIATE")
             await self._create_tables(db)
-            await self._run_migrations(db)
             await db.commit()
         self.logger.info("Database initialized successfully")
 
@@ -138,9 +143,87 @@ class DatabaseManager(TradingLoggerMixin):
                 exit_order_id TEXT,
                 exit_order_filled REAL,
                 exit_order_read_failures INTEGER,
+                exit_request_id TEXT,
                 UNIQUE(market_id, side)
             )
         """)
+
+        # The first directional preview per market is only a proposal. It
+        # cannot become a holding, a broker receipt or a realized return.
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS entry_previews (
+                market_id TEXT PRIMARY KEY NOT NULL,
+                side TEXT NOT NULL CHECK (side IN ('YES','NO')),
+                intended_count INTEGER NOT NULL CHECK (intended_count > 0),
+                limit_price TEXT NOT NULL,
+                observed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        # Keep the request ID before the external call. These records survive
+        # a later replacement of the one-row-per-market positions cache.
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS entry_receipts (
+                position_id INTEGER PRIMARY KEY,
+                client_order_id TEXT NOT NULL UNIQUE,
+                market_id TEXT NOT NULL,
+                side TEXT NOT NULL,
+                requested_count INTEGER NOT NULL,
+                limit_cents INTEGER NOT NULL,
+                state TEXT NOT NULL CHECK (state IN
+                    ('pending', 'review', 'rejected', 'unfilled', 'partial', 'filled')),
+                order_id TEXT UNIQUE,
+                fill_count TEXT,
+                average_price TEXT,
+                average_fee TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        # Request rows outlive the replaceable position cache. A later
+        # acknowledgement cannot erase the original amount, limit or basis.
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS exit_receipts (
+                client_order_id TEXT PRIMARY KEY NOT NULL,
+                position_id INTEGER NOT NULL,
+                market_id TEXT NOT NULL,
+                side TEXT NOT NULL CHECK (side IN ('YES','NO')),
+                entry_time TEXT NOT NULL,
+                entry_price REAL NOT NULL,
+                starting_quantity TEXT NOT NULL,
+                requested_count TEXT NOT NULL,
+                limit_cents INTEGER NOT NULL CHECK (limit_cents BETWEEN 1 AND 99),
+                state TEXT NOT NULL CHECK (state IN ('pending','resting','terminal','rejected')),
+                order_id TEXT UNIQUE,
+                ioc INTEGER CHECK (ioc IN (0,1)),
+                filled TEXT NOT NULL DEFAULT '0',
+                remaining TEXT,
+                proceeds TEXT NOT NULL DEFAULT '0',
+                fees TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        await db.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS one_active_exit_per_market
+                ON exit_receipts (market_id) WHERE state IN ('pending','resting')
+        """)
+
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS exit_fills (
+                fill_id TEXT PRIMARY KEY NOT NULL,
+                client_order_id TEXT NOT NULL,
+                order_id TEXT NOT NULL,
+                trade_id TEXT NOT NULL,
+                created TEXT NOT NULL,
+                quantity TEXT NOT NULL,
+                price TEXT NOT NULL,
+                fee TEXT NOT NULL,
+                is_taker INTEGER NOT NULL CHECK (is_taker IN (0,1))
+            )
+        """)
+        await db.execute("CREATE INDEX IF NOT EXISTS exit_fill_request ON exit_fills(client_order_id)")
 
         await db.execute("""
             CREATE TABLE IF NOT EXISTS trade_logs (
@@ -245,7 +328,7 @@ class DatabaseManager(TradingLoggerMixin):
                 self.logger.info("Added target_confidence_change column to positions table")
 
             for col, typ in (("exit_order_id", "TEXT"), ("exit_order_filled", "REAL"),
-                             ("exit_order_read_failures", "INTEGER")):
+                             ("exit_order_read_failures", "INTEGER"), ("exit_request_id", "TEXT")):
                 if col not in column_names:
                     await db.execute(f"ALTER TABLE positions ADD COLUMN {col} {typ}")
                     self.logger.info(f"Added {col} column to positions table")
@@ -261,8 +344,9 @@ class DatabaseManager(TradingLoggerMixin):
                 
             await db.commit()
             
-        except Exception as e:
-            self.logger.error(f"Error running migrations: {e}")
+        except Exception:
+            self.logger.error("Error running migrations")
+            raise
 
     async def upsert_markets(self, markets: List[Market]):
         """
@@ -406,42 +490,184 @@ class DatabaseManager(TradingLoggerMixin):
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("""
                 UPDATE positions SET status = ? WHERE id = ?
+                AND NOT EXISTS (SELECT 1 FROM exit_receipts r
+                    WHERE r.position_id = positions.id AND r.state IN ('pending','resting'))
             """, (status, position_id))
             await db.commit()
-            self.logger.info(f"Updated position {position_id} status to {status}.")
+
+
+    @staticmethod
+    def _exit_precondition(position_id: int, expected: Optional[Position]) -> tuple[str, tuple]:
+        """Compare the receipt's original position in the UPDATE that acquires the write lock."""
+        if expected is None:
+            return "id = ?", (position_id,)
+        if expected.id != position_id or expected.status != "open":
+            raise ValueError("invalid exit snapshot")
+        return (
+            "id = ? AND status = 'open' AND market_id = ? AND side = ? AND live = ? "
+            "AND entry_price = ? AND timestamp = ? AND quantity = ? "
+            "AND exit_order_id IS ? AND exit_order_filled IS ? "
+            "AND exit_order_read_failures IS ? AND exit_request_id IS ?",
+            (position_id, expected.market_id, expected.side, expected.live,
+             expected.entry_price, expected.timestamp.isoformat(), expected.quantity,
+             expected.exit_order_id, expected.exit_order_filled, expected.exit_order_read_failures,
+             expected.exit_request_id),
+        )
+
+    async def begin_exit(self, position: Position, intent: ExitIntent) -> bool:
+        """Claim a snapshot and the exact proposed order before any dispatch."""
+        pending = intent.pending(position)
+        where, params = self._exit_precondition(position.id, position)
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("BEGIN IMMEDIATE")
+            result = await db.execute(f"""
+                UPDATE positions SET exit_request_id = ?, exit_order_id = ?,
+                    exit_order_read_failures = 0
+                WHERE {where}
+                  AND NOT EXISTS (SELECT 1 FROM positions p
+                    WHERE p.market_id = positions.market_id AND p.id != positions.id
+                      AND (p.status IN ('open','pending') OR p.exit_order_id IS NOT NULL))
+                  AND NOT EXISTS (SELECT 1 FROM entry_receipts
+                    WHERE client_order_id = ? OR (position_id = positions.id
+                      AND state NOT IN ('filled','partial')))
+                  AND (exit_request_id IS NULL OR EXISTS (SELECT 1 FROM exit_receipts
+                    WHERE client_order_id = positions.exit_request_id
+                      AND position_id = positions.id AND state IN ('terminal','rejected')))
+            """, (intent.client_id, pending.exit_order_id, *params, intent.client_id))
+            if result.rowcount != 1:
+                return False
+            await db.execute("""
+                INSERT INTO exit_receipts (client_order_id, position_id, market_id, side,
+                    entry_time, entry_price, starting_quantity, requested_count, limit_cents, state)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+            """, (intent.client_id, position.id, position.market_id, position.side,
+                  position.timestamp.isoformat(), position.entry_price, str(position.quantity),
+                  str(intent.requested), intent.limit_cents))
+            await db.commit()
+            return True
+
+    async def get_exit_receipt(self, client_id: str) -> Optional[Dict]:
+        """Read the saved terms of one local exit request without changing state."""
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT * FROM exit_receipts WHERE client_order_id = ?", (client_id,)
+            )
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+    async def finish_exit(self, position: Position, intent: ExitIntent, receipt: ExitReceipt,
+                          reason: str = "sell", *, fills: Optional[tuple[SaleFill, ...]] = None) -> bool:
+        """Commit verified cumulative amounts, the sold increment and position together."""
+        where, params = self._exit_precondition(position.id, position)
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            await db.execute("BEGIN IMMEDIATE")
+            cursor = await db.execute("SELECT * FROM exit_receipts WHERE client_order_id = ?",
+                                      (intent.client_id,))
+            row = await cursor.fetchone()
+            if row is None or row["state"] not in ("pending", "resting"):
+                return False
+            sold, proceeds = validate_delta(position, dict(row), intent, receipt)
+            if fills is None:
+                if row["state"] != "pending":
+                    raise ValueError("missing fills for a previously acknowledged order")
+            else:
+                check_fills(dict(row), fills, receipt)
+                await persist_fills(db, intent.client_id, fills)
+            remaining = Decimal(str(position.quantity)) - sold
+            stored_qty = contracts(remaining or position.quantity)
+            active = receipt.state == "resting"
+            updated = await db.execute(f"""
+                UPDATE positions SET status = ?, quantity = ?, exit_order_id = ?,
+                    exit_order_filled = ?, exit_order_read_failures = 0
+                WHERE {where} AND NOT EXISTS (
+                    SELECT 1 FROM positions p WHERE p.id != positions.id AND p.exit_order_id = ?
+                ) AND NOT EXISTS (SELECT 1 FROM entry_receipts WHERE order_id = ?)
+            """, ("open" if remaining else "closed", float(stored_qty),
+                  receipt.order_id if active else None,
+                  float(receipt.filled) if active else None,
+                  *params, receipt.order_id, receipt.order_id))
+            if updated.rowcount != 1:
+                return False
+            result = await db.execute("""
+                UPDATE exit_receipts SET state = ?, order_id = ?, ioc = ?, filled = ?,
+                    remaining = ?, proceeds = ?, fees = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE client_order_id = ? AND state IN ('pending', 'resting')
+            """, (receipt.state, receipt.order_id, receipt.ioc, format(receipt.filled, "f"),
+                  format(receipt.remaining, "f"), format(receipt.proceeds, "f"),
+                  format(receipt.fees, "f") if receipt.fees is not None else None, intent.client_id))
+            if result.rowcount != 1:
+                return False
+            if sold:
+                label = reason if reason in ("stop_loss", "profit_take", "resting", "take_profit") else "sell"
+                if remaining and receipt.ioc:
+                    label = "partial IOC fill under risk halt"
+                elif remaining and receipt.state == "resting":
+                    label = f"partial fill ({label})"
+                await self._insert_trade(db, TradeLog(
+                    market_id=position.market_id, side=position.side, entry_price=position.entry_price,
+                    exit_price=float(proceeds / sold), quantity=float(sold),
+                    pnl=float(proceeds - Decimal(str(position.entry_price)) * sold),
+                    entry_timestamp=position.timestamp, exit_timestamp=datetime.now(),
+                    rationale=f"Gross sale, fees separate | EXIT: {label}", strategy=None,
+                ))
+            await db.commit()
+            return True
+
+    @staticmethod
+    async def _insert_trade(db: aiosqlite.Connection, trade: TradeLog) -> None:
+        values = asdict(trade)
+        values["entry_timestamp"] = trade.entry_timestamp.isoformat()
+        values["exit_timestamp"] = trade.exit_timestamp.isoformat()
+        await db.execute("""
+            INSERT INTO trade_logs (market_id, side, entry_price, exit_price, quantity, pnl,
+                                    entry_timestamp, exit_timestamp, rationale, strategy)
+            VALUES (:market_id, :side, :entry_price, :exit_price, :quantity, :pnl,
+                    :entry_timestamp, :exit_timestamp, :rationale, :strategy)
+        """, values)
 
     async def set_exit_order(self, position_id: int, order_id: Optional[str],
-                             filled: Optional[float], read_failures: int = 0):
-        """Store (or clear, with None) the exit sell resting for a position."""
+                             filled: Optional[float], read_failures: int = 0, *,
+                             expected: Optional[Position] = None) -> bool:
+        """Store or clear a resting exit. A stale snapshot cannot replace a newer one."""
+        where, params = self._exit_precondition(position_id, expected)
         async with aiosqlite.connect(self.db_path) as db:
-            await db.execute("UPDATE positions SET exit_order_id = ?, exit_order_filled = ?, "
-                             "exit_order_read_failures = ? WHERE id = ?",
-                             (order_id, filled, read_failures, position_id))
+            result = await db.execute(
+                "UPDATE positions SET exit_order_id = ?, exit_order_filled = ?, "
+                f"exit_order_read_failures = ? WHERE {where} "
+                "AND (exit_request_id IS NULL OR (exit_order_id IS ? AND exit_order_filled IS ?))",
+                (order_id, filled, read_failures, *params, order_id, filled),
+            )
             await db.commit()
+            return result.rowcount == 1
 
     async def record_partial_exit(self, position_id: int, trade_log: TradeLog, remaining: float,
-                                  **columns):
+                                  *, expected: Optional[Position] = None, **columns) -> bool:
         """Log the sold part of a position and shrink it to what remains, in one transaction.
 
         ``columns`` (status, exit_order_id, exit_order_filled, exit_order_read_failures)
-        are set in the same update.
+        are set in the same update. When another worker has already changed
+        the expected row, return False without writing a trade log.
         """
         if set(columns) - {"status", "exit_order_id", "exit_order_filled",
                            "exit_order_read_failures"}:
             raise ValueError(f"record_partial_exit cannot set {sorted(columns)}")
-        trade_dict = asdict(trade_log)
-        trade_dict['entry_timestamp'] = trade_log.entry_timestamp.isoformat()
-        trade_dict['exit_timestamp'] = trade_log.exit_timestamp.isoformat()
+        where, params = self._exit_precondition(position_id, expected)
         async with aiosqlite.connect(self.db_path) as db:
-            await db.execute("""
-                INSERT INTO trade_logs (market_id, side, entry_price, exit_price, quantity, pnl, entry_timestamp, exit_timestamp, rationale, strategy)
-                VALUES (:market_id, :side, :entry_price, :exit_price, :quantity, :pnl, :entry_timestamp, :exit_timestamp, :rationale, :strategy)
-            """, trade_dict)
+            # Active ledgered exits must commit through finish_exit.
+            where += (" AND NOT EXISTS (SELECT 1 FROM exit_receipts r "
+                      "WHERE r.position_id = positions.id AND r.state IN ('pending','resting'))")
             sets = "".join(f", {c} = ?" for c in columns)
-            await db.execute(f"UPDATE positions SET quantity = ?{sets} WHERE id = ?",
-                             (remaining, *columns.values(), position_id))
+            result = await db.execute(f"UPDATE positions SET quantity = ?{sets} WHERE {where}",
+                                      (remaining, *columns.values(), *params))
+            if result.rowcount != 1:
+                await db.rollback()
+                return False
+            await self._insert_trade(db, trade_log)
             await db.commit()
-            self.logger.info(f"Partial exit for position {position_id}: {remaining} left open.")
+            self.logger.info("Recorded position update and sale together.")
+            return True
 
     async def get_position_by_market_id(self, market_id: str) -> Optional[Position]:
         """
@@ -494,17 +720,10 @@ class DatabaseManager(TradingLoggerMixin):
         Args:
             trade_log: The trade log to add.
         """
-        trade_dict = asdict(trade_log)
-        trade_dict['entry_timestamp'] = trade_log.entry_timestamp.isoformat()
-        trade_dict['exit_timestamp'] = trade_log.exit_timestamp.isoformat()
-        
         async with aiosqlite.connect(self.db_path) as db:
-            await db.execute("""
-                INSERT INTO trade_logs (market_id, side, entry_price, exit_price, quantity, pnl, entry_timestamp, exit_timestamp, rationale, strategy)
-                VALUES (:market_id, :side, :entry_price, :exit_price, :quantity, :pnl, :entry_timestamp, :exit_timestamp, :rationale, :strategy)
-            """, trade_dict)
+            await self._insert_trade(db, trade_log)
             await db.commit()
-            self.logger.info(f"Added trade log for market {trade_log.market_id}.")
+            self.logger.info("Added trade log.")
 
     async def get_performance_by_strategy(self) -> Dict[str, Dict]:
         """
@@ -654,8 +873,8 @@ class DatabaseManager(TradingLoggerMixin):
                 """, query_dict)
                 await db.commit()
                 
-        except Exception as e:
-            self.logger.error(f"Error logging LLM query: {e}")
+        except Exception:
+            self.logger.error("Error logging LLM query")
 
     async def get_llm_queries(
         self, 
@@ -840,8 +1059,8 @@ class DatabaseManager(TradingLoggerMixin):
                         analysis_count = analysis_count + 1
                 """, (date, cost))
                 await db.commit()
-        except Exception as e:
-            self.logger.error(f"Failed to upsert daily cost: {e}")
+        except Exception:
+            self.logger.error("Failed to upsert daily cost")
 
     async def get_market_analysis_count_today(self, market_id: str) -> int:
         """Get number of times market was analyzed today."""
@@ -875,6 +1094,91 @@ class DatabaseManager(TradingLoggerMixin):
                 logs.append(TradeLog(**log_dict))
             return logs
 
+    async def record_entry_preview(self, position: Position) -> bool:
+        """Keep one fresh proposal per market without claiming a position."""
+        from kalshi_toolbox.utils.order_evidence import identifier
+
+        if (
+            position.live is not False or position.status != "open"
+            or any(field is not None for field in (
+                position.id, position.exit_order_id, position.exit_request_id,
+                position.exit_order_filled, position.exit_order_read_failures,
+            ))
+            or position.side not in ("YES", "NO")
+            or type(position.quantity) is not int or not 0 < position.quantity < 2**63
+            or type(position.entry_price) not in (int, float) or not 0 < position.entry_price < 1
+        ):
+            return False
+        try:
+            market = identifier(position.market_id)
+        except ValueError:
+            return False
+        terms = (market, position.side, position.quantity, str(position.entry_price), market)
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute("""
+                INSERT INTO entry_previews (market_id, side, intended_count, limit_price)
+                SELECT ?, ?, ?, ? WHERE NOT EXISTS (
+                    SELECT 1 FROM positions WHERE market_id = ? AND status != 'voided'
+                )
+                ON CONFLICT(market_id) DO NOTHING
+            """, terms)
+            await db.commit()
+            return cursor.rowcount == 1
+
+    async def begin_entry(self, position: Position, client_order_id: str, limit_cents: int) -> bool:
+        """Claim the exact open row once, before sending a live IOC buy."""
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute("""
+                INSERT OR IGNORE INTO entry_receipts
+                    (position_id, client_order_id, market_id, side, requested_count, limit_cents, state)
+                SELECT id, ?, market_id, side, quantity, ?, 'pending'
+                FROM positions WHERE id = ? AND market_id = ? AND side = ?
+                    AND live = 0 AND status = 'open' AND quantity = ? AND entry_price = ?
+            """, (client_order_id, limit_cents, position.id, position.market_id,
+                  position.side, position.quantity, position.entry_price))
+            await db.commit()
+            return cursor.rowcount == 1
+
+    async def finish_entry(self, position_id: int, client_order_id: str, receipt: EntryReceipt) -> None:
+        """Commit the receipt and actual fill together. Unknown results stay blocked."""
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute("""
+                UPDATE entry_receipts
+                SET state = ?, order_id = ?, fill_count = ?, average_price = ?,
+                    average_fee = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE position_id = ? AND client_order_id = ? AND state = 'pending'
+            """, (receipt.state, receipt.order_id, receipt.fill_count, receipt.average_price,
+                  receipt.average_fee, position_id, client_order_id))
+            if cursor.rowcount != 1:
+                raise RuntimeError("Entry receipt is missing or has already changed")
+            if receipt.state in ("filled", "partial"):
+                cursor = await db.execute("""
+                    UPDATE positions SET live = 1, quantity = ?, entry_price = ?
+                    WHERE id = ? AND live = 0 AND status = 'open'
+                      AND EXISTS (
+                        SELECT 1 FROM entry_receipts r WHERE r.position_id = positions.id
+                        AND r.market_id = positions.market_id AND r.side = positions.side
+                        AND r.requested_count = positions.quantity
+                      )
+                """, (receipt.fill_count, receipt.average_price, position_id))
+                if cursor.rowcount != 1:
+                    raise RuntimeError("Entry position changed while awaiting confirmation")
+            await db.commit()
+
+    async def void_stale_entry(self, position_id: int) -> bool:
+        """A flat snapshot alone cannot resolve an interrupted order submission."""
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute("""
+                UPDATE positions SET status = 'voided'
+                WHERE id = ? AND live = 0 AND status = 'open'
+                AND NOT EXISTS (
+                    SELECT 1 FROM entry_receipts
+                    WHERE position_id = ? AND state NOT IN ('unfilled', 'rejected')
+                )
+            """, (position_id, position_id))
+            await db.commit()
+            return cursor.rowcount == 1
+
     async def update_position_to_live(self, position_id: int, entry_price: float):
         """
         Updates the status and entry price of a position after it has been executed.
@@ -902,12 +1206,22 @@ class DatabaseManager(TradingLoggerMixin):
         Returns:
             The ID of the newly inserted position, or None if a position already exists.
         """
-        existing_position = await self.get_position_by_market_and_side(position.market_id, position.side)
-        if existing_position:
-            self.logger.warning(f"Position already exists for market {position.market_id} and side {position.side}.")
-            return None
-
         async with aiosqlite.connect(self.db_path) as db:
+            # Serialize the existence check with replacement. Two callers must
+            # never receive distinct claims on the same open market and side.
+            await db.execute("BEGIN IMMEDIATE")
+            cursor = await db.execute("""
+                SELECT 1 FROM positions p WHERE p.market_id = ? AND p.side = ?
+                AND (p.status NOT IN ('closed', 'voided') OR p.exit_order_id IS NOT NULL OR EXISTS (
+                    SELECT 1 FROM exit_receipts e
+                    WHERE e.position_id = p.id AND e.state IN ('pending','resting')
+                ) OR EXISTS (
+                    SELECT 1 FROM entry_receipts r
+                    WHERE r.position_id = p.id AND r.state IN ('pending', 'review')
+                ))
+            """, (position.market_id, position.side))
+            if await cursor.fetchone():
+                return None
             position_dict = asdict(position)
             # aiosqlite does not support dataclasses with datetime objects
             position_dict['timestamp'] = position.timestamp.isoformat()
@@ -916,7 +1230,6 @@ class DatabaseManager(TradingLoggerMixin):
                 INSERT OR REPLACE INTO positions (market_id, side, entry_price, quantity, timestamp, rationale, confidence, live, status, strategy, stop_loss_price, take_profit_price, max_hold_hours, target_confidence_change)
                 VALUES (:market_id, :side, :entry_price, :quantity, :timestamp, :rationale, :confidence, :live, :status, :strategy, :stop_loss_price, :take_profit_price, :max_hold_hours, :target_confidence_change)
             """, position_dict)
-            await db.commit()
             
             # Set has_position to True for the market
             await db.execute("UPDATE markets SET has_position = 1 WHERE market_id = ?", (position.market_id,))

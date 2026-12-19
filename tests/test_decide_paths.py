@@ -33,8 +33,8 @@ def _market(yes=0.60, no=0.40, volume=600, days=3.0, category="Politics", mid="K
                   category=category, status="active", last_updated=datetime.now())
 
 
-def _decision(side="YES", conf=0.85, action="BUY"):
-    return SimpleNamespace(action=action, side=side, confidence=conf, limit_price=60,
+def _decision(side="YES", conf=0.85, action="BUY", limit=99):
+    return SimpleNamespace(action=action, side=side, confidence=conf, limit_price=limit,
                            reasoning="because")
 
 
@@ -50,7 +50,9 @@ class Db:
 class Kalshi:
     def __init__(self, balance_cents=100_000):
         self.get_balance = AsyncMock(return_value={"balance": balance_cents})
-        self.get_market = AsyncMock(return_value={"market": {"rules": "r"}})
+        self.get_market = AsyncMock(return_value={
+            "market": {"ticker": "KXT-1", "status": "active", "rules": "r"}
+        })
         self.place_order = AsyncMock(side_effect=AssertionError("decide.py must not place orders"))
         self.cancel_order = AsyncMock(side_effect=AssertionError("decide.py must not cancel"))
 
@@ -106,6 +108,21 @@ def test_just_under_budget_and_count_still_proceeds():
     db = Db(daily_cost=T.daily_ai_budget - 0.01, count=T.max_analyses_per_market_per_day - 1)
     pos, *_ = _run(_market(), _decision(), db=db)
     assert pos is not None
+
+
+@pytest.mark.parametrize("update", [
+    {"ticker": "OTHER"}, {"ticker": None}, {"status": "closed"}, {"status": None},
+    {"rules": "  "}, {"rules": None, "rules_secondary": "supplement only"},
+    {"rules": {"unsupported": "format"}}, {"rules_secondary": ["no"]},
+])
+@pytest.mark.parametrize("days", [0.25, 3])
+def test_missing_current_market_or_rules_skips_before_spend(update, days):
+    k = Kalshi()
+    k.get_market.return_value["market"].update(update)
+    pos, _, xai, _ = _run(_market(yes=0.90, no=0.10, days=days), _decision(conf=0.99), kalshi=k)
+    assert pos is None
+    xai.search.assert_not_awaited()
+    xai.get_trading_decision.assert_not_awaited()
 
 
 def test_volume_below_ai_threshold_is_skipped_at_the_boundary():
@@ -251,11 +268,10 @@ def _near(yes=0.92, no=0.08, hours=6.0):
 
 
 def test_high_confidence_yes_is_priced_at_the_yes_price_with_3_percent_sizing():
-    m = _near(yes=0.92)
-    pos, db, xai, _ = _run(m, _decision("YES", 0.96))
-    assert (pos.side, pos.entry_price, pos.live) == ("YES", 0.92, False)
-    # $1000 balance: 3% x (1 + 0.04) = $31.20 -> 33 contracts at 0.92
-    assert pos.quantity == 33
+    m = _near(yes=0.90, no=0.10)
+    pos, db, xai, _ = _run(m, _decision("YES", 0.99, limit=90))
+    assert (pos.side, pos.entry_price, pos.live) == ("YES", 0.90, False)
+    assert pos.quantity == 36  # $1,000 x 3% x 1.09 / $0.90
     assert "BUY" in _actions(db)
     assert xai.get_trading_decision.await_count == 1        # no second LLM call
 
@@ -282,13 +298,13 @@ def test_near_expiry_branch_needs_the_market_odds_and_the_window():
 
 
 def test_high_confidence_branch_honours_position_limits():
-    pos, db, xai, _ = _run(_near(yes=0.92), _decision("YES", 0.96), limits=(False, "max positions"))
+    pos, db, xai, _ = _run(_near(yes=0.90), _decision("YES", 0.99), limits=(False, "max positions"))
     assert pos is None and "POSITION_LIMITS" in _actions(db)
     assert xai.get_trading_decision.await_count == 1
 
 
 def test_high_confidence_branch_honours_cash_reserves():
-    pos, db, *_ = _run(_near(yes=0.92), _decision("YES", 0.96), cash=(False, "reserve"))
+    pos, db, *_ = _run(_near(yes=0.90), _decision("YES", 0.99), cash=(False, "reserve"))
     assert pos is None and "CASH_RESERVES" in _actions(db)
 
 
@@ -299,8 +315,36 @@ def test_high_confidence_branch_refuses_confidence_at_or_below_the_yes_price():
 
 def test_expired_market_does_not_create_a_position():
     m = _market(yes=0.95, no=0.05, days=-2 / 24)
-    pos, *_ = _run(m, _decision("YES", 0.97))
+    pos, _, xai, _ = _run(m, _decision("YES", 0.97))
     assert pos is None
+    xai.get_trading_decision.assert_not_awaited()
+
+
+@pytest.mark.parametrize("action", ["SKIP", "SELL", "HOLD"])
+def test_near_expiry_non_buy_with_high_yes_probability_creates_nothing(action):
+    pos, db, xai, _ = _run(_near(yes=0.90), _decision("YES", 0.99, action=action))
+    assert pos is None and "BUY" not in _actions(db)
+    assert xai.get_trading_decision.await_count == 1
+
+
+@pytest.mark.parametrize("limit", [None, 0, 59, 59.9, True, "60", 100])
+def test_unknown_or_too_low_limits_do_not_create_positions(limit):
+    for market in (_market(), _near(yes=0.90)):
+        pos, _, _, _ = _run(market, _decision("YES", 0.99, limit=limit))
+        assert pos is None
+
+
+def test_high_confidence_cannot_bypass_the_net_fee_requirement():
+    pos, db, *_ = _run(_near(yes=0.92), _decision("YES", 0.96))
+    assert pos is None and "EDGE_FILTERED" in _actions(db)
+
+
+def test_neither_path_sends_balance_to_model():
+    for market in (_market(), _near(yes=0.90)):
+        _, _, xai, _ = _run(market, _decision("YES", 0.99))
+        kw = xai.get_trading_decision.await_args.kwargs
+        assert kw["portfolio_data"] == {}
+        assert kw["market_data"]["rules"] == "r"
 
 
 # ---- sizing ----------------------------------------------------------------------

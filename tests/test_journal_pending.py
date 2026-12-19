@@ -8,7 +8,7 @@ corpus, or hide a real settlement on its ticker. Pure, in-memory fixtures.
 from kalshi_toolbox.agent.edge import edge_report
 from kalshi_toolbox.agent.journal import reconcile_fills
 from kalshi_toolbox.agent.learnings import calibration_table, edge_breakdown, reconcile_outcomes
-from kalshi_toolbox.agent.pending import _resolve_one
+from kalshi_toolbox.agent.pending import apply_receipt
 from kalshi_toolbox.agent.policy import build_settled_records
 
 
@@ -61,6 +61,11 @@ def test_reconcile_fills_leaves_a_pending_record_untouched():
 
 def test_fractional_count_with_partial_fill_stays_pending():
     rec = dict(_rec("KXP-1", pending=True), count=2.5)
-    found = {"status": "resting", "fill_count_fp": "2.20", "order_id": "oid"}
-    out, change = _resolve_one(rec, found)
+    found = {"status": "resting", "fill_count_fp": "2.20", "order_id": "oid",
+             "ticker": "KXP-1", "client_order_id": "c-1", "outcome_side": "no",
+             "no_price_dollars": "0.9000", "initial_count_fp": "2.50",
+             "maker_fill_cost_dollars": "0.0000", "taker_fill_cost_dollars": "1.9800"}
+    out, change = apply_receipt(rec, found)
     assert out is rec and change == ""
+    resolved, _ = apply_receipt(rec, dict(found, status="canceled"))
+    assert resolved["count"] == 2.2 and resolved["original_count"] == 2.5

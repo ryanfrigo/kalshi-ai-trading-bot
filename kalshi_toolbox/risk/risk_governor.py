@@ -1,13 +1,8 @@
-"""Risk governor — the realized-P&L kill switch.
+"""Risk governor for account equity, including marked positions.
 
-The repo defines ``max_daily_loss_pct`` and ``max_drawdown`` in settings but
-enforces them *nowhere* in the order path. This module closes that gap. It is
-deliberately small, pure where possible, and has no dependency on the trading
-strategy so it can wrap any execution path.
-
-Equity model: total equity = available cash + portfolio (position) value, both
-read from Kalshi's ``/portfolio/balance`` response (``balance`` and
-``portfolio_value``, in cents). The governor persists a start-of-day baseline
+Equity is available cash plus portfolio value, both
+read from Kalshi's ``/portfolio/balance`` response and converted to whole
+cents. The governor persists a start-of-day baseline
 and a rolling peak to a local JSON file, then evaluates two limits plus an
 owner-operated manual halt:
 
@@ -22,12 +17,17 @@ the position held on that side) under a halt caused only by DAILY_LOSS/DRAWDOWN.
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
+
+from kalshi_toolbox.utils.balances import balance_cents
+from kalshi_toolbox.utils.records import RecordError, writer_lock
 
 # Anchored to the repo root (kalshi_toolbox/risk/ -> repo), not the cwd: a process started
 # from anywhere must read the same baseline and the same kill switch.
@@ -54,6 +54,20 @@ def _env_runtime_dir() -> Optional[Path]:
 def resolve_state_path() -> Path:
     d = _env_runtime_dir()
     return d / "risk_governor_state.json" if d else Path(DEFAULT_STATE_PATH)
+
+
+def runtime_file(default: str, override: str | None = None) -> Path:
+    """Keep agent state beside the governor across working directories.
+
+    The old data/runtime/... constants still select the default. Explicit
+    custom paths (including replay's isolated files) remain caller-controlled.
+    """
+    if override and override != default:
+        return Path(override)
+    directory = resolve_state_path().parent
+    if directory.is_symlink() and not directory.is_dir():
+        raise RiskStateCorrupt("The runtime directory link is broken")
+    return directory / Path(default).name
 
 
 def resolve_halt_flag_path() -> Path:
@@ -123,12 +137,14 @@ def evaluate_risk(
 ) -> GovernorDecision:
     """Pure limit check. Boundaries are inclusive (exactly at the limit halts)."""
     reasons: List[str] = []
-    if sod > 0 and current <= sod * (1.0 - max_daily_loss_pct / 100.0):
+    if not _valid_limits(max_daily_loss_pct, max_drawdown_pct):
+        return GovernorDecision(True, ["INVALID_LIMITS: verify risk percentages"], current, sod, peak)
+    if sod > 0 and (sod - current) * 100 >= sod * Decimal(str(max_daily_loss_pct)):
         down = (sod - current) / sod * 100.0
         reasons.append(
             f"DAILY_LOSS: down {down:.1f}% from start-of-day (limit {max_daily_loss_pct:.0f}%)"
         )
-    if peak > 0 and current <= peak * (1.0 - max_drawdown_pct / 100.0):
+    if peak > 0 and (peak - current) * 100 >= peak * Decimal(str(max_drawdown_pct)):
         down = (peak - current) / peak * 100.0
         reasons.append(
             f"DRAWDOWN: down {down:.1f}% from peak (limit {max_drawdown_pct:.0f}%)"
@@ -167,25 +183,28 @@ def roll_state(prev: Optional[Dict], current: int, today: str) -> Dict:
 def equity_cents_from_balance(bal: Dict) -> int:
     """Cash + portfolio value, or 0 when either is missing: part of a balance is not
     an equity, and a baseline saved from it would loosen the daily limit all day."""
-    if bal.get("balance") is None or bal.get("portfolio_value") is None:
+    try:
+        return sum(balance_cents(bal))
+    except ValueError:
         return 0
-    return int(bal["balance"]) + int(bal["portfolio_value"])
 
 
 def _valid_state(state: object) -> bool:
     """True only for the shape ``roll_state`` relies on."""
     if not isinstance(state, dict) or not isinstance(state.get("date"), str):
         return False
-    for key in ("sod_equity_cents", "peak_equity_cents"):
-        value = state.get(key)
-        if isinstance(value, bool):
+    try:
+        if date.fromisoformat(state["date"]).isoformat() != state["date"]:
             return False
-        try:
-            if int(value) < 0:
-                return False
-        except (TypeError, ValueError, OverflowError):
-            return False
-    return True
+    except ValueError:
+        return False
+    sod = state.get("sod_equity_cents")
+    peak = state.get("peak_equity_cents")
+    return type(sod) is int and type(peak) is int and 0 <= sod <= peak
+
+
+def _valid_limits(*limits: float) -> bool:
+    return all(type(v) in (int, float) and 0 < v <= 100 and math.isfinite(v) for v in limits)
 
 
 DEFAULT_MAX_DAILY_LOSS_PCT = 5.0
@@ -193,16 +212,23 @@ DEFAULT_MAX_DRAWDOWN_PCT = 15.0
 
 
 def configured_limits() -> tuple:
-    """(daily-loss %, drawdown %) from settings; the defaults if settings cannot be read."""
-    daily, drawdown = DEFAULT_MAX_DAILY_LOSS_PCT, DEFAULT_MAX_DRAWDOWN_PCT
+    """Use zero as an invalid-limit sentinel when settings cannot be read.
+
+    A hard-coded fallback could loosen a stricter configured loss limit.
+    """
+    daily, drawdown = 0.0, 0.0
     try:
         from kalshi_toolbox.config import settings as _cfg
-        daily = float(_cfg.settings.trading.max_daily_loss_pct)
+        value = _cfg.settings.trading.max_daily_loss_pct
+        if _valid_limits(value):
+            daily = value
     except Exception:
         pass
     try:
         from kalshi_toolbox.config import settings as _cfg
-        drawdown = float(_cfg.max_drawdown) * 100.0
+        value = _cfg.max_drawdown
+        if _valid_limits(value) and value <= 1:
+            drawdown = float(Decimal(str(value)) * 100)
     except Exception:
         pass
     return daily, drawdown
@@ -234,10 +260,14 @@ class RiskGovernor:
         return self._clock().strftime("%Y-%m-%d")
 
     def load_state(self) -> Dict:
+        if self.state_path.is_symlink():
+            raise RiskStateCorrupt("Unexpected risk state link")
         try:
             raw = self.state_path.read_text()
         except FileNotFoundError:
             return {}  # first run: no baseline yet
+        except UnicodeError as exc:
+            raise RiskStateCorrupt("Unreadable risk state") from exc
         try:
             state = json.loads(raw)
         except ValueError as exc:
@@ -268,9 +298,16 @@ class RiskGovernor:
 
     # --- manual kill switch -------------------------------------------------
     def is_manually_halted(self) -> bool:
-        return self.halt_flag_path.exists()
+        # Broken links and unreadable flags are stops, too.
+        try:
+            self.halt_flag_path.lstat()
+        except FileNotFoundError:
+            return False
+        return True
 
     def trip_manual_halt(self, reason: str = "manual halt") -> None:
+        if self.halt_flag_path.is_symlink():
+            raise RiskStateCorrupt("Unexpected halt flag link")
         self.halt_flag_path.parent.mkdir(parents=True, exist_ok=True)
         self.halt_flag_path.write_text(reason)
 
@@ -291,8 +328,24 @@ class RiskGovernor:
         if current_equity_cents is None:
             current_equity_cents = await self.current_equity_cents()
 
+        # Never hold a filesystem lock over a network call or an await.
+        # An atomic rename alone cannot prevent two writers losing a peak.
+        if type(current_equity_cents) is not int:
+            current_equity_cents = 0
+        try:
+            with writer_lock(self.state_path):
+                return self._check_locked(current_equity_cents)
+        except RecordError:
+            return GovernorDecision(
+                True, ["STATE_CORRUPT: verify risk state location"], current_equity_cents, 0, 0
+            )
+
+    def _check_locked(self, current_equity_cents: int) -> GovernorDecision:
+        today = self._today()
         try:
             prev = self.load_state()
+            if prev and prev["date"] > today:
+                raise RiskStateCorrupt("Saved baseline is in the future")
         except RiskStateCorrupt:
             # Baselines are unknowable, so treat as halted and leave the file
             # as-is for the operator. Writing a fresh baseline here would
@@ -316,7 +369,12 @@ class RiskGovernor:
                 peak_equity_cents=int(prev.get("peak_equity_cents", 0)) if prev else 0,
             )
 
-        state = roll_state(prev, current_equity_cents, self._today())
+        if not _valid_limits(self.max_daily_loss_pct, self.max_drawdown_pct):
+            return GovernorDecision(
+                True, ["INVALID_LIMITS: verify risk percentages"], current_equity_cents,
+                prev.get("sod_equity_cents", 0), prev.get("peak_equity_cents", 0),
+            )
+        state = roll_state(prev, current_equity_cents, today)
         self.save_state(state)
 
         decision = evaluate_risk(
@@ -329,8 +387,10 @@ class RiskGovernor:
 
         if self.is_manually_halted():
             try:
+                if self.halt_flag_path.is_symlink():
+                    raise OSError("Unexpected halt flag link")
                 reason = self.halt_flag_path.read_text().strip() or "manual halt flag present"
-            except OSError:
+            except (OSError, UnicodeError):
                 reason = "manual halt flag present"
             decision.halted = True
             decision.reasons = [f"MANUAL_HALT: {reason}"] + decision.reasons

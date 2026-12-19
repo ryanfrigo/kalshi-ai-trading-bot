@@ -35,7 +35,7 @@ import math
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from kalshi_toolbox.agent.learnings import calibration_table
+from kalshi_toolbox.agent.learnings import calibration_table, unassigned_settlements
 
 # Below this many forward-settled trades, we refuse to assert edge — the sample
 # is too small to distinguish skill from variance. Matches the niche's central
@@ -303,7 +303,8 @@ def _verdict(forward_records: List[Dict[str, Any]]) -> str:
     )
 
 
-def edge_report(records: List[Dict[str, Any]], date: str) -> Dict[str, Any]:
+def edge_report(records: List[Dict[str, Any]], date: str, *,
+                settlements: Optional[List[dict]] = None) -> Dict[str, Any]:
     """Assemble the full edge harness into one honest, deterministic report.
 
     ``date`` MUST be passed in (the CLI passes today's ISO date) — this function
@@ -314,6 +315,10 @@ def edge_report(records: List[Dict[str, Any]], date: str) -> Dict[str, Any]:
     sample evidence of edge. Counts for suspect/unknown are surfaced so the
     leakage exposure is visible, never hidden. The calibration table is reused
     verbatim from ``learnings.calibration_table``.
+
+    Account consumers supply normalized settlements. Keep subset metrics
+    visible but withhold the verdict if only part of a settled journal can
+    be linked or a forward outcome lacks the newer position checks.
 
     Returns::
 
@@ -327,7 +332,22 @@ def edge_report(records: List[Dict[str, Any]], date: str) -> Dict[str, Any]:
     """
     split = forward_only(records)
     forward = split["forward"]
+    coverage = {}
+    verdict = _verdict(forward)
+    if settlements is not None:
+        missing = unassigned_settlements(records, settlements)
+        unchecked = sum(
+            row["outcome"].get("pnl_source") not in ("allocated_settlement", "position_match")
+            for row in forward
+        )
+        coverage = {"unassigned_settlements": missing, "unverified_outcomes": unchecked}
+        if missing or unchecked:
+            verdict = (
+                "ATTRIBUTION REVIEW REQUIRED. Verify unassigned buys and older outcomes. "
+                "The metrics describe only the scored journal sample."
+            )
     return {
+        **coverage,
         "date": date,
         "n_settled": len(_settled(records)),
         "n_forward": len(forward),
@@ -337,5 +357,5 @@ def edge_report(records: List[Dict[str, Any]], date: str) -> Dict[str, Any]:
         "log_loss": log_loss(forward),
         "calibration_table": calibration_table(forward),
         "edge_vs_book": edge_vs_book(forward),
-        "verdict": _verdict(forward),
+        "verdict": verdict,
     }

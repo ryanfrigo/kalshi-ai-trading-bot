@@ -10,8 +10,11 @@ config.json
 
 # Database files
 *.db
+*.db-*
 *.sqlite
+*.sqlite-*
 *.sqlite3
+*.sqlite3-*
 trading_system.db
 e2e_test_trading_system.db
 
@@ -194,6 +197,8 @@ graphify-out/
 
 # Runtime state, journals, corpus and paper-trading data: never commit
 /data/
+*.equity.csv
+*.review.html
 *.jsonl
 # ...but the shipped demo fixtures MUST travel with the repo (cli policy --demo).
 !tests/fixtures/demo_*.jsonl

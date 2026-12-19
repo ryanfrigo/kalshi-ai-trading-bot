@@ -55,3 +55,16 @@ def binary_market_payout_odds(market_probability: float, bet_yes: bool = True) -
     if bet_yes:
         return (1 - market_probability) / market_probability
     return market_probability / (1 - market_probability)
+
+
+def binary_kelly_fraction(prob_yes: float, price_yes: float, edge: float) -> float:
+    """Raw Kelly on the signaled side. A bad price or contradictory side earns zero."""
+    inputs = (prob_yes, price_yes, edge)
+    if any(isinstance(v, bool) or not isinstance(v, (float, int)) or not math.isfinite(v)
+           for v in inputs):
+        return 0.0
+    if not 0 < price_yes < 1 or not 0 <= prob_yes <= 1 or edge * (prob_yes - price_yes) <= 0:
+        return 0.0
+    yes = edge > 0
+    odds = binary_market_payout_odds(price_yes, bet_yes=yes)
+    return kelly_fraction(prob_yes if yes else 1 - prob_yes, odds)

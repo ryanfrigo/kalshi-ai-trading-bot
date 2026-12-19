@@ -1,27 +1,23 @@
-"""
-Edge-Based Filtering Module
+"""Screen candidate forecasts against the configured minimum after estimated fees.
 
-Minimum-edge filter for candidate trades.
-Provides consistent edge filtering across all trading strategies.
-
-Key Features:
-- 10% minimum edge requirement for trading
-- Adaptive edge thresholds based on confidence and risk
-- Edge calculation utilities for different position types
-- Filtering logic for market opportunities
+The comparison uses a reference quote and its complement. Execution still
+requires a fresh book, the actual side's ask, available size and risk checks.
 """
 
 from typing import Optional, Dict, Any, List
 from dataclasses import dataclass
+from decimal import Decimal
 import math
 
+import kalshi_toolbox.config.settings as config
 from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.utils.fees import taker_fee
 
 
 def _is_prob(x: Any) -> bool:
     """True only for a finite real number in [0, 1]. bool/None/str are not probabilities."""
     return (isinstance(x, (int, float)) and not isinstance(x, bool)
-            and math.isfinite(x) and 0.0 <= x <= 1.0)
+            and 0.0 <= x <= 1.0)
 
 
 @dataclass
@@ -33,21 +29,18 @@ class EdgeFilterResult:
     side: str  # "YES" or "NO"
     reason: str
     confidence_adjusted_edge: float
+    fee_per_contract: float = 0.0
+    net_edge: float = 0.0
 
 
 class EdgeFilter:
-    """
-    Centralized edge filtering.
-    
-    UPDATED: More aggressive thresholds to allow more trading opportunities.
-    """
-    
-    MIN_EDGE_REQUIREMENT = 0.04        # LOOSENED: 4% minimum edge (was 8%)
-    HIGH_CONFIDENCE_EDGE = 0.03        # LOOSENED: 3% edge for high confidence (was 6%)  
-    MEDIUM_CONFIDENCE_EDGE = 0.05      # LOOSENED: 5% edge for medium confidence (was 8%)
-    LOW_CONFIDENCE_EDGE = 0.08         # LOOSENED: 8% edge for low confidence (was 12%)
-    
-    # LOOSENED: Lower confidence floor for more opportunities
+    """The strictest applicable edge floor wins, irrespective of confidence."""
+
+    MIN_EDGE_REQUIREMENT = 0.04
+    HIGH_CONFIDENCE_EDGE = 0.03
+    MEDIUM_CONFIDENCE_EDGE = 0.05
+    LOW_CONFIDENCE_EDGE = 0.08
+
     # Never looser than settings (decide.py applies the same floor); max() so it can only tighten.
     MIN_CONFIDENCE_FOR_TRADE = max(0.35, settings.trading.min_confidence_to_trade)
     MAX_ACCEPTABLE_RISK = 0.6          # INCREASED: 60% max position risk (was 50%)
@@ -62,11 +55,28 @@ class EdgeFilter:
                                 side="NONE", reason=reason, confidence_adjusted_edge=0.0)
 
     @classmethod
+    def minimum_edge(cls, confidence: float) -> float:
+        if not _is_prob(confidence):
+            raise ValueError("Invalid confidence")
+        if confidence >= 0.8:
+            tier = cls.HIGH_CONFIDENCE_EDGE
+        elif confidence >= 0.6:
+            tier = cls.MEDIUM_CONFIDENCE_EDGE
+        else:
+            tier = cls.LOW_CONFIDENCE_EDGE
+        floors = (config.min_trade_edge, cls.MIN_EDGE_REQUIREMENT, tier)
+        if not all(_is_prob(floor) for floor in floors):
+            raise ValueError("Invalid minimum trade edge")
+        return max(floors)
+
+    @classmethod
     def calculate_edge(
         cls,
         ai_probability: float,
         market_probability: float,
-        confidence: Optional[float] = None
+        confidence: Optional[float] = None,
+        *,
+        contracts: int = 1,
     ) -> EdgeFilterResult:
         """
         Calculate edge and determine if it meets filtering criteria.
@@ -75,6 +85,7 @@ class EdgeFilter:
             ai_probability: AI predicted probability (0.0 to 1.0)
             market_probability: Current market price/probability (0.0 to 1.0)
             confidence: AI confidence level (0.0 to 1.0)
+            contracts: Order size for fee estimation. Use one if size is unknown.
             
         Returns:
             EdgeFilterResult with filtering decision and details
@@ -91,10 +102,25 @@ class EdgeFilter:
             return cls._rejected(f"No valid market quote (price {market_probability!r}): must be finite and strictly between 0 and 1")
         if not _is_prob(confidence):
             return cls._rejected(f"Invalid confidence {confidence!r}: must be finite and in [0, 1]")
+        if type(contracts) is not int or not 1 <= contracts <= 1_000_000:
+            return cls._rejected("Invalid whole contract count for fee estimation")
+        try:
+            required_edge = cls.minimum_edge(confidence)
+        except ValueError as exc:
+            return cls._rejected(str(exc))
+        floors = (cls.MIN_CONFIDENCE_FOR_TRADE, settings.trading.min_confidence_to_trade)
+        if not all(_is_prob(floor) for floor in floors):
+            return cls._rejected("Invalid minimum confidence")
+        required_confidence = max(floors)
         ai_probability = max(0.01, min(0.99, ai_probability))  # in-range AI 0/1 is only softened to 1%/99%
 
-        # Calculate raw edge (probability difference)
-        edge_magnitude = ai_probability - market_probability
+        # Preserve gross fields for callers. Compare the estimated net amount
+        # in whole-order units so dividing a rounded fee cannot shift a cutoff.
+        signed = Decimal(str(ai_probability)) - Decimal(str(market_probability))
+        fee = Decimal(str(taker_fee(contracts, market_probability)))
+        net_order = abs(signed) * contracts - fee
+        net_edge = float(net_order / contracts)
+        edge_magnitude = float(signed)
         edge_percentage = abs(edge_magnitude)
         
         # Determine position side based on edge direction
@@ -103,31 +129,16 @@ class EdgeFilter:
         else:
             side = "NO"   # AI thinks NO is underpriced (YES is overpriced)
         
-        # Confidence-adjusted edge thresholds
-        if confidence >= 0.8:
-            required_edge = cls.HIGH_CONFIDENCE_EDGE     # 8% for high confidence
-        elif confidence >= 0.6:
-            required_edge = cls.MEDIUM_CONFIDENCE_EDGE   # 10% for medium confidence
-        else:
-            required_edge = cls.LOW_CONFIDENCE_EDGE      # 15% for low confidence
-        
-        # Calculate confidence-adjusted edge
         confidence_adjusted_edge = edge_percentage * confidence
-        
-        # Check if edge meets requirements (use > instead of >= to avoid floating point precision issues)
-        passes_basic_edge = edge_percentage > (required_edge - 0.001)  # Allow tiny tolerance for floating point
-        passes_confidence = confidence >= cls.MIN_CONFIDENCE_FOR_TRADE
-        
-        # Generate filtering decision and reason
-        if not passes_confidence:
+        if confidence < required_confidence:
             passes_filter = False
-            reason = f"Confidence {confidence:.1%} below minimum {cls.MIN_CONFIDENCE_FOR_TRADE:.1%}"
-        elif not passes_basic_edge:
+            reason = f"Confidence {confidence:.1%} below minimum {required_confidence:.1%}"
+        elif net_order < Decimal(str(required_edge)) * contracts:
             passes_filter = False
-            reason = f"Edge {edge_percentage:.1%} below required {required_edge:.1%} for confidence {confidence:.1%}"
+            reason = f"Edge after estimated fee {net_edge:.3%} below required {required_edge:.1%}"
         else:
             passes_filter = True
-            reason = f"Meets requirements: {edge_percentage:.1%} edge, {confidence:.1%} confidence"
+            reason = f"Meets requirements with {net_edge:.3%} after estimated fee, {confidence:.1%} confidence"
         
         return EdgeFilterResult(
             passes_filter=passes_filter,
@@ -135,7 +146,9 @@ class EdgeFilter:
             edge_percentage=edge_percentage,
             side=side,
             reason=reason,
-            confidence_adjusted_edge=confidence_adjusted_edge
+            confidence_adjusted_edge=confidence_adjusted_edge,
+            fee_per_contract=float(fee / contracts),
+            net_edge=net_edge,
         )
     
     @classmethod
@@ -161,9 +174,11 @@ class EdgeFilter:
         
         for opp in opportunities:
             # Extract required fields
-            ai_prob = opp.get('predicted_probability', 0.5)
-            market_prob = opp.get('market_probability', 0.5)
-            confidence = opp.get('confidence', 0.7)
+            if "predicted_probability" not in opp or "market_probability" not in opp:
+                continue
+            ai_prob = opp["predicted_probability"]
+            market_prob = opp["market_probability"]
+            confidence = opp.get("confidence")
             
             # Calculate edge
             edge_result = cls.calculate_edge(ai_prob, market_prob, confidence)
@@ -174,6 +189,7 @@ class EdgeFilter:
                 opp['edge_filter_result'] = edge_result
                 opp['filtered_edge'] = edge_result.edge_magnitude
                 opp['edge_percentage'] = edge_result.edge_percentage
+                opp['net_edge'] = edge_result.net_edge
                 opp['recommended_side'] = edge_result.side
                 
                 filtered_opportunities.append(opp)
@@ -213,15 +229,15 @@ class EdgeFilter:
             volume = additional_filters.get('volume', 0)
             min_volume = additional_filters.get('min_volume', 1000)
             
-            if not (volume >= min_volume):  # also rejects NaN
+            if not (math.isfinite(volume) and math.isfinite(min_volume) and volume >= min_volume >= 0):
                 return False, f"Volume {volume} below minimum {min_volume}", edge_result
             
             time_to_expiry = additional_filters.get('time_to_expiry_days', 30)
             max_time = additional_filters.get('max_time_to_expiry', 365)
             
-            if not (time_to_expiry > 0):  # rejects NaN and already-expired
+            if not (math.isfinite(time_to_expiry) and time_to_expiry > 0):
                 return False, f"Time to expiry {time_to_expiry} days is not a valid future horizon", edge_result
-            if time_to_expiry > max_time:
+            if not math.isfinite(max_time) or time_to_expiry > max_time:
                 return False, f"Time to expiry {time_to_expiry} days exceeds maximum {max_time}", edge_result
         
         return True, f"TRADE APPROVED: {edge_result.reason}", edge_result
@@ -234,15 +250,13 @@ class EdgeFilter:
         Returns:
             Dictionary with summary statistics
         """
-        if not edge_results:
-            return {"total": 0, "passed": 0, "pass_rate": 0.0}
-        
         total = len(edge_results)
         passed = sum(1 for r in edge_results if r.passes_filter)
-        pass_rate = passed / total
-        
-        avg_edge = sum(r.edge_percentage for r in edge_results) / total
-        avg_confidence_adj = sum(r.confidence_adjusted_edge for r in edge_results) / total
+        denominator = total or 1
+        pass_rate = passed / denominator
+
+        avg_edge = sum(r.edge_percentage for r in edge_results) / denominator
+        avg_confidence_adj = sum(r.confidence_adjusted_edge for r in edge_results) / denominator
         
         yes_positions = sum(1 for r in edge_results if r.side == "YES")
         no_positions = sum(1 for r in edge_results if r.side == "NO")
@@ -253,6 +267,7 @@ class EdgeFilter:
             "filtered_out": total - passed,
             "pass_rate": pass_rate,
             "average_edge": avg_edge,
+            "average_net_edge": sum(r.net_edge for r in edge_results) / denominator,
             "average_confidence_adjusted_edge": avg_confidence_adj,
             "yes_positions": yes_positions,
             "no_positions": no_positions,
@@ -274,9 +289,4 @@ def passes_edge_filter(ai_prob: float, market_prob: float, confidence: float = 0
 
 def get_minimum_edge_for_confidence(confidence: float) -> float:
     """Get the minimum edge required for a given confidence level."""
-    if confidence >= 0.8:
-        return EdgeFilter.HIGH_CONFIDENCE_EDGE
-    elif confidence >= 0.6:
-        return EdgeFilter.MEDIUM_CONFIDENCE_EDGE
-    else:
-        return EdgeFilter.LOW_CONFIDENCE_EDGE 
+    return EdgeFilter.minimum_edge(confidence)

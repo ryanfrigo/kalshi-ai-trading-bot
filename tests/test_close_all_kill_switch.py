@@ -303,8 +303,15 @@ def test_resting_sells_shrink_the_sell_to_what_is_left(run):
     assert code == 0 and Fake.placed[0]["count"] == 2.0
 
 
-def test_fractional_remainder_rounds_down_never_up(run):
+def test_unsupported_precision_in_a_resting_order_blocks_the_exit(run):
     Fake.resting = {"A": [_sell_yes("0.504")]}
+    code, _ = run(_rows(("A", "1.00")))
+    assert code == 1 and Fake.placed == []
+
+
+def test_fractional_remainder_rounds_down_never_up(run, monkeypatch):
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr("kalshi_toolbox.jobs.execute._sellable_contracts", AsyncMock(return_value=0.496))
     run(_rows(("A", "1.00")))
     assert Fake.placed[0]["count"] == 0.49
 
@@ -385,7 +392,6 @@ def test_the_add_back_warning_shows_in_a_dry_run(run):
 @pytest.mark.parametrize("order", [
     _order("A", "no"),          # the sell side: it closes the position, doesn't rebuild it
     _order("OTHER", "yes"),     # a ticker we hold nothing on
-    "not a row", {"outcome_side": "yes"},
 ])
 def test_other_resting_orders_are_not_named(run, order):
     Fake.all_resting = {"orders": [order]}
@@ -399,13 +405,31 @@ def test_a_no_holding_names_a_resting_no_order(run):
     assert "add back to: A." in out
 
 
-@pytest.mark.parametrize("reply", [RuntimeError("503"), {}, {"orders": "x"}])
+@pytest.mark.parametrize("reply", [RuntimeError("503"), {}, {"orders": "x"}, {"orders": None},
+                                   {"orders": False}, {"orders": [{}]}, {"orders": [None]},
+                                   {"orders": ["not a row"]}, {"orders": [{"outcome_side": "yes"}]}])
 def test_a_failed_add_back_read_exits_1_and_the_sells_still_stand(run, reply):
     Fake.all_resting = reply
     code, out = run(_rows(("A", "1.00")))
     assert code == 1 and len(Fake.placed) == 1
     assert "Couldn't check for resting orders" in out
     assert "Placed: 1 | Failed: 1" in out
+
+
+@pytest.mark.parametrize("filled", ["5.00", 0, None, True, "nan", "bad", "101.00"])
+def test_ioc_without_an_exact_fill_is_not_success(run, filled):
+    Fake.place_reply = {"reduce_only_ioc": True, "order": {"order_id": "abc", "fill_count_fp": filled}}
+    code, out = run(_rows(("A", "100.00")))
+    assert code == 1 and len(Fake.placed) == 1
+    assert "IOC full fill unconfirmed" in out and "order_id=abc" in out
+    assert "Placed: 0 | Failed: 1" in out
+
+
+@pytest.mark.parametrize("field", ["fill_count_fp", "fill_count"])
+def test_fractional_ioc_full_fill_is_success(run, field):
+    Fake.place_reply = {"reduce_only_ioc": True, "order": {"order_id": "abc", field: "2.50"}}
+    code, out = run(_rows(("A", "-2.50")))
+    assert code == 0 and "Placed: 1 | Failed: 0" in out
 
 
 def test_a_resting_order_it_cant_read_on_a_held_ticker_exits_1(run):

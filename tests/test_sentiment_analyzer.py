@@ -6,7 +6,7 @@ stub. Cost is tracked on ``analyzer.total_cost``; kalshi_toolbox/jobs/decide.py 
 via ``upsert_daily_cost`` (covered with a fake analyzer in
 test_spend_accounting.py), so here we pin the number decide.py will persist.
 
-Bugs found are pinned as strict xfails at the bottom, with file:line in the reason.
+Summary tests distinguish raw diagnostics from the evidence sent to decide.py.
 """
 
 import asyncio
@@ -370,11 +370,27 @@ async def test_scores_are_rounded_to_four_places(make):
     assert ms.overall_score == 0.3333
 
 
-async def test_confidence_is_ignored_by_the_aggregate_today(make):
-    # Pins current behaviour; see the strict xfail below for why it is a bug.
+async def test_raw_scores_remain_available_separately_from_the_summary(make):
     analyzer, _ = make([reply(1.0, 0.0)])
     ms = await analyzer.analyze_market_sentiment("Q?", [art("a")])
     assert ms.overall_score == 1.0
+    assert ms.relevance_weighted_score == 1.0
+    assert ms.evidence_score == 0.0
+
+
+async def test_low_confidence_is_shrunk_symmetrically(make):
+    analyzer, _ = make([reply(1, 0.1), reply(-1, 0.9)])
+    result = await analyzer.analyze_market_sentiment("Q?", [art("a"), art("b")], [0.8, 0.8])
+    assert result.evidence_score == pytest.approx(-0.4)
+    assert result.overall_score == 0.0
+
+
+@pytest.mark.parametrize("invalid", [None, True, -0.01, 1.1, float("nan"), float("inf"), "0.5"])
+async def test_bad_relevance_rejected_before_spend(make, invalid):
+    analyzer, client = make()
+    with pytest.raises(ValueError, match="relevance"):
+        await analyzer.analyze_market_sentiment("Q?", [art("a")], [invalid])
+    assert client.calls == []
 
 
 # ----------------------------------------------------- summary for decide.py
@@ -479,8 +495,7 @@ def test_format_summary_zero_articles():
 
 
 # ============================================================================
-# Bugs found. Fixed ones are plain tests; the two open design calls stay as
-# strict xfails that flip to a failure (XPASS) when fixed.
+# Regression tests for malformed responses and weak evidence.
 # ============================================================================
 
 
@@ -514,27 +529,22 @@ async def test_neutral_article_is_not_labelled_negative(make):
     assert "[neutral +0.00]" in out and "[negative" not in out and "[positive" not in out
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "sentiment_analyzer.py:155-176 the aggregate ignores each SentimentResult.confidence, "
-    "so an article the model scored with confidence 0.0 still drives the summary to "
-    "'positive (+1.00)' that decide.py puts in the trading prompt"))
 async def test_zero_confidence_article_does_not_produce_a_confident_summary(make):
     news = FakeNews([(art("Rumour"), 1.0)])
     analyzer, _ = make([reply(1.0, 0.0, "no idea")], news=news)
     out = await analyzer.get_market_sentiment_summary("Q?")
     assert "Overall sentiment: positive" not in out
+    assert "Rumour" not in out and "no idea" not in out
+    assert "Overall sentiment: neutral" in out
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "sentiment_analyzer.py:172-176 weights are normalised by their own sum "
-    "(weighted = sum(s*r)/sum(r)), so a single barely-relevant article (relevance 0.05) "
-    "yields the same 'positive (+1.00)' as a perfectly relevant one; absolute relevance "
-    "is lost"))
 async def test_single_barely_relevant_article_is_not_reported_as_strong_signal(make):
     news = FakeNews([(art("Tangent"), 0.05)])
     analyzer, _ = make([reply(1.0, 0.9)], news=news)
     out = await analyzer.get_market_sentiment_summary("Q?")
     assert "Overall sentiment: positive" not in out
+    assert "Tangent" not in out
+    assert "Overall sentiment: neutral" in out
 
 
 async def test_mismatched_relevance_scores_length_is_an_error(make):

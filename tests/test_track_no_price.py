@@ -35,7 +35,7 @@ async def test_real_bid_below_stop_still_triggers():
 
 
 async def test_resolution_with_zero_bid_still_exits():
-    should_exit, reason, _ = await should_exit_position(_pos("YES"), 0.0, 0.0, "closed", "YES")
+    should_exit, reason, _ = await should_exit_position(_pos("YES"), 0.0, 0.0, "finalized", "YES")
     assert should_exit and reason == "market_resolution"
 
 

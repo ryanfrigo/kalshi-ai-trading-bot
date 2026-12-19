@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from tests.exit_fixtures import sell_response
+
 from kalshi_toolbox.jobs.execute import place_sell_limit_order
 from kalshi_toolbox.utils.database import DatabaseManager, Position
 
@@ -22,7 +24,10 @@ def _run(tmp_path, response, quantity=10):
                        timestamp=datetime.now(), rationale="r", live=True, status="open")
         pos.id = await db.add_position(pos)
         client = AsyncMock()
-        client.place_order = AsyncMock(return_value=response)
+        def dispatch(**kw):
+            return {"order": {"client_order_id": kw["client_order_id"], **response["order"]},
+                    **{k: v for k, v in response.items() if k != "order"}}
+        client.place_order = AsyncMock(side_effect=dispatch)
         # the sellable guard reads the exchange: we hold the full position, nothing resting
         client._held_on_side = AsyncMock(return_value=float(quantity))
         client.get_orders = AsyncMock(return_value={"orders": []})
@@ -35,17 +40,20 @@ def _run(tmp_path, response, quantity=10):
 
 
 def _ioc(**order):
-    return {"order": {"order_id": "o1", **order}, "reduce_only_ioc": True}
+    row = {"order_id": "o1", "remaining_count": "0.00", **order}
+    if order.get("fill_count") in ("10.00", "4.00", "12"):
+        row["average_fill_price"] = "0.3000"
+    return {"order": row, "reduce_only_ioc": True}
 
 
 def test_ioc_full_fill_is_a_close(tmp_path):
-    ok, after, logs = _run(tmp_path, _ioc(fill_count_fp="10.00"))
+    ok, after, logs = _run(tmp_path, _ioc(fill_count="10.00"))
     assert ok is True
-    assert logs == []  # the caller (track.py) logs the full close
+    assert after is None and [log.quantity for log in logs] == [10]
 
 
 def test_ioc_partial_fill_keeps_remainder_open(tmp_path):
-    ok, after, logs = _run(tmp_path, _ioc(fill_count_fp="4.00", remaining_count_fp="0.00"))
+    ok, after, logs = _run(tmp_path, _ioc(fill_count="4.00", remaining_count_fp="0.00"))
     assert ok is False
     assert after is not None and after.status == "open"
     assert after.quantity == pytest.approx(6)
@@ -62,13 +70,13 @@ def test_ioc_no_or_unreadable_fill_leaves_position_untouched(tmp_path, order):
     assert logs == []
 
 
-def test_ioc_overreported_fill_is_capped_at_position(tmp_path):
+def test_ioc_overreported_fill_stays_pending(tmp_path):
     ok, after, logs = _run(tmp_path, _ioc(fill_count="12"))
-    assert ok is True
+    assert not ok and after.exit_order_id.startswith("coid:") and logs == []
 
 
 def test_non_ioc_resting_sell_keeps_existing_behaviour(tmp_path):
-    ok, after, logs = _run(tmp_path, {"order": {"order_id": "o1", "fill_count_fp": "0.00"}})
+    ok, after, logs = _run(tmp_path, {"order": {"order_id": "o1", "fill_count": "0.00", "remaining_count": "10.00"}})
     assert ok is True  # GTC sell rests; unchanged pre-existing semantics
 
 
@@ -108,9 +116,12 @@ def test_partial_exit_is_atomic_when_quantity_write_fails(tmp_path):
             """)
             await conn.commit()
         client = AsyncMock()
-        client.place_order = AsyncMock(return_value=_ioc(fill_count_fp="4.00"))
+        client._held_on_side = AsyncMock(return_value=10.0)
+        client.get_orders = AsyncMock(return_value={"orders": []})
+        client.place_order = AsyncMock(side_effect=lambda **kw: sell_response(kw, 4, ioc=True))
         ok = await place_sell_limit_order(position=pos, limit_price=0.30,
                                           db_manager=db, kalshi_client=client, live=True)
+        client.place_order.assert_awaited_once()
         return (ok, await db.get_position_by_market_id("IOC-1"),
                 await db.get_all_trade_logs())
 

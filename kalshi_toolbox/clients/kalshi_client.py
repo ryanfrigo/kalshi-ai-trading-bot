@@ -5,16 +5,13 @@ Handles authentication, market data, and trade execution.
 
 import asyncio
 import base64
-import hashlib
-import hmac
 import json
 import math
 import os
 import time
 from decimal import ROUND_DOWN, Decimal
-from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Dict, List, Optional, Any, Union
+from typing import Dict, List, Optional, Any
 from urllib.parse import urlencode
 
 import httpx
@@ -23,7 +20,13 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.config.trading_mode import run_blocks_write
 from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin
+from kalshi_toolbox.utils.direct_receipts import verify_acknowledgement
+from kalshi_toolbox.utils.order_evidence import (
+    find_order_by_request, identifier, order_path_id, position_size, verify_submission,
+)
+from kalshi_toolbox.utils.strict_json import loads as strict_loads
 
 
 class KalshiAPIError(Exception):
@@ -44,6 +47,24 @@ class KalshiOrderOutcomeUnknown(KalshiAPIError):
     ``client_order_id`` before acting. Subclasses KalshiAPIError so existing
     callers keep treating it as "not confirmed placed" and do not retry.
     """
+
+
+class KalshiOrderBlocked(KalshiAPIError):
+    """The client refused the order before any order-creating request."""
+
+
+def order_definitely_rejected(error: Exception) -> bool:
+    """Only classify a local veto or a definitive client error as a refusal.
+
+    A 408 can be a timeout after dispatch. A 409 can be a duplicate ID.
+    Generic exceptions and exception text never prove an order failed.
+    """
+    if isinstance(error, KalshiOrderBlocked):
+        return True
+    if not isinstance(error, KalshiAPIError) or isinstance(error, KalshiOrderOutcomeUnknown):
+        return False
+    code = error.status_code
+    return type(code) is int and 400 <= code < 500 and code not in (408, 409)
 
 
 def build_order_v2_payload(
@@ -72,11 +93,24 @@ def build_order_v2_payload(
     ``reduce_only`` adds Kalshi's reduce_only flag and forces immediate_or_cancel
     (the exchange rejects reduce_only on anything else); expiration_time is GTC-only.
     """
-    side_l = side.lower()
-    action_l = action.lower()
+    if not isinstance(ticker, str) or not ticker.strip() or ticker.strip() != ticker:
+        raise ValueError("ticker must be a nonempty market identifier")
+    if type_ not in ("market", "limit"):
+        raise ValueError("Unknown order type. Use market or limit.")
+    if type(reduce_only) is not bool:
+        raise ValueError("reduce_only must be a boolean")
+    if expiration_ts is not None and (type(expiration_ts) is not int or expiration_ts <= 0):
+        raise ValueError("expiration_ts must be a positive timestamp")
+    side_l = side.lower() if isinstance(side, str) else ""
+    action_l = action.lower() if isinstance(action, str) else ""
     if action_l not in ("buy", "sell"):
         raise ValueError(f"action must be 'buy' or 'sell', got {action!r}")
 
+    if yes_price is not None and no_price is not None:
+        raise ValueError("Specify only the chosen side price")
+    offered = yes_price if side_l == "yes" else no_price
+    if offered is not None and (type(offered) is not int or not 1 <= offered <= 99):
+        raise ValueError("A limit in whole cents from 1 to 99 is required")
     if side_l == "yes":
         yes_leg_cents = yes_price
     elif side_l == "no":
@@ -88,6 +122,14 @@ def build_order_v2_payload(
 
     if yes_leg_cents is None:
         raise ValueError("a price (yes_price/no_price) is required")
+    if type(count) not in (int, float) or not 0 < count < 10**17:
+        raise KalshiAPIError("Invalid order count")
+    wire_count = f"{count:.2f}" if type(count) is float else f"{count}.00"
+    # Never increase size on the wire. Keep supported fractional closes
+    # that round down, rejecting a buy that would silently change size.
+    sent, wanted = Decimal(wire_count), Decimal(str(count))
+    if sent <= 0 or sent > wanted or (action_l == "buy" and sent != wanted):
+        raise KalshiAPIError("Unsupported contract precision")
 
     # buy YES or sell NO => bid (buy the YES leg); sell YES or buy NO => ask.
     is_bid = (action_l == "buy" and side_l == "yes") or (action_l == "sell" and side_l == "no")
@@ -101,7 +143,7 @@ def build_order_v2_payload(
     payload: Dict[str, Any] = {
         "ticker": ticker,
         "side": new_side,
-        "count": f"{float(count):.2f}",
+        "count": wire_count,
         "price": f"{yes_leg_cents / 100:.4f}",
         "time_in_force": tif,
         "self_trade_prevention_type": "taker_at_cross",
@@ -131,7 +173,7 @@ def read_private_key_pem(path: str) -> bytes:
     pem = os.environ.get(PRIVATE_KEY_ENV, "").strip()
     if not pem:
         raise FileNotFoundError(
-            f"Private key file not found: {path} (and {PRIVATE_KEY_ENV} is not set)"
+            f"Private key file not found and {PRIVATE_KEY_ENV} is not set"
         )
     return pem.replace("\\n", "\n").encode() + b"\n"
 
@@ -193,7 +235,7 @@ class KalshiClient(TradingLoggerMixin):
             limits=httpx.Limits(max_keepalive_connections=10, max_connections=20)
         )
         
-        self.logger.info("Kalshi client initialized", api_key_length=len(self.api_key) if self.api_key else 0)
+        self.logger.info("Kalshi client initialized")
     
     def _load_private_key(self) -> None:
         """Load the private key: the file if it exists, else the KALSHI_PRIVATE_KEY variable."""
@@ -202,9 +244,11 @@ class KalshiClient(TradingLoggerMixin):
                 read_private_key_pem(self.private_key_path), password=None
             )
             self.logger.info("Private key loaded successfully")
-        except Exception as e:
-            self.logger.error("Failed to load private key", error=str(e))
-            raise KalshiAPIError(f"Failed to load private key: {e}")
+        except FileNotFoundError:
+            raise KalshiAPIError("Private key file not found. Check the configured location.") from None
+        except Exception:
+            self.logger.error("Failed to load private key")
+            raise KalshiAPIError("Failed to load private key. Check local credentials.") from None
     
     def _sign_request(self, timestamp: str, method: str, path: str) -> str:
         """
@@ -223,9 +267,9 @@ class KalshiClient(TradingLoggerMixin):
 
         try:
             return sign_text(self.private_key, message)
-        except Exception as e:
-            self.logger.error("Failed to sign request", error=str(e))
-            raise KalshiAPIError(f"Failed to sign request: {e}")
+        except Exception:
+            self.logger.error("Failed to sign request")
+            raise KalshiAPIError("Failed to sign request. Check the configured key type.") from None
     
     async def _make_authenticated_request(
         self,
@@ -252,6 +296,9 @@ class KalshiClient(TradingLoggerMixin):
         Returns:
             API response data
         """
+        mutating = method.upper() != "GET"
+        if mutating and run_blocks_write():
+            raise KalshiOrderBlocked("The current bot run forbids exchange writes")
         # Prepare request
         url = f"{self.base_url}{endpoint}"
         headers = {
@@ -283,21 +330,30 @@ class KalshiClient(TradingLoggerMixin):
             query_string = urlencode(params)
             url = f"{url}?{query_string}"
         
-        order_create = ambiguous_order_create and bool((json_data or {}).get("client_order_id"))
-
+        order_create = ambiguous_order_create or (
+            method.upper() == "POST" and endpoint.rstrip("/") == "/trade-api/v2/portfolio/events/orders"
+        )
+        if order_create:
+            try:
+                identifier(json_data["client_order_id"])
+                identifier(json_data["ticker"])
+            except (KeyError, TypeError, ValueError):
+                raise KalshiOrderBlocked("Missing order request identity") from None
         last_exception = None
-        for attempt in range(self.max_retries):
+        attempts = 1 if mutating or order_create else self.max_retries
+        for attempt in range(attempts):
+            # Keep the veto outside transport error handling. There was no
+            # dispatch, so neither retry nor search for a missing response.
+            await asyncio.sleep(0.2)
+            if mutating and run_blocks_write():
+                raise KalshiOrderBlocked("Bot mode changed before dispatch")
             try:
                 self.logger.debug(
                     "Making API request",
                     method=method,
-                    endpoint=endpoint,
                     has_auth=require_auth,
                     attempt=attempt + 1
                 )
-                
-                # Rate limit delay to prevent 429s (200ms = 5 req/s)
-                await asyncio.sleep(0.2)
                 
                 response = await self.client.request(
                     method=method,
@@ -307,83 +363,93 @@ class KalshiClient(TradingLoggerMixin):
                 )
                 
                 response.raise_for_status()
+                if order_create:
+                    data = strict_loads(response.content)
+                    verify_acknowledgement(data, json_data)
+                    return data
                 if not response.content.strip():
                     # 201/200 with empty body (e.g. api_usage_level upgrade):
                     # treat as success rather than a JSON parse error
                     return {"status_code": response.status_code, "empty_body": True}
+                if "/orders" in endpoint or "/fills" in endpoint:
+                    return strict_loads(response.content)
                 return response.json()
                 
             except httpx.HTTPStatusError as e:
                 last_exception = e
-                if order_create and (e.response.status_code == 409
-                                     or e.response.status_code >= 500):
-                    # 409 = likely duplicate client_order_id; 5xx = outcome unknown.
-                    return await self._resolve_order_create(json_data, e)
-                # Rate limit (429) or server errors (5xx) are worth retrying
+                if order_create:
+                    code = e.response.status_code
+                    if 400 <= code < 500 and code not in (408, 409):
+                        raise KalshiAPIError(f"Order refused with HTTP {code}", status_code=code) from None
+                    return await self._resolve_order_create(json_data)
+                if mutating:
+                    code = e.response.status_code
+                    raise KalshiAPIError(
+                        f"Exchange change not confirmed (HTTP {code}). Verify before retrying.",
+                        status_code=code,
+                    ) from None
+                # Retry rate limits and server errors on reads only.
                 if e.response.status_code == 429 or e.response.status_code >= 500:
                     sleep_time = self.backoff_factor * (2 ** attempt)
                     self.logger.warning(
                         f"API request failed with status {e.response.status_code}. Retrying in {sleep_time:.2f}s...",
-                        endpoint=endpoint,
                         attempt=attempt + 1
                     )
                     await asyncio.sleep(sleep_time)
                 else:
                     # Don't retry on other client errors (e.g., 400, 401, 404)
-                    error_msg = f"HTTP {e.response.status_code}: {e.response.text}"
-                    self.logger.error("API request failed without retry", error=error_msg, endpoint=endpoint)
-                    raise KalshiAPIError(error_msg, status_code=e.response.status_code)
+                    error_msg = f"HTTP {e.response.status_code}"
+                    self.logger.error("API request failed without retry", error=error_msg)
+                    raise KalshiAPIError(error_msg, status_code=e.response.status_code) from None
             except Exception as e:
                 last_exception = e
-                if order_create and not isinstance(
-                        e, (httpx.ConnectError, httpx.ConnectTimeout)):
-                    # Timeout / reset / bad body: the POST may have landed. Never resend.
-                    return await self._resolve_order_create(json_data, e)
-                self.logger.warning(f"Request failed with general exception. Retrying...", error=str(e), endpoint=endpoint)
+                if order_create:
+                    return await self._resolve_order_create(json_data)
+                if mutating:
+                    raise KalshiAPIError("Exchange change not confirmed. Verify before retrying.") from None
+                if (method.upper() == "GET" and ("/orders" in endpoint or "/fills" in endpoint)
+                        and isinstance(e, (ValueError, RecursionError))):
+                    # A contradictory page cannot be repaired by trying until a
+                    # different snapshot parses. Start a new review later.
+                    raise KalshiAPIError("Invalid order or fill evidence") from None
+                self.logger.warning("Request failed. Retrying.", error_type=type(e).__name__)
                 sleep_time = self.backoff_factor * (2 ** attempt)
                 await asyncio.sleep(sleep_time)
         
-        raise KalshiAPIError(f"API request failed after {self.max_retries} retries: {last_exception}")
+        raise KalshiAPIError(f"API request failed after {attempts} attempts ({type(last_exception).__name__})")
     
-    async def _resolve_order_create(self, json_data: Dict, cause: Exception) -> Dict[str, Any]:
-        """After an ambiguous order POST, find the order by client_order_id.
+    async def _resolve_order_create(self, submitted: Dict) -> Dict[str, Any]:
+        """One submission only. Recover identity across both complete order lists.
 
-        The docs (docs.kalshi.com get-orders) offer no client_order_id filter, so
-        list the ticker's orders and match locally. Found -> return it; not found
-        or unreadable -> KalshiOrderOutcomeUnknown (no resend).
+        An order record is not a create response or proof of realized proceeds.
+        Keep the recovery marker so consumers can require execution evidence.
         https://docs.kalshi.com/api-reference/orders/get-orders
         """
-        coid = json_data["client_order_id"]
-        ticker = json_data.get("ticker")
-        self.logger.warning("Order POST outcome unclear; looking up by client_order_id",
-                            client_order_id=coid, error=str(cause))
+        self.logger.warning("Order acknowledgement uncertain. Checking order history.")
         try:
-            cursor = None
-            for _ in range(10):
-                params: Dict[str, Any] = {"limit": 200}
-                if ticker:
-                    params["ticker"] = ticker
-                if cursor:
-                    params["cursor"] = cursor
-                page = await self._make_authenticated_request(
-                    "GET", "/trade-api/v2/portfolio/orders", params=params)
-                for o in page.get("orders") or []:
-                    if o.get("client_order_id") == coid:
-                        return {**o, "recovered_by_client_order_id": True}
-                cursor = page.get("cursor")
-                if not cursor:
-                    break
-        except Exception as lookup_exc:
-            raise KalshiOrderOutcomeUnknown(
-                f"order client_order_id={coid} outcome unknown ({cause}); "
-                f"lookup failed: {lookup_exc}") from cause
+            found = await find_order_by_request(submitted["client_order_id"], submitted["ticker"], self)
+            if found is not None:
+                verify_submission(found, submitted)
+                return {**found, "recovered_by_client_order_id": True}
+        except Exception:
+            # Do not leak a transport payload, account context or identifiers.
+            pass
         raise KalshiOrderOutcomeUnknown(
-            f"order client_order_id={coid} outcome unknown ({cause}); "
-            f"not found in orders for {ticker}; not resent")
+            "Order outcome unknown. Hold the original request for review. No resend."
+        ) from None
 
     async def get_balance(self) -> Dict[str, Any]:
-        """Get account balance."""
-        return await self._make_authenticated_request("GET", "/trade-api/v2/portfolio/balance")
+        """Preserve dollar fields and supply whole-cent aliases for older consumers."""
+        from kalshi_toolbox.utils.balances import amount_cents
+
+        response = await self._make_authenticated_request("GET", "/trade-api/v2/portfolio/balance")
+        if not isinstance(response, dict):
+            raise KalshiAPIError("invalid balance response")
+        result = dict(response)
+        for field in ("balance", "portfolio_value"):
+            if field + "_dollars" in response:
+                result[field] = amount_cents(response, field)
+        return result
     
     async def get_positions(self, ticker: Optional[str] = None,
                             limit: Optional[int] = None,
@@ -414,7 +480,7 @@ class KalshiClient(TradingLoggerMixin):
         """One order by id: status, fill_count_fp, prices (GET only).
         https://docs.kalshi.com/api-reference/orders/get-order"""
         return await self._make_authenticated_request(
-            "GET", f"/trade-api/v2/portfolio/orders/{order_id}")
+            "GET", f"/trade-api/v2/portfolio/orders/{order_path_id(order_id)}")
 
     async def get_historical_orders(self, ticker: str, limit: int = 1000,
                                     cursor: Optional[str] = None) -> Dict[str, Any]:
@@ -592,6 +658,11 @@ class KalshiClient(TradingLoggerMixin):
         Returns:
             Order response
         """
+        if run_blocks_write():
+            raise KalshiOrderBlocked("The current bot run forbids orders")
+        if (not isinstance(client_order_id, str) or not client_order_id.strip()
+                or client_order_id != client_order_id.strip()):
+            raise KalshiAPIError("A stable client order ID is required")
         payload = build_order_v2_payload(
             ticker, client_order_id, side, action, count, type_,
             yes_price, no_price, expiration_ts,
@@ -609,27 +680,28 @@ class KalshiClient(TradingLoggerMixin):
         # position we cannot confirm stay blocked.
         gate_error: Optional[str] = None
         try:
-            import asyncio as _asyncio
-            from kalshi_toolbox.risk.risk_governor import RiskGovernor
-            drawdown_pct = 15.0
-            try:
-                from kalshi_toolbox.config import settings as _s
-                drawdown_pct = getattr(_s, "max_drawdown", 0.15) * 100.0
-            except Exception as cfg_exc:
-                try:
-                    self.logger.warning("drawdown setting unreadable, using 15%% default: %s",
-                                        cfg_exc)
-                except Exception:
-                    pass
+            from kalshi_toolbox.risk.risk_governor import RiskGovernor, configured_limits
+            daily_pct, drawdown_pct = configured_limits()
+            if not daily_pct or not drawdown_pct:
+                raise ValueError("Invalid risk settings")
             gov = RiskGovernor(kalshi_client=self,
-                               max_daily_loss_pct=settings.trading.max_daily_loss_pct,
+                               max_daily_loss_pct=daily_pct,
                                max_drawdown_pct=drawdown_pct)
             decision = await gov.check()
+            if (type(decision.halted) is not bool or type(decision.reasons) is not list
+                    or any(type(r) is not str for r in decision.reasons)
+                    or (not decision.halted and decision.reasons)
+                    or type(decision.current_equity_cents) is not int):
+                raise ValueError("Invalid risk decision")
             if decision.halted:
-                gate_error = f"RISK_HALT: {'; '.join(decision.reasons)}"
+                codes = {r.partition(":")[0] for r in decision.reasons}
+                known = ("MANUAL_HALT", "STATE_CORRUPT", "EQUITY_UNREADABLE",
+                         "INVALID_LIMITS", "DAILY_LOSS", "DRAWDOWN")
+                safe = [code for code in known if code in codes]
+                gate_error = "RISK_HALT" + (": " + ", ".join(safe) if safe else "")
                 limit_only = bool(decision.reasons) and all(
                     r.startswith(("DAILY_LOSS:", "DRAWDOWN:")) for r in decision.reasons)
-                if limit_only and action.lower() == "sell":
+                if limit_only and decision.current_equity_cents > 0 and action.lower() == "sell":
                     held = await self._held_on_side(ticker, side)
                     # Compare what is actually sent (count at 2dp, as the payload
                     # serializes it) to held rounded DOWN to 2dp, never up.
@@ -638,25 +710,28 @@ class KalshiClient(TradingLoggerMixin):
                         gate_error = None
                         reduce_only = True
             else:
+                if decision.current_equity_cents <= 0:
+                    raise ValueError("Invalid risk decision")
                 # Cost of the leg being bought: the explicit price for that side.
                 # (A buy NO costs the NO price, not the YES leg.)
                 side_price = yes_price if side.lower() == "yes" else no_price
                 if side_price is not None and action.lower() == "buy":
-                    cost = side_price / 100.0 * float(count)
-                    equity = decision.current_equity_cents / 100.0
-                    cap = equity * settings.trading.max_position_size_pct / 100.0
+                    configured = settings.trading.max_position_size_pct
+                    if type(configured) not in (int, float) or not 0 < configured <= 100:
+                        raise ValueError("Invalid position cap")
+                    cost = Decimal(payload["count"]) * side_price / 100
+                    equity = Decimal(decision.current_equity_cents) / 100
+                    cap = equity * Decimal(str(configured)) / 100
                     if cost > cap:
-                        gate_error = (f"POSITION_CAP: order cost ${cost:.2f} exceeds "
-                                      f"{settings.trading.max_position_size_pct:.0f}% of "
-                                      f"equity ${equity:.2f}")
-        except Exception as gate_exc:  # governor infra failure: fail closed
-            gate_error = f"RISK_GATE_UNAVAILABLE: {gate_exc}"
+                        gate_error = "POSITION_CAP"
+        except Exception:
+            gate_error = "RISK_GATE_UNAVAILABLE"
             try:
-                self.logger.warning("risk governor unavailable, order refused: %s", gate_exc)
+                self.logger.warning("Risk checks unavailable. Order refused.")
             except Exception:
                 pass
         if gate_error:
-            raise KalshiAPIError(gate_error)
+            raise KalshiOrderBlocked(gate_error)
         if reduce_only:
             payload = build_order_v2_payload(
                 ticker, client_order_id, side, action, count, type_,
@@ -679,7 +754,7 @@ class KalshiClient(TradingLoggerMixin):
         return resp
     
     @staticmethod
-    def _within_held(count: Any, held: Optional[float]) -> bool:
+    def _within_held(count: Any, held: Optional[Decimal]) -> bool:
         """True iff the serialized count is positive and <= held floored to 2dp."""
         if held is None or isinstance(count, bool) or not isinstance(count, (int, float)):
             return False
@@ -689,25 +764,27 @@ class KalshiClient(TradingLoggerMixin):
         held_floor = Decimal(str(held)).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
         return 0 < sent <= held_floor
 
-    async def _held_on_side(self, ticker: str, side: str) -> Optional[float]:
+    async def _held_on_side(self, ticker: str, side: str) -> Optional[Decimal]:
         """Contracts currently held on ``side`` of ``ticker``; None if unconfirmable."""
         try:
-            from kalshi_toolbox.utils.market_prices import signed_position
-            resp = await self.get_positions(ticker=ticker)
-            rows = [r for r in resp.get("market_positions", []) if r.get("ticker") == ticker]
+            from kalshi_toolbox.utils.pagination import fetch_all_pages
+            page_rows = await fetch_all_pages(
+                self.get_positions, "market_positions", ticker=ticker, page_size=None
+            )
+            rows = [r for r in page_rows if r["ticker"] == ticker]
             if len(rows) != 1:
                 return None
-            pos = signed_position(rows[0])
-            if not math.isfinite(pos):
-                return None
-            return max(pos, 0.0) if side.lower() == "yes" else max(-pos, 0.0)
+            pos = position_size(rows[0], ticker)
+            return max(pos if side.lower() == "yes" else -pos, Decimal(0))
         except Exception:
             return None
 
     async def cancel_order(self, order_id: str) -> Dict[str, Any]:
         """Cancel an order (v2; the v1 /portfolio/orders/{id} path returns HTTP 410)."""
+        if run_blocks_write():
+            raise KalshiOrderBlocked("The current bot run forbids cancellations")
         return await self._make_authenticated_request(
-            "DELETE", f"/trade-api/v2/portfolio/events/orders/{order_id}"
+            "DELETE", f"/trade-api/v2/portfolio/events/orders/{order_path_id(order_id)}"
         )
     
     async def get_trades(
@@ -748,4 +825,4 @@ class KalshiClient(TradingLoggerMixin):
     
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         """Async context manager exit."""
-        await self.close() 
+        await self.close()

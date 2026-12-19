@@ -37,7 +37,9 @@ def _clients(side, confidence=0.99):
     xai.search = AsyncMock(return_value="news")
     kalshi = MagicMock()
     kalshi.get_balance = AsyncMock(return_value={"balance": 1_000_000})
-    kalshi.get_market = AsyncMock(return_value={"market": {"rules": "r"}})
+    kalshi.get_market = AsyncMock(return_value={
+        "market": {"ticker": "NAN-1", "status": "active", "rules": "r"}
+    })
     return xai, kalshi
 
 
@@ -62,14 +64,15 @@ async def test_standard_path_skips_on_non_finite_entry(side, yes, no):
 
 
 async def test_forced_edge_approval_of_nan_entry_still_skips():
-    """Force the edge filter to approve a NaN entry: sizing/stop math raises and the
-    function's outer except turns it into a skipped market (None), not a crash."""
+    """Malformed prices must be rejected independently of the edge filter."""
     xai, kalshi = _clients("YES")
     db = _db()
     with patch("kalshi_toolbox.utils.edge_filter.EdgeFilter.should_trade_market",
                return_value=(True, "forced", None)):
         out = await make_decision_for_market(_market(NAN, 0.5, hours=500), db, xai, kalshi)
     assert out is None
+    xai.get_trading_decision.assert_not_awaited()
+    xai.search.assert_not_awaited()
 
 
 async def test_run_continues_after_a_skipped_nan_market():

@@ -1,17 +1,17 @@
 """A strategy file for the backtester: the follow-the-book baseline.
 
-    python cli.py backtest --strategy examples/07_backtest_strategy.py
+    python cli.py backtest --strategy examples/07_backtest_strategy.py --no-fetch --html
 
 A strategy file is any Python file with a `decide(market)` function. The
 backtester calls it once per market per daily snapshot and sends each order it
 returns through the same guards as a live order, against a simulated exchange.
 
-This baseline buys the favorite and claims the price is exactly right. It has
-no edge by construction, so it should lose about the fee and the spread. Use it
-as the bar: a strategy that cannot beat this one has not found anything.
+This baseline buys the favorite and reports the ask as its forecast. Its
+paired Brier improvement should be zero on whole-cent fills. It can still
+make or lose simulated money.
 
-`decide` must depend only on the `market` row it is given. The same function
-runs live in `examples/06_custom_bot.py` once you have a reason to trust it.
+`decide` must use only information available at capture time. The separate
+`examples/06_custom_bot.py` illustrates a different live-book interface.
 """
 from datetime import datetime
 from typing import Optional
@@ -25,9 +25,9 @@ def days_to_close(market: dict) -> float:
     try:
         close = datetime.fromisoformat(market["close"].replace("Z", "+00:00"))
         now = datetime.fromisoformat(market["ts"].replace("Z", "+00:00"))
-    except (KeyError, ValueError, AttributeError):
+        return (close - now).total_seconds() / 86400
+    except (KeyError, TypeError, ValueError, AttributeError):
         return float("inf")
-    return (close - now).total_seconds() / 86400
 
 
 def decide(market: dict) -> Optional[dict]:

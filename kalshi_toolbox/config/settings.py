@@ -173,7 +173,7 @@ max_sector_exposure: float = 0.30       # 30% sector concentration
 # System performance objectives - MORE AGGRESSIVE FOR MORE TRADES
 target_sharpe: float = 0.3              # Lower Sharpe requirement
 target_return: float = 0.15             # Higher return target
-min_trade_edge: float = 0.08           # Lower edge requirement
+min_trade_edge: float = 0.08           # EdgeFilter floor after estimated entry fee
 min_confidence_for_large_size: float = 0.50  # Lower confidence requirement
 
 # === DYNAMIC EXIT STRATEGIES ===
@@ -241,10 +241,3 @@ class Settings:
 
 # Global settings instance
 settings = Settings()
-
-# Validate settings on import
-try:
-    settings.validate()
-except ValueError as e:
-    print(f"Configuration validation error: {e}")
-    print("Please check your environment variables and configuration.") 

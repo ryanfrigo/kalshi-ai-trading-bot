@@ -47,6 +47,21 @@ class MarketSentiment:
     relevance_weighted_score: float  # Weighted average by relevance
     num_articles: int
 
+    @property
+    def evidence_score(self) -> float:
+        """Shrink weak evidence toward zero in the summary sent to a decision model.
+
+        Retain the unadjusted means above for analysis. The denominator has
+        a floor of one full article so one tangent cannot get full weight.
+        Confidence reduces the numerator only. This is a heuristic score,
+        with no interpretation as a calibrated event probability.
+        """
+        total = sum(a.relevance_score for a in self.article_sentiments)
+        return sum(
+            a.sentiment.score * a.sentiment.confidence * a.relevance_score
+            for a in self.article_sentiments
+        ) / max(1.0, total)
+
 
 # ---------------------------------------------------------------------------
 # Sentiment Analyzer
@@ -145,6 +160,8 @@ class SentimentAnalyzer(TradingLoggerMixin):
 
         if relevance_scores is None:
             relevance_scores = [1.0] * len(articles)
+        if not all(type(r) in (int, float) and 0 <= r <= 1 for r in relevance_scores):
+            raise ValueError("Each relevance score must be between 0 and 1")
 
         # Analyse all articles concurrently
         tasks = [
@@ -400,7 +417,7 @@ class SentimentAnalyzer(TradingLoggerMixin):
             )
 
         # Determine sentiment label
-        ws = sentiment.relevance_weighted_score
+        ws = sentiment.evidence_score
         if ws > 0.3:
             label = "positive"
         elif ws < -0.3:
@@ -414,18 +431,22 @@ class SentimentAnalyzer(TradingLoggerMixin):
 
         lines = [
             f"News Sentiment for '{market_title}':",
-            f"  Overall sentiment: {label} (weighted score: {ws:+.2f})",
+            f"  Overall sentiment: {label} (confidence and relevance adjusted {ws:+.2f})",
             f"  Based on {sentiment.num_articles} relevant article(s).",
-            "  Key signals:",
         ]
 
-        for item in sentiment.article_sentiments[:3]:
-            score = item.sentiment.score
+        # Do not reintroduce an unsupported direction through a headline.
+        supported = [a for a in sentiment.article_sentiments
+                     if a.relevance_score * a.sentiment.confidence > 0.1]
+        if not supported:
+            lines.append("  Insufficient evidence to highlight an article.")
+        for item in supported[:3]:
+            score = item.sentiment.score * item.sentiment.confidence * item.relevance_score
             direction = "positive" if score > 0 else "negative" if score < 0 else "neutral"
             lines.append(
-                f"    - [{direction} {item.sentiment.score:+.2f}] "
+                f"    - [{direction} {score:+.2f}] "
                 f"{item.article.title[:90]} "
-                f"(relevance: {item.relevance_score:.0%})"
+                f"(relevance: {item.relevance_score:.0%}, confidence: {item.sentiment.confidence:.0%})"
             )
             if item.sentiment.reasoning:
                 lines.append(f"      Reasoning: {item.sentiment.reasoning}")

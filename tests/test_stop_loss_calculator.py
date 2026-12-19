@@ -1,11 +1,6 @@
 """Tests for kalshi_toolbox/utils/stop_loss_calculator.py.
 
-Pure math: no network, no files, no credentials. Assertions are the
-mathematically correct answers, not a pin of today's output. Known bug
-flavors (silent NaN swallowing by clamp/default idioms, missing clamps)
-are marked xfail(strict=True) against the correct behavior with the
-offending line cited, so a fix turns the suite red until the xfail is
-retired deliberately.
+Offline tests for stop targets, volatility adjustments and hold-time bounds.
 """
 
 import math
@@ -36,7 +31,7 @@ class TestStopLossLevelsConfidenceTiers:
             (0.79, 7.0, 20.0),   # just below the 0.8 boundary -> medium
             (0.6, 7.0, 20.0),    # boundary: medium tier starts at 0.6
             (0.65, 7.0, 20.0),
-            (0.001, 10.0, 15.0),  # near zero -> widest stop (exact 0.0 is line-62 bug, xfail below)
+            (0.001, 10.0, 15.0),  # near zero -> widest stop
             (-0.5, 10.0, 15.0),
         ],
     )
@@ -123,34 +118,33 @@ class TestStopLossLevelsVolatility:
         )
         assert result["stop_loss_pct"] == pytest.approx(10.5)
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason=(
-            "kalshi_toolbox/utils/stop_loss_calculator.py:78 volatility adjustment has no "
-            "lower clamp, so vol just under 0.2 shrinks the stop below the "
-            "documented MIN_STOP_LOSS_PCT of 5% (vol=0.01 -> 4.05%)"
-        ),
-    )
     def test_low_volatility_never_drops_below_minimum_stop(self):
         result = StopLossCalculator.calculate_stop_loss_levels(
-            self.ENTRY, "YES", confidence=0.7, market_volatility=0.01
+            self.ENTRY, "YES", confidence=0.8, market_volatility=0.01
         )
         assert result["stop_loss_pct"] == pytest.approx(5.0)
         assert result["stop_loss_price"] == pytest.approx(0.38)  # 0.40 * 0.95
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason=(
-            "kalshi_toolbox/utils/stop_loss_calculator.py:63 an explicit market_volatility "
-            "of 0.0 is swallowed by `or 0.2` and priced as 0.2 (7% stop) instead "
-            "of calmer-than-baseline, which the 5% minimum floors to 5%"
-        ),
-    )
     def test_explicit_zero_volatility_is_not_omitted(self):
         result = StopLossCalculator.calculate_stop_loss_levels(
-            self.ENTRY, "YES", confidence=0.7, market_volatility=0.0
+            self.ENTRY, "YES", confidence=0.8, market_volatility=0.0
         )
         assert result["stop_loss_pct"] == pytest.approx(5.0)
+
+    @pytest.mark.parametrize("volatility,expected", [(0.0, 5.6), (0.01, 5.7), (None, 7.0)])
+    def test_medium_confidence_above_floor(self, volatility, expected):
+        levels = StopLossCalculator.calculate_stop_loss_levels(
+            self.ENTRY, "YES", confidence=0.7, market_volatility=volatility
+        )
+        assert levels["stop_loss_pct"] == pytest.approx(expected)
+
+    @pytest.mark.parametrize("bad", [
+        {"time_to_expiry_days": NAN}, {"time_to_expiry_days": float("inf")},
+        {"market_volatility": -0.01},
+    ])
+    def test_invalid_inputs(self, bad):
+        with pytest.raises(ValueError):
+            StopLossCalculator.calculate_stop_loss_levels(self.ENTRY, "YES", **bad)
 
     def test_nan_volatility_must_raise(self):
         with pytest.raises(ValueError):
@@ -237,14 +231,6 @@ class TestStopLossLevelsHoldTime:
         result = StopLossCalculator.calculate_stop_loss_levels(0.40, "YES")
         assert result["max_hold_hours"] == 72
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason=(
-            "kalshi_toolbox/utils/stop_loss_calculator.py:64 an explicit time_to_expiry_days "
-            "of 0.0 is falsy and swallowed by `or 30.0`, so an about-to-expire "
-            "position gets a 72h hold instead of the 6h floor"
-        ),
-    )
     def test_explicit_zero_days_to_expiry_is_not_omitted(self):
         result = StopLossCalculator.calculate_stop_loss_levels(
             0.40, "YES", time_to_expiry_days=0.0

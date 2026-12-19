@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import json
+import runpy
 import sys
-import zlib
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from kalshi_toolbox.data.snapshot import SnapshotError, date_bound as _date_bound
 from kalshi_toolbox.sim.replay import format_report, replay, summarize
+from kalshi_toolbox.sim.evidence import assess_coverage
 from kalshi_toolbox.sim.synthetic import demo_days, demo_decide
 
 MAX_OUTCOME_PASSES = 6
@@ -28,15 +29,19 @@ def reckless_decide(market: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {"side": "yes", "est_prob": 0.99, "count": 100000, "rationale": "demo: reckless"}
 
 
-def run_demo(days: int = 30, seed: int = 6, quiet: bool = False, out=print) -> Dict[str, Any]:
+def run_demo(days: int = 30, seed: int = 6, quiet: bool = False, out=print,
+             html: str | None = None) -> Dict[str, Any]:
     """Two replays on generated markets. Needs no keys and touches no account."""
+    if days <= 0:
+        raise SystemExit("--days must be positive")
     snapshots, outcomes = demo_days(seed=seed, n_days=days)
     show = None if quiet else (lambda d: out(_day_line(d)))
 
     out("Demo: generated markets, no keys, no real orders.\n")
-    out("1) A bot whose model is better than the price")
+    out("1) A bot with access to a noisy estimate of the generated probability")
     good = asyncio.run(replay(snapshots, demo_decide, outcomes, on_day=show))
-    out("\n" + format_report(summarize(good), "Result") + "\n")
+    good_summary = summarize(good)
+    out("\n" + format_report(good_summary, "Result") + "\n")
 
     out("2) A reckless bot: YES on everything, 100,000 contracts an order")
     bad = asyncio.run(replay(snapshots, reckless_decide, outcomes, on_day=show))
@@ -45,10 +50,14 @@ def run_demo(days: int = 30, seed: int = 6, quiet: bool = False, out=print) -> D
     out(f"The guards cut every order to 10% of equity and blocked new buys on "
         f"{summary['halted_days']} of {summary['days']} days. They do not sell what a bot "
         f"already holds, so its drawdown still reached {summary['max_drawdown_pct']}%.")
-    out("Try another --seed: over 30 days a bot with a real edge can lose and a reckless one can win.")
-    out("Both bots are one `decide` function. Write yours: examples/06_custom_bot.py "
-        "(live) and examples/07_backtest_strategy.py (replay).")
-    return {"good": summarize(good), "reckless": summary}
+    out("Change --seed to see how much outcomes vary. This is a simulation.")
+    out("Start with examples/07_backtest_strategy.py for replay. "
+        "See examples/06_custom_bot.py for a separate dry-run example.")
+    if html:
+        from kalshi_toolbox.sim.review import write_review
+        write_review(html, [(good, good_summary), (bad, summary)], seed=seed)
+        out(f"Offline demo saved to {html}")
+    return {"good": good_summary, "reckless": summary}
 
 
 def load_decide(path: str) -> Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]:
@@ -56,38 +65,51 @@ def load_decide(path: str) -> Callable[[Dict[str, Any]], Optional[Dict[str, Any]
     file = Path(path)
     if not file.is_file():
         raise SystemExit(f"strategy file not found: {path}")
-    spec = importlib.util.spec_from_file_location(f"strategy_{file.stem}", file)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    decide = getattr(module, "decide", None)
+    # Read the selected source on every run. A same-size edit within one second
+    # can otherwise hit a stale timestamp-based .pyc and test the old strategy.
+    if file.suffix.lower() != ".py":
+        raise SystemExit("Choose a trusted Python strategy file with a .py extension")
+    module = runpy.run_path(str(file), run_name=f"strategy_{file.stem}")
+    decide = module.get("decide")
     if not callable(decide):
         raise SystemExit(f"{path} has no decide(market) function")
     return decide
 
 
 def prefilter(files: List[Path], decide, log=None) -> List[Tuple[Any, List[Dict[str, Any]]]]:
-    """Read every snapshot once and keep only the rows a replay can need: rows
-    ``decide`` acts on, plus later rows of those tickers (they price open positions)."""
-    from kalshi_toolbox.data.corpus import read_day
+    """Freeze one decision per ticker per snapshot, before outcome lookups.
 
+    Retain subsequent marks even if the strategy passes on a later day. A
+    replay after a cache refresh must use the exact same decisions.
+    """
+    from kalshi_toolbox.data.quality import read_checked_day
+
+    parents = {}
     seen: set = set()
     days = []
     for n, path in enumerate(files, 1):
         try:
-            now, rows = read_day(path)
-        except (OSError, EOFError, ValueError, zlib.error) as e:
-            # A damaged file is a gap, like a day with no capture. Never guess its contents.
+            capture = read_checked_day(path, parents)
+            now, rows = capture.at, capture.rows
+        except SnapshotError as error:
             if log:
-                log(f"  skipped {path.name}: unreadable ({type(e).__name__})")
+                label = path.name if str(error) != "filename" else "misnamed capture"
+                log(f"  skipped {label} ({error})")
             continue
+        if days and now <= days[-1][0]:
+            raise ValueError("Snapshot times must be strictly increasing")
         kept = []
+        # Only identical duplicates can collapse. Never let a strategy change the fill price.
         for row in rows:
-            ticker = row.get("ticker")
-            if ticker in seen:
-                kept.append(row)
-            elif decide(row) is not None:
+            ticker = row["ticker"]
+            decision = decide(dict(row))
+            if decision is not None:
+                if not isinstance(decision, dict):
+                    raise ValueError("decide() must return a dict or None")
+                decision = dict(decision)
                 seen.add(ticker)
-                kept.append(row)
+            if ticker in seen:
+                kept.append(dict(row, _replay_decision=decision))
         days.append((now, kept))
         if log:
             log(f"  read {n}/{len(files)} {path.name}: {len(rows):,} markets, {len(kept):,} kept")
@@ -108,11 +130,19 @@ async def _fetch(tickers: List[str]) -> Dict[str, Dict[str, Any]]:
 def run_backtest(strategy: str, corpus_dir: str = "data/corpus", outcomes_path: Optional[str] = None,
                  start: str = "", end: str = "", cash: float = 1000.0, count: int = 10,
                  max_orders_per_day: int = 20, fetch: bool = True, as_json: bool = False,
-                 out=print, log=None) -> int:
+                 out=print, log=None, html: str | None = None, require_depth: bool = False) -> int:
     from kalshi_toolbox.data.corpus import corpus_files
     from kalshi_toolbox.data.outcomes import OUTCOMES_FILE, load_outcomes, save_outcomes
 
     log = log or (lambda msg: print(msg, file=sys.stderr))
+    try:
+        first = _date_bound(start)
+        last = _date_bound(end)
+        if first and last and last < first:
+            raise ValueError
+    except ValueError:
+        out("Use valid inclusive YYYYMMDD dates with start on or before end.")
+        return 1
     decide = load_decide(strategy)
     files = corpus_files(corpus_dir, start, end)
     if not files:
@@ -120,14 +150,23 @@ def run_backtest(strategy: str, corpus_dir: str = "data/corpus", outcomes_path: 
             "`python -m kalshi_toolbox.data.corpus`; a backtest needs days of them.")
         return 1
     outcomes_file = Path(outcomes_path) if outcomes_path else Path(corpus_dir) / OUTCOMES_FILE
-    outcomes = load_outcomes(outcomes_file)
+    invalid = []
+    try:
+        outcomes = load_outcomes(outcomes_file, invalid=invalid)
+    except (ValueError, OSError):
+        out("Outcome cache is unreadable or contains conflicting settlements. Reconcile a copy.")
+        return 1
 
     log(f"Reading {len(files)} snapshots from {corpus_dir} ...")
     days = prefilter(files, decide, log)
+    if not days:
+        out("No readable snapshots. Check the corpus before evaluating a strategy.")
+        return 1
 
     def run():
-        return asyncio.run(replay(days, decide, outcomes, cash=cash, count=count,
-                                  max_orders_per_day=max_orders_per_day))
+        return asyncio.run(replay(days, lambda row: row["_replay_decision"], outcomes,
+                                  cash=cash, count=count,
+                                  max_orders_per_day=max_orders_per_day, require_depth=require_depth))
 
     # A settled position frees cash, which can open new positions that need their own
     # outcomes. Repeat until nothing is missing; the report always comes from a replay
@@ -147,7 +186,11 @@ def run_backtest(strategy: str, corpus_dir: str = "data/corpus", outcomes_path: 
         log(f"Fetched outcomes: {len(new)} of {len(need)} open markets have settled.")
         if not new:
             break
-        save_outcomes(outcomes_file, new)
+        try:
+            save_outcomes(outcomes_file, new)
+        except (ValueError, OSError):
+            out("Could not safely append outcomes. Reconcile the cache before retrying.")
+            return 1
         outcomes.update(new)
     else:
         result = run()
@@ -155,7 +198,19 @@ def run_backtest(strategy: str, corpus_dir: str = "data/corpus", outcomes_path: 
     summary = summarize(result)
     summary["snapshots"] = len(days)
     summary["unreadable_snapshots"] = len(files) - len(days)
-    summary["first_snapshot"], summary["last_snapshot"] = files[0].name, files[-1].name
+    dates = {ts.date() for ts, _ in days}
+    summary["invalid_outcomes"] = len(invalid)
+    summary["window_days"] = ((last or max(dates)) - (first or min(dates))).days + 1
+    summary["missing_days"] = summary["window_days"] - len(dates)
+    assess_coverage(summary)
+    summary["first_utc_date"] = min(dates).isoformat()
+    summary["last_utc_date"] = max(dates).isoformat()
+    summary["first_snapshot"] = f"markets_{min(dates):%Y%m%d}.jsonl.gz"
+    summary["last_snapshot"] = f"markets_{max(dates):%Y%m%d}.jsonl.gz"
+    if html:
+        from kalshi_toolbox.sim.review import write_review
+        write_review(html, [(result, summary)])
+        log(f"Private offline backtest saved to {html}")
     if as_json:
         out(json.dumps({"summary": summary, "trades": result.trades, "open": result.open}, indent=1))
     else:
@@ -163,4 +218,9 @@ def run_backtest(strategy: str, corpus_dir: str = "data/corpus", outcomes_path: 
                                    f"{len(days)} daily snapshots"))
         if len(days) < len(files):
             out(f"{len(files) - len(days)} snapshot file(s) could not be read and were skipped.")
+        if summary["missing_days"]:
+            out(f"{summary['missing_days']} calendar days lack captures in the "
+                f"{summary['window_days']}-day evaluation window.")
+        if invalid:
+            out(f"{len(invalid)} invalid records in the outcome cache. Check the original data.")
     return 0

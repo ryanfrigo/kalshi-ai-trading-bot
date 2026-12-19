@@ -26,6 +26,7 @@ from kalshi_toolbox.clients.kalshi_client import KalshiClient
 from kalshi_toolbox.clients.xai_client import XAIClient
 from kalshi_toolbox.utils.database import DatabaseManager, Market
 from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.config.trading_mode import entry_mode
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
 
 # Capital base for market-making sizing (USD). Fixed because no equity value
@@ -480,7 +481,9 @@ class AdvancedMarketMaker:
         """
         try:
             # Check if we're in live mode
-            live_mode = getattr(settings.trading, 'live_trading_enabled', False)
+            live_mode = entry_mode()
+            if type(live_mode) is not bool:
+                raise ValueError("Invalid trade mode")
             
             if live_mode:
                 # Place actual limit order with Kalshi
@@ -747,4 +750,4 @@ async def run_market_making_strategy(
         
     except Exception as e:
         logger.error(f"Error in market making strategy: {e}")
-        return {'error': str(e)} 
+        return {'error': str(e)}

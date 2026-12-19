@@ -13,11 +13,8 @@ Who calls EdgeFilter (grep):
     and never imports edge_filter.
   * filter_opportunities / get_edge_summary / the module-level helpers have no caller.
 
-Strict xfails pin real defects; each reason is file:line plus a concrete example. When a
-bug is fixed the xfail flips to XPASS(strict) and fails: delete the marker then.
 """
 import math
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -32,8 +29,6 @@ from kalshi_toolbox.utils.edge_filter import (
 )
 
 from kalshi_toolbox.utils.fees import taker_fee
-
-REPO = Path(__file__).resolve().parent.parent
 
 NAN = float("nan")
 EF = EdgeFilter
@@ -81,10 +76,26 @@ def test_taker_fee_rounds_once_per_order_not_per_contract():
     assert taker_fee(1, 0.50) * 100 == pytest.approx(2.00)
 
 
-def test_edge_filter_has_no_fee_model():
-    """Records the gap the fee xfail below depends on: edge_filter never sees a fee."""
-    src = (REPO / "kalshi_toolbox/utils/edge_filter.py").read_text().lower()
-    assert "fee" not in src
+@pytest.mark.parametrize("p", [0.5975, 0.4025])
+def test_fee_estimate_uses_whole_order_and_conservative_default(p):
+    single = EF.calculate_edge(p, 0.5, 0.9)
+    batch = EF.calculate_edge(p, 0.5, 0.9, contracts=100)
+    assert single.fee_per_contract == 0.02
+    assert single.net_edge == pytest.approx(0.0775) and not single.passes_filter
+    assert batch.fee_per_contract == 0.0175
+    assert batch.net_edge == pytest.approx(0.08) and batch.passes_filter
+
+
+@pytest.mark.parametrize("count", [True, 0, -1, 1.5, NAN, 1_000_001])
+def test_bad_count_fails_closed(count):
+    assert not EF.calculate_edge(0.9, 0.5, 0.9, contracts=count).passes_filter
+
+
+@pytest.mark.parametrize("floor", [True, NAN, 1.1, -0.1, None])
+def test_bad_minimum_fails_closed(monkeypatch, floor):
+    import kalshi_toolbox.config.settings as config
+    monkeypatch.setattr(config, "min_trade_edge", floor)
+    assert not EF.calculate_edge(0.9, 0.5, 0.9).passes_filter
 
 
 # ------------------------------------------------------------ edge / EV math
@@ -113,7 +124,7 @@ def test_reason_strings_name_the_failing_gate():
     low_conf = EF.calculate_edge(0.9, 0.5, 0.30)
     assert "below minimum" in low_conf.reason and "30.0%" in low_conf.reason
     thin = EF.calculate_edge(0.52, 0.50, 0.9)
-    assert "below required 3.0%" in thin.reason
+    assert "below required 8.0%" in thin.reason and "estimated fee" in thin.reason
     ok = EF.calculate_edge(0.60, 0.50, 0.9)
     assert ok.reason.startswith("Meets requirements")
 
@@ -141,8 +152,8 @@ def test_yes_no_mirror_is_symmetric(ai, mkt, conf):
 
 
 def test_symmetry_holds_at_the_exact_threshold():
-    a = EF.calculate_edge(0.53, 0.50, 0.8)
-    b = EF.calculate_edge(0.47, 0.50, 0.8)
+    a = EF.calculate_edge(0.60, 0.50, 0.8)
+    b = EF.calculate_edge(0.40, 0.50, 0.8)
     assert a.passes_filter and b.passes_filter
     assert (a.side, b.side) == ("YES", "NO")
 
@@ -157,14 +168,19 @@ def test_constants_pin_the_current_ladder():
 @pytest.mark.parametrize("conf,expected", [
     (0.99, 0.03), (0.80, 0.03), (0.7999, 0.05), (0.60, 0.05), (0.5999, 0.08), (0.35, 0.08), (0.0, 0.08),
 ])
-def test_required_edge_ladder_boundaries(conf, expected):
+def test_required_edge_ladder_boundaries(conf, expected, monkeypatch):
+    import kalshi_toolbox.config.settings as config
+    assert get_minimum_edge_for_confidence(conf) == 0.08
+    monkeypatch.setattr(config, "min_trade_edge", 0.01)
+    assert get_minimum_edge_for_confidence(conf) == max(EF.MIN_EDGE_REQUIREMENT, expected)
+    monkeypatch.setattr(EF, "MIN_EDGE_REQUIREMENT", 0.0)
     assert get_minimum_edge_for_confidence(conf) == expected
 
 
 @pytest.mark.parametrize("conf", [0.99, 0.8, 0.7999, 0.7, 0.6, 0.5999, 0.5, 0.45])
 def test_helper_ladder_agrees_with_calculate_edge_ladder(conf):
-    """The ladder is written twice (calculate_edge and the helper); they must not drift."""
-    need = get_minimum_edge_for_confidence(conf)
+    """A one-contract order at 50 cents needs the minimum plus a 2-cent fee."""
+    need = get_minimum_edge_for_confidence(conf) + 0.02
     just_over = EF.calculate_edge(0.5 + need + 0.0005, 0.5, conf)
     well_under = EF.calculate_edge(0.5 + need - 0.01, 0.5, conf)
     assert just_over.passes_filter
@@ -172,14 +188,14 @@ def test_helper_ladder_agrees_with_calculate_edge_ladder(conf):
 
 
 @pytest.mark.parametrize("conf,edge,passes", [
-    (0.80, 0.03, True),     # at the HIGH threshold
+    (0.80, 0.03, False),
     (0.80, 0.0285, False),  # clearly under it
-    (0.7999, 0.04, False),  # drops to the MEDIUM rung (needs ~5%)
-    (0.7999, 0.05, True),
-    (0.60, 0.05, True),
-    (0.5999, 0.05, False),  # drops to the LOW rung (needs ~8%)
-    (0.5999, 0.08, True),
-    (0.45, 0.08, True),     # at the confidence floor (settings' 0.45)
+    (0.7999, 0.04, False),
+    (0.7999, 0.10, True),
+    (0.60, 0.0999, False),
+    (0.5999, 0.05, False),
+    (0.5999, 0.10, True),
+    (0.45, 0.10, True),     # at the confidence floor (settings' 0.45)
     (0.4499, 0.50, False),  # under the floor, however big the edge
 ])
 def test_threshold_boundaries(conf, edge, passes):
@@ -194,23 +210,18 @@ def test_confidence_floor_is_inclusive():
 
 def test_module_helpers_use_default_confidence_0_7():
     r = calculate_edge(0.56, 0.50)
-    assert r.passes_filter and r.confidence_adjusted_edge == pytest.approx(0.06 * 0.7)
-    assert passes_edge_filter(0.56, 0.50) is True
+    assert not r.passes_filter and r.confidence_adjusted_edge == pytest.approx(0.06 * 0.7)
+    assert passes_edge_filter(0.60, 0.50) is True
     assert passes_edge_filter(0.52, 0.50) is False
     assert isinstance(r, EdgeFilterResult)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "kalshi_toolbox/utils/edge_filter.py:97 `edge_percentage > required_edge - 0.001`: the 'floating point' "
-    "tolerance is 0.1 point (float noise is ~1e-16), so conf 0.8 with a 2.95% edge passes a 3% "
-    "rule; at conf 0.5999 a 7.95% edge passes the 8% rule."))
 def test_edge_just_under_threshold_is_rejected():
     assert not EF.calculate_edge(0.5295, 0.50, 0.8).passes_filter
+    assert not EF.calculate_edge(0.59999999, 0.50, 0.8).passes_filter
+    assert not EF.calculate_edge(0.40000001, 0.50, 0.8).passes_filter
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "kalshi_toolbox/utils/edge_filter.py:40,87: MIN_EDGE_REQUIREMENT=4% is declared but never read; "
-    "HIGH_CONFIDENCE_EDGE=3% lets conf 0.9 trade a 3.0% edge, under the stated 4% minimum."))
 def test_nothing_passes_below_the_declared_minimum_edge():
     r = EF.calculate_edge(0.53, 0.50, 0.9)
     assert not r.passes_filter or r.edge_percentage >= EF.MIN_EDGE_REQUIREMENT
@@ -227,9 +238,6 @@ def test_edge_filter_confidence_floor_agrees_with_settings():
     assert EF.MIN_CONFIDENCE_FOR_TRADE >= settings.trading.min_confidence_to_trade
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "kalshi_toolbox/config/settings.py:201 min_trade_edge=0.08 is not honoured: edge_filter.py:40-43 trade at "
-    "3-8% depending on confidence, and min_trade_edge has no reader anywhere in src."))
 def test_edge_filter_never_trades_below_settings_min_trade_edge():
     import kalshi_toolbox.config.settings as s
     r = EF.calculate_edge(0.53, 0.50, 0.9)
@@ -270,7 +278,7 @@ def test_immediate_path_passes_settings_liquidity_and_expiry_limits_to_the_filte
 
 # ------------------------------------------------------------ fees
 def test_gross_edge_at_threshold_is_below_threshold_net_of_order_fee():
-    """Hand computation behind the fee xfail: 100 contracts @50c, conf 0.8, AI 53%."""
+    """One hundred contracts at 50 cents, confidence 0.8, forecast 53%."""
     fee_per_contract = order_fee_dollars(100, 50) / 100          # 1.75c
     gross = 0.53 - 0.50
     assert fee_per_contract == pytest.approx(0.0175)
@@ -278,14 +286,11 @@ def test_gross_edge_at_threshold_is_below_threshold_net_of_order_fee():
     assert gross - fee_per_contract < EF.HIGH_CONFIDENCE_EDGE
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "kalshi_toolbox/utils/edge_filter.py:93-101: edge is gross of Kalshi's taker fee. 100 contracts @50c, "
-    "AI 53% conf 0.8: gross 3.0% passes, but fee $1.75 (1.75c/contract) leaves a 1.25% net edge, "
-    "under the 3% rule. EdgeFilter takes no price/count so it cannot be fee-aware."))
 def test_edge_is_fee_aware():
-    gross = EF.calculate_edge(0.53, 0.50, 0.8)
+    gross = EF.calculate_edge(0.53, 0.50, 0.8, contracts=100)
     net = gross.edge_percentage - order_fee_dollars(100, 50) / 100
-    assert gross.passes_filter is (net >= EF.HIGH_CONFIDENCE_EDGE)
+    assert gross.net_edge == pytest.approx(net)
+    assert gross.passes_filter is (net >= get_minimum_edge_for_confidence(0.8))
 
 
 # ------------------------------------------------------------ bad inputs: fail closed or open?
@@ -431,8 +436,13 @@ def test_filter_opportunities_bypass_flag_returns_input_untouched():
     assert EF.filter_opportunities(opps, require_edge_filter=False) is opps
 
 
-def test_filter_opportunities_missing_fields_default_to_no_edge_and_are_rejected():
-    assert EF.filter_opportunities([{}, {"confidence": 0.9}]) == []
+def test_filter_opportunities_never_invents_missing_fields():
+    incomplete = [{}, {"confidence": 0.9}]
+    for field in _opp():
+        row = _opp(predicted_probability=0.91, market_probability=0.19)
+        del row[field]
+        incomplete.append(row)
+    assert EF.filter_opportunities(incomplete) == []
 
 
 def test_filter_opportunities_no_side_flips_for_no_trades():
@@ -450,7 +460,9 @@ def test_filter_opportunities_rejects_missing_confidence():
 
 
 def test_edge_summary_empty():
-    assert EF.get_edge_summary([]) == {"total": 0, "passed": 0, "pass_rate": 0.0}
+    summary = EF.get_edge_summary([])
+    assert set(summary) == set(EF.get_edge_summary([EF.calculate_edge(0.65, 0.5, 0.8)]))
+    assert all(value == 0 for value in summary.values())
 
 
 def test_edge_summary_math():
@@ -466,9 +478,6 @@ def test_edge_summary_math():
     assert s["side_balance"] == pytest.approx(2 / 3)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "kalshi_toolbox/utils/edge_filter.py:217 empty summary uses keys total/passed, the non-empty one uses "
-    "total_opportunities/passed_filter: a caller reading ['passed_filter'] KeyErrors on no data."))
 def test_edge_summary_has_the_same_keys_when_empty():
     assert set(EF.get_edge_summary([])) >= {"total_opportunities", "passed_filter"}
 

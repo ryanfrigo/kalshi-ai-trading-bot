@@ -27,12 +27,18 @@ from __future__ import annotations
 
 import json
 import math
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from kalshi_toolbox.agent.journal import is_pending
 from kalshi_toolbox.agent.learnings import reconcile_outcomes
+from kalshi_toolbox.agent.policy_history import evidence_valid
 from kalshi_toolbox.agent.settle import settlement_to_record
+
+from kalshi_toolbox.risk.risk_governor import runtime_file
+from kalshi_toolbox.utils.records import (
+    RecordError, open_record, replace_bytes_locked, same_records, writer_lock,
+)
+from kalshi_toolbox.utils.strict_json import loads
 
 DEFAULT_POLICY_PATH = "data/runtime/edge_policy.json"
 
@@ -162,6 +168,8 @@ def _warning_is_well_formed(rule: Dict[str, Any]) -> bool:
 
 
 def _haircut_is_well_formed(rule: Dict[str, Any]) -> bool:
+    if rule.get("band") is not None and not isinstance(rule["band"], str):
+        return False
     shrink_to, lo, hi = rule.get("shrink_to"), rule.get("lo"), rule.get("hi")
     if not (_is_number(shrink_to) and 0.0 <= shrink_to <= 1.0):
         return False
@@ -177,7 +185,7 @@ def policy_is_well_formed(policy: Any) -> bool:
     policy). A collection of the wrong type, or a rule without the fields the
     gate matches on, means the rules are unknown, which is a different thing.
     """
-    if not isinstance(policy, dict):
+    if not isinstance(policy, dict) or not evidence_valid(policy.get("meta")):
         return False
     for key, rule_ok in (("blocks", _block_is_well_formed),
                          ("warnings", _warning_is_well_formed),
@@ -301,19 +309,20 @@ def merge_settlement_records(
 ) -> List[Dict[str, Any]]:
     """Union an ALREADY-reconciled journal with settlement-derived records.
 
-    A ticker present in the reconciled journal is NOT re-added from settlements,
+    A ticker with a reconciled journal outcome is NOT re-added from settlements,
     so nothing is double-counted. Callers that have already reconciled (e.g.
     ``cli improve``, which reconciles once for the journal write-back) pass their
     reconciled list here to avoid reconciling twice. PURE.
     """
-    # A pending record (order outcome unknown) holds no settled result, so it must
-    # not hide the authoritative settlement on its ticker.
-    journaled = {r.get("ticker") for r in reconciled if not is_pending(r)}
+    # Unattributed, voided and pending orders cannot hide a settlement. Use
+    # its dollars once, without assigning the operator's method or prediction.
+    journaled = {r.get("ticker") for r in reconciled if r.get("outcome") and not is_pending(r)}
     extra: List[Dict[str, Any]] = []
     for s in settlements:
         rec = settlement_to_record(s)
         if rec and rec.get("ticker") not in journaled:
             extra.append(rec)
+            journaled.add(rec.get("ticker"))
     return reconciled + extra
 
 
@@ -338,21 +347,54 @@ def build_settled_records(
 # 5. Policy store — IO layer (the ONLY non-pure functions here)
 # ---------------------------------------------------------------------------
 
-def load_policy(path: str = DEFAULT_POLICY_PATH) -> Optional[Dict[str, Any]]:
-    """Load the active gate policy, or None if none has been saved yet."""
-    p = Path(path)
-    if not p.exists():
-        return None
+_UNSET = object()
+
+
+def load_policy(
+    path: str = DEFAULT_POLICY_PATH, *, strict: bool = False
+) -> Optional[Dict[str, Any]]:
+    """Strict callers distinguish a missing file from an unreadable gate."""
+    p = runtime_file(DEFAULT_POLICY_PATH, path)
     try:
-        return json.loads(p.read_text())
-    except (ValueError, OSError, RecursionError):  # RecursionError: JSON nested too deep
+        with open_record(p) as stream:
+            policy = loads(stream.read().decode("utf-8"))
+        if not policy_is_well_formed(policy):
+            raise ValueError
+        return policy
+    except FileNotFoundError:
+        return None
+    except (ValueError, OSError, RecursionError):
+        if strict:
+            raise RecordError("Saved gate is unreadable. Preserve and inspect it privately.") from None
         return None
 
 
-def save_policy(policy: Dict[str, Any], path: str = DEFAULT_POLICY_PATH) -> None:
-    """Persist the policy atomically (temp file + rename) as the active gate."""
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(p.suffix + ".tmp")
-    tmp.write_text(json.dumps(policy, indent=2))
-    tmp.replace(p)
+def policy_matches(path: str, expected: Optional[dict]) -> bool:
+    """Compare typed values, including absence, after asynchronous reads."""
+    try:
+        current = load_policy(path, strict=True)
+        if current is None or expected is None:
+            return current is expected
+        return same_records([current], [expected])
+    except (RecordError, ValueError, OSError, RecursionError):
+        return False
+
+
+def save_policy(
+    policy: Dict[str, Any], path: str = DEFAULT_POLICY_PATH, *, expected=_UNSET
+) -> None:
+    """Validate before replacing, checking an optional prior version under lock."""
+    p = runtime_file(DEFAULT_POLICY_PATH, path).absolute()
+    try:
+        encoded = json.dumps(policy, indent=2, allow_nan=False).encode("utf-8")
+        if not policy_is_well_formed(loads(encoded)):
+            raise ValueError
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        raise RecordError("Refusing to save an invalid policy") from None
+
+    with writer_lock(p):
+        if expected is _UNSET:
+            load_policy(str(p), strict=True)
+        elif not policy_matches(str(p), expected):
+            raise RecordError("Saved gate changed during review. Reconcile before retrying.")
+        replace_bytes_locked(p, encoded)

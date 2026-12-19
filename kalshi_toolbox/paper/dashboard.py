@@ -1,189 +1,203 @@
-"""
-Generate a static HTML dashboard for paper trading signals.
-Can be served via GitHub Pages or opened locally.
-"""
+"""Private offline ledger for simulated signals. No network resources or JavaScript."""
 
-import os
 from datetime import datetime, timezone
-from .tracker import get_all_signals, get_stats
+from html import escape
+from pathlib import Path
 
+from kalshi_toolbox.paper import tracker
+from kalshi_toolbox.paper.tracker import get_all_signals, summarize_signals
+from kalshi_toolbox.utils.local_html import write_local_html
 
-def generate_html(output_path: str = None) -> str:
-    """Generate the dashboard HTML and optionally write to file."""
-    stats = get_stats()
-    signals = get_all_signals()
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-
-    # Build cumulative P&L series for chart
-    settled = [s for s in reversed(signals) if s["outcome"] != "pending"]
-    cum_pnl = []
-    running = 0.0
-    for s in settled:
-        running += s["pnl"] or 0
-        cum_pnl.append({"x": s["settled_at"] or s["timestamp"], "y": round(running, 2)})
-
-    # Signal rows
-    rows_html = ""
-    for s in signals:
-        outcome_badge = {
-            "win": '<span class="badge win">WIN</span>',
-            "loss": '<span class="badge loss">LOSS</span>',
-            "pending": '<span class="badge pending">PENDING</span>',
-        }.get(s["outcome"], s["outcome"])
-
-        pnl_str = f"${s['pnl']:.2f}" if s["pnl"] is not None else "—"
-        pnl_class = "pos" if (s["pnl"] or 0) > 0 else "neg" if (s["pnl"] or 0) < 0 else ""
-
-        ts = s["timestamp"][:16].replace("T", " ")
-
-        rows_html += f"""
-        <tr>
-            <td>{ts}</td>
-            <td title="{s['market_id']}">{_trunc(s['market_title'], 50)}</td>
-            <td>{s['side']}</td>
-            <td>{s['entry_price']:.0%}</td>
-            <td>{s['confidence']:.0%}</td>
-            <td>{s['strategy']}</td>
-            <td>{outcome_badge}</td>
-            <td class="{pnl_class}">{pnl_str}</td>
-            <td title="{_escape(s['reasoning'])}">{_trunc(s['reasoning'], 40)}</td>
-        </tr>"""
-
-    # Chart data as JSON
-    import json
-    chart_json = json.dumps(cum_pnl)
-
-    html = f"""<!DOCTYPE html>
+# Match only the original generated paper dashboard on a first upgrade.
+_LEGACY = """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Kalshi AI Bot — Paper Trading Dashboard</title>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<title>Kalshi AI Bot — Paper Trading Dashboard</title>""".encode()
+
+
+def _money(value, digits=2):
+    if value is None:
+        return "—"
+    return ("−" if value < 0 else "") + f"${abs(value):,.{digits}f}"
+
+
+def _series(signals: list[dict]) -> list[tuple[float, float]]:
+    """Cumulative dollars in settlement order. Stop the chart if a row lacks P&L."""
+    rows = [row for row in signals if row["outcome"] != "pending"]
+    if not rows or any(r["estimated_net_pnl"] is None or not r["settled_at"] for r in rows):
+        return []
+    values = [(0.0, 0.0)]
+    for s in sorted(rows, key=lambda row: (row["settled_at"], row["id"])):
+        gross, net = values[-1]
+        values.append((gross + s["pnl"], net + s["estimated_net_pnl"]))
+    return values
+
+
+def _plot(signals):
+    values = _series(signals)
+    if not values:
+        return '<p class="empty">The chart needs settled signals with complete timestamps and costs.</p>'
+    low = min(min(pair) for pair in values)
+    high = max(max(pair) for pair in values)
+    span = high - low or 1
+
+    def y(v):
+        return 160 - 140 * (v - low) / span
+
+    def points(i):
+        return " ".join(f"{n * 800 / (len(values) - 1):.2f},{y(pair[i]):.2f}"
+                        for n, pair in enumerate(values))
+
+    return f"""
+    <div class="legend"><span>Before fees</span><span>After estimated fees</span></div>
+    <div class="chart">
+      <svg viewBox="0 0 800 180" preserveAspectRatio="none" role="img"
+           aria-label="Cumulative simulated P&amp;L by settlement. Final estimate {_money(values[-1][1])}.">
+        <path d="M0 {y(0):.2f} H800" stroke="#71958a" stroke-dasharray="4 6"/>
+        <polyline points="{points(0)}" stroke="#bdcfc7" stroke-dasharray="5 5"/>
+        <polyline points="{points(1)}" stroke="#9ff7b1"/>
+      </svg>
+      <span>{_money(high)}</span><span>{_money(low)}</span>
+    </div>
+    <div class="row"><small>Start</small><small>{len(values)-1} settlements</small></div>"""
+
+
+def _row(s):
+    status = escape(s["outcome"] or "unknown")
+    badge = status if status in {"win", "loss"} else "other"
+    confidence = f"{s['confidence']:.0%}" if isinstance(s["confidence"], (int, float)) else "—"
+    title = escape(s["market_title"])
+    return f"""<tr>
+      <td data-label="Entry UTC">{escape(s["timestamp"][:16].replace("T", " "))}</td>
+      <td><details><summary>{title}</summary><small>{escape(s["market_id"])}</small>
+          <p>{escape(s["reasoning"] or "No notes")}</p></details></td>
+      <td data-label="Side · Price">{escape(s["side"])} · {s["entry_price"]:.1%}</td>
+      <td data-label="Confidence">{confidence}</td><td data-label="Strategy">{escape(s["strategy"] or "—")}</td>
+      <td data-label="Outcome"><span class="{badge}">{status.upper()}</span></td>
+      <td data-label="Gross">{_money(s["pnl"])}</td><td data-label="Est. net">{_money(s["estimated_net_pnl"])}</td>
+    </tr>"""
+
+
+def generate_html(output_path: str | None = None) -> str:
+    """Render from one SQLite read. Signal details belong on the operator's device."""
+    signals = get_all_signals()
+    stats = summarize_signals(signals)
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    metrics = [
+        ("Total Signals", stats["total_signals"]),
+        ("Settled", stats["settled"]),
+        ("Pending", stats["pending"]),
+        ("Win Rate (before fees)", f"{stats['win_rate']}%"),
+        ("Total P&amp;L (before fees)", _money(stats["total_pnl"])),
+        ("Avg Return / Trade (before fees)", _money(stats["avg_return"], 4)),
+        ("Best trade", _money(stats["best_trade"])),
+        ("Worst trade", _money(stats["worst_trade"])),
+    ]
+    cells = "".join(f"<div><dt>{label}</dt><dd>{value}</dd></div>" for label, value in metrics)
+    rows = "".join(map(_row, signals)) or '<tr><td colspan="8">No paper signals yet.</td></tr>'
+    html = f"""<!doctype html>
+<!-- kalshi-toolbox:private-paper-v1 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Private paper ledger · Kalshi AI Trading Bot</title>
 <style>
-  :root {{ --bg: #0d1117; --card: #161b22; --border: #30363d; --text: #c9d1d9;
-           --green: #3fb950; --red: #f85149; --yellow: #d29922; --blue: #58a6ff; }}
-  * {{ margin:0; padding:0; box-sizing:border-box; }}
-  body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-          background: var(--bg); color: var(--text); padding: 1.5rem; }}
-  h1 {{ color: #fff; margin-bottom: .25rem; }}
-  .subtitle {{ color: #8b949e; margin-bottom: 1.5rem; font-size: .9rem; }}
-  .stats {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(160px,1fr));
-            gap: 1rem; margin-bottom: 1.5rem; }}
-  .stat {{ background: var(--card); border: 1px solid var(--border); border-radius: 8px;
-           padding: 1rem; text-align: center; }}
-  .stat .value {{ font-size: 1.8rem; font-weight: 700; }}
-  .stat .label {{ font-size: .75rem; color: #8b949e; margin-top: .25rem; }}
-  .stat .value.pos {{ color: var(--green); }}
-  .stat .value.neg {{ color: var(--red); }}
-  .chart-wrap {{ background: var(--card); border: 1px solid var(--border); border-radius: 8px;
-                 padding: 1rem; margin-bottom: 1.5rem; max-height: 300px; }}
-  table {{ width: 100%; border-collapse: collapse; background: var(--card);
-           border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }}
-  th {{ background: #21262d; text-align: left; padding: .6rem .8rem; font-size: .75rem;
-        text-transform: uppercase; color: #8b949e; position: sticky; top: 0; }}
-  td {{ padding: .5rem .8rem; border-top: 1px solid var(--border); font-size: .85rem; }}
-  tr:hover {{ background: #1c2128; }}
-  .badge {{ padding: 2px 8px; border-radius: 12px; font-size: .75rem; font-weight: 600; }}
-  .badge.win {{ background: #23302a; color: var(--green); }}
-  .badge.loss {{ background: #30201f; color: var(--red); }}
-  .badge.pending {{ background: #2a2415; color: var(--yellow); }}
-  .pos {{ color: var(--green); }}
-  .neg {{ color: var(--red); }}
-  .table-wrap {{ overflow-x: auto; }}
-  a {{ color: var(--blue); text-decoration: none; }}
-  .mode-banner {{ background: #1c2a1c; border: 1px solid var(--green); border-radius: 8px;
-                   padding: .6rem 1rem; margin-bottom: 1rem; color: var(--green); font-size: .9rem; }}
-  footer {{ margin-top: 2rem; text-align: center; color: #484f58; font-size: .8rem; }}
+* {{box-sizing:border-box}}
+body {{background:#f4f5ef;color:#17241e;width:min(1160px,92%);margin:auto;padding-bottom:35px;
+       font:15px/1.5 'Avenir Next','Segoe UI',sans-serif;font-variant-numeric:tabular-nums}}
+header,.row,.legend {{display:flex;align-items:center;justify-content:space-between;gap:14px}}
+header {{padding:20px 0;border-bottom:1px solid #17241e}}
+strong {{font-size:17px;letter-spacing:-.5px}}
+small,dt,.legend,th,td span {{font:600 11px/1.4 ui-monospace,monospace;letter-spacing:.6px;text-transform:uppercase}}
+h1 {{font:normal clamp(40px,4vw,58px)/1.1 Georgia,serif;letter-spacing:-2px;margin:28px 0 10px}}
+h2 {{font-size:20px;letter-spacing:-.5px;margin:24px 0 12px}}
+p,dt,small {{color:#52635a}}
+p {{margin:8px 0 20px}}
+.panel,dl,.table {{border:1px solid #cfd5ca;border-radius:12px;background:white;overflow:hidden}}
+.overview {{display:grid;grid-template-columns:1.4fr 1fr;gap:16px}}
+.panel {{padding:24px;color:white;background:#102b25;min-width:0}}
+.panel small,.panel p {{color:#c9d9d1}}
+.value {{font-size:clamp(30px,4vw,48px);font-weight:600;line-height:1.25;overflow-wrap:anywhere}}
+.legend {{justify-content:flex-start;margin-top:16px;color:#bdcfc7;flex-wrap:wrap;gap:8px 20px}}
+.legend span:last-child {{color:#9ff7b1}}
+.legend span:before {{content:'';display:inline-block;width:19px;vertical-align:middle;border-top:2px dashed;margin-right:8px}}
+.legend span:last-child:before {{border-top-style:solid}}
+.chart {{height:180px;position:relative;padding-right:82px}}
+.chart span {{position:absolute;right:0;font:12px monospace;top:13px}}
+.chart span:last-child {{top:auto;bottom:13px}}
+svg {{width:100%;height:100%}}
+polyline {{fill:none;stroke-width:2.5;vector-effect:non-scaling-stroke}}
+dl {{margin:0;display:grid;grid-template-columns:1fr 1fr;padding:8px 22px;gap:0 18px}}
+dl div {{display:flex;flex-direction:column;justify-content:center;border-bottom:1px solid #dde2da;padding:14px 0}}
+dl div:nth-last-child(-n+2) {{border:0}}
+dd {{margin:5px 0 0;font-size:21px;font-weight:600}}
+.table {{overflow-x:auto}}
+table {{border-collapse:collapse;width:100%;font-size:14px}}
+td,th {{text-align:left;padding:15px 13px;white-space:nowrap}}
+td {{border-top:1px solid #dde2da;vertical-align:top}}
+td:nth-child(2) {{min-width:245px;max-width:420px;white-space:normal;overflow-wrap:anywhere}}
+td p {{margin-bottom:0}}
+th {{color:#52635a}}
+summary {{cursor:pointer;font-weight:600}}
+summary:focus-visible {{outline:2px solid #b9620b}}
+td span {{padding:5px 8px;background:#eef2eb;border-radius:4px}}
+.win {{color:#06533f;background:#dbf6e0}} .loss {{color:#9c311d;background:#fce6df}}
+@media(max-width:860px){{.overview{{grid-template-columns:1fr}}.panel{{padding:18px}}.row{{flex-wrap:wrap}}}}
+@media(max-width:700px){{
+  thead {{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}}
+  table,tbody {{display:block}}
+  tr {{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:18px;border-top:1px solid #cfd5ca}}
+  tr:first-child {{border:0}}
+  td,td:nth-child(2) {{display:block;padding:0;min-width:0;max-width:none;white-space:normal;overflow-wrap:anywhere;border:0}}
+  td:nth-child(-n+2) {{grid-column:span 2}}
+  td:nth-child(2) {{grid-row:1;font-size:16px}}
+  td[data-label]:before {{content:attr(data-label);display:block;color:#52635a;font:600 11px/1.6 monospace;text-transform:uppercase}}
+}}
+@media(max-width:500px){{body{{font-size:14px}}header small{{max-width:96px;text-align:right}}.chart{{height:132px}}}}
 </style>
 </head>
 <body>
-<h1>📊 Paper Trading Dashboard</h1>
-<div class="mode-banner">📝 PAPER MODE — All positions and P&amp;L are <strong>simulated</strong>. No real money is at risk. P&amp;L excludes Kalshi trading fees.</div>
-<p class="subtitle">Kalshi AI Trading Bot — Signal tracker &amp; hypothetical P&amp;L · Updated {now}</p>
-
-<div class="stats">
-  <div class="stat"><div class="value">{stats['total_signals']}</div><div class="label">Total Signals</div></div>
-  <div class="stat"><div class="value">{stats['settled']}</div><div class="label">Settled</div></div>
-  <div class="stat"><div class="value">{stats['pending']}</div><div class="label">Pending</div></div>
-  <div class="stat"><div class="value">{stats['win_rate']}%</div><div class="label">Win Rate (before fees)</div></div>
-  <div class="stat"><div class="value {'pos' if stats['total_pnl']>=0 else 'neg'}">${stats['total_pnl']:.2f}</div><div class="label">Total P&amp;L (before fees)</div></div>
-  <div class="stat"><div class="value">${stats['avg_return']:.4f}</div><div class="label">Avg Return / Trade (before fees)</div></div>
-  <div class="stat"><div class="value pos">${stats['best_trade']:.2f}</div><div class="label">Best Trade</div></div>
-  <div class="stat"><div class="value neg">${stats['worst_trade']:.2f}</div><div class="label">Worst Trade</div></div>
+<header><strong>Kalshi AI Trading Bot</strong><small>Private · Paper mode</small></header>
+<main>
+<h1>Paper ledger</h1>
+<small>Simulated signals · Updated {now}</small>
+<p>One hypothetical contract per signal. Gross P&amp;L excludes Kalshi trading fees.
+The estimate subtracts one general taker fee per settled signal, with no charge for voids.
+Actual costs and fills may differ.</p>
+<div class="overview">
+<section class="panel" aria-label="Simulated results">
+<div class="row"><small>P&amp;L after estimated fees</small><small>Fees {_money(stats["estimated_fees"])}</small></div>
+<div class="value">{_money(stats["estimated_net_pnl"])}</div>
+{_plot(signals)}
+</section>
+<dl>{cells}</dl>
 </div>
-
-<div class="chart-wrap">
-  <canvas id="pnlChart"></canvas>
-</div>
-
-<div class="table-wrap">
+<h2>Signal history</h2>
+<p>Expand a market for private reasoning. Outcomes use returns before fees.</p>
+<div class="table" tabindex="0" role="region" aria-label="Paper signals">
 <table>
-<thead><tr>
-  <th>Time</th><th>Market</th><th>Side</th><th>Entry</th><th>Conf</th>
-  <th>Strategy</th><th>Outcome</th><th>P&amp;L</th><th>Reasoning</th>
-</tr></thead>
-<tbody>{rows_html if rows_html else '<tr><td colspan="9" style="text-align:center;padding:2rem;color:#8b949e;">No signals yet. Run the bot with <code>--paper</code> to start tracking.</td></tr>'}
-</tbody>
-</table>
-</div>
-
-<footer>
-  Generated by <a href="https://github.com/ryanfrigo/kalshi-ai-trading-bot">kalshi-ai-trading-bot</a> · Paper trading mode · Not financial advice
-</footer>
-
-<script>
-const data = {chart_json};
-if (data.length > 0) {{
-  new Chart(document.getElementById('pnlChart'), {{
-    type: 'line',
-    data: {{
-      labels: data.map(d => d.x.slice(0,10)),
-      datasets: [{{
-        label: 'Cumulative P&L ($)',
-        data: data.map(d => d.y),
-        borderColor: data[data.length-1].y >= 0 ? '#3fb950' : '#f85149',
-        backgroundColor: 'transparent',
-        tension: 0.3,
-        pointRadius: 2,
-      }}]
-    }},
-    options: {{
-      responsive: true,
-      maintainAspectRatio: false,
-      plugins: {{ legend: {{ display: false }} }},
-      scales: {{
-        x: {{ ticks: {{ color: '#8b949e', maxTicksLimit: 10 }}, grid: {{ color: '#21262d' }} }},
-        y: {{ ticks: {{ color: '#8b949e', callback: v => '$'+v }}, grid: {{ color: '#21262d' }} }}
-      }}
-    }}
-  }});
-}}
-</script>
+<thead><tr><th>Entry UTC</th><th>Market</th><th>Side · Price</th><th>Confidence</th>
+<th>Strategy</th><th>Outcome</th><th>Gross</th><th>Est. net</th></tr></thead>
+<tbody>{rows}</tbody></table></div>
+</main>
 </body>
-</html>"""
-
+</html>
+"""
     if output_path:
-        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-        with open(output_path, "w") as f:
-            f.write(html)
-
+        write_local_html(output_path, html, legacy_header=_LEGACY)
     return html
 
 
-def _trunc(s: str, n: int) -> str:
-    if not s:
-        return ""
-    return s[:n] + "…" if len(s) > n else s
-
-
-def _escape(s: str) -> str:
-    if not s:
-        return ""
-    return s.replace('"', '&quot;').replace("<", "&lt;").replace(">", "&gt;")
+def dashboard_path() -> Path:
+    db = Path(tracker.DB_PATH)
+    return db.with_name("paper_dashboard.html" if db.name == "paper_trades.db" else db.name + ".review.html")
 
 
 if __name__ == "__main__":
-    out = os.path.join(os.path.dirname(__file__), "..", "..", "data", "paper_dashboard.html")
-    generate_html(out)
-    print(f"Dashboard generated: {out}")
+    out = dashboard_path()
+    generate_html(str(out))
+    print(f"Private paper ledger saved to {out}")

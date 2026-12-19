@@ -108,7 +108,7 @@ def test_improve_writes_settlements_journal_and_gate_and_closes_client(improve):
     assert _labels(load_policy()) == ["KXL"]
     assert "LOOP: pulled 5 settlement(s), reconciled 5 new outcome(s)" in out
     assert "+ BLOCK category=KXL (n=5, $-45.00)" in out
-    assert f"Saved active gate → {DEFAULT_POLICY_PATH}" in out
+    assert f"Saved active gate → {Path(DEFAULT_POLICY_PATH).resolve()}" in out
     assert err == ""
 
 
@@ -153,7 +153,7 @@ def test_failed_pull_note_goes_to_stderr_so_json_stays_parseable(improve):
     client = FakeKalshi(error=DOWN)
     data, err = improve(client, as_json=True)
     assert data["settlements_pulled"] == 0
-    assert "live settlement pull unavailable: 503 from exchange" in err
+    assert "Live settlement pull unavailable" in err and "503 from exchange" not in err
     assert client.closed == 1
 
 
@@ -171,7 +171,8 @@ def test_client_that_will_not_build_falls_back_too(improve, monkeypatch, capsys)
 
     monkeypatch.setattr(kc, "KalshiClient", boom)
     cli.cmd_improve(argparse.Namespace(dry=False, json=False))
-    assert "no keys" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "Live settlement pull unavailable" in err and "no keys" not in err
 
 
 # ---------------------------------------------------------------- improve: --dry
@@ -204,12 +205,15 @@ def test_dry_does_not_count_a_row_already_in_the_log_twice(improve):
     assert dry["diff"]["added_blocks"] == dry["diff"]["removed_blocks"] == []
 
 
-def test_dry_keeps_the_logged_row_when_a_pull_disagrees_as_a_real_run_does(improve):
+@pytest.mark.parametrize("dry", [True, False])
+def test_changed_settlement_stops_both_preview_and_write_without_erasing_loss(improve, dry):
     write_journal(JOURNAL)
     improve(FakeKalshi(LOSSES))
-    dry, _ = improve(FakeKalshi(WINS), dry=True, as_json=True)
-    wet, _ = improve(FakeKalshi(WINS), as_json=True)
-    assert _labels(dry["policy"]) == _labels(wet["policy"]) == ["KXL"]
+    before = (load_journal(), load_settlements(), load_policy())
+    with pytest.raises(ValueError, match="Changed settlement"):
+        improve(FakeKalshi(WINS), dry=dry, as_json=True)
+    assert _labels(load_policy()) == ["KXL"]
+    assert (load_journal(), load_settlements(), load_policy()) == before
 
 
 def test_dry_adds_only_the_rows_the_log_lacks(improve):
@@ -231,7 +235,7 @@ def test_lost_records_and_a_failed_pull_keep_the_block(improve):
     assert Path(DEFAULT_POLICY_PATH).read_bytes() == saved
     assert "saved gate kept: it came from 5 settled trades, this run has 0" in err
     assert DEFAULT_POLICY_PATH in err
-    assert f"Kept the saved gate → {DEFAULT_POLICY_PATH}" in out
+    assert f"Kept the saved gate → {Path(DEFAULT_POLICY_PATH).resolve()}" in out
     assert "Saved active gate" not in out
     assert "unblock" not in out
     assert "category=KXL" in out  # the gate shown is the one still in force
@@ -376,6 +380,34 @@ def test_edge_human_output_matches_the_report(edge):
     assert "VERDICT:" in out
 
 
+def test_winning_sample_cannot_hide_an_unassigned_settled_buy(edge):
+    tickers = [f"DEMO-{i}" for i in range(11)]
+    write_journal([_buy(t) for t in tickers])
+    wins = [_raw(t, result="no", revenue=1000) for t in tickers]
+    complete = edge(FakeKalshi(wins), as_json=True)
+    assert complete["unassigned_settlements"] == complete["unverified_outcomes"] == 0
+    assert "BEATING THE BOOK" in complete["verdict"]
+    # Add an unmatched lot to the last position. Enough wins remain to clear
+    # the ordinary sample-size gate, but the missing market changes coverage.
+    wins[-1].update(no_count_fp="20", no_total_cost_dollars="18", revenue=2000)
+    subset = edge(FakeKalshi(wins), as_json=True)
+    assert subset["n_forward"] == 10 and subset["unassigned_settlements"] == 1
+    assert subset["edge_vs_book"]["overall"]["realized_winrate"] == 1.0
+    assert "ATTRIBUTION REVIEW REQUIRED" in subset["verdict"]
+    assert "BEATING THE BOOK" not in subset["verdict"]
+    assert "Unassigned settled markets: 1" in edge(FakeKalshi(wins))
+
+
+def test_legacy_forward_outcomes_stay_visible_with_a_review_flag(edge):
+    earlier = _buy("KXL-0", outcome={"won": True, "pnl": 1, "settled_time": "2026-10-02T00:00:00Z"})
+    write_journal([earlier])
+    scored = edge(FakeKalshi(), as_json=True)
+    assert scored["unverified_outcomes"] == scored["n_forward"] == 1
+    assert scored["unassigned_settlements"] == 0
+    assert "ATTRIBUTION REVIEW REQUIRED" in scored["verdict"]
+    assert load_journal() == [earlier]
+
+
 def test_edge_refuses_to_measure_when_the_pull_fails(edge):
     """No local fallback: a stale number here would read as the headline metric."""
     write_journal(JOURNAL)
@@ -439,3 +471,50 @@ def test_print_sorts_groups_by_label(capsys):
     cli._print_edge_report(_report([_settled("Z-1", category="ZZZ"), _settled("A-1", category="AAA")]), as_json=False)
     out = capsys.readouterr().out
     assert out.index("AAA") < out.index("ZZZ")
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_losing_journal_cannot_remove_method_block_at_same_or_higher_count(improve, legacy):
+    write_journal([dict(r, method="baseline") for r in JOURNAL])
+    improve(FakeKalshi(LOSSES))
+    saved = load_policy()
+    assert "baseline" in _labels(saved)
+    if legacy:
+        del saved["meta"]["journal_settled_n"]
+        _save_gate(saved)
+    Path(DEFAULT_JOURNAL_PATH).unlink()
+    data, _ = improve(FakeKalshi(LOSSES + [_raw("EXTRA")]), as_json=True)
+    assert data["gate_kept"] and load_policy() == saved
+
+
+def test_journal_loss_alone_keeps_calibration_even_at_same_count(improve):
+    write_journal(JOURNAL)
+    improve(FakeKalshi(LOSSES))
+    saved = load_policy()
+    assert saved["haircuts"]
+    Path(DEFAULT_JOURNAL_PATH).unlink()
+    data, _ = improve(FakeKalshi(LOSSES), as_json=True)
+    assert data["gate_kept"] and load_policy() == saved
+
+
+def test_agent_files_follow_runtime_override(tmp_path, monkeypatch):
+    from kalshi_toolbox.agent.learnings import append_learnings, load_learnings
+    from kalshi_toolbox.agent.policy import save_policy
+    from kalshi_toolbox.agent.settle import record_settlements
+
+    runtime = tmp_path / "store"
+    monkeypatch.setenv("KALSHI_RUNTIME_DIR", str(runtime))
+    write_journal(JOURNAL)
+    save_policy({"blocks": []})
+    record_settlements([settlement_pnl(LOSSES[0])])
+    append_learnings([{"kind": "test", "claim": "one"}])
+    monkeypatch.chdir(tmp_path)
+    assert load_journal() == JOURNAL and load_policy() == {"blocks": []}
+    assert len(load_settlements()) == len(load_learnings()) == 1
+    assert len([p for p in runtime.iterdir() if p.suffix != ".lock"]) == 4
+    assert {p.name for p in runtime.glob("*.lock")} == {
+        "decision_journal.jsonl.lock", "settlements.jsonl.lock", "edge_policy.json.lock"
+    }
+    monkeypatch.setenv("KALSHI_RUNTIME_DIR", "relative")
+    with pytest.raises(ValueError, match="absolute"):
+        load_policy()

@@ -32,6 +32,7 @@ from kalshi_toolbox.utils.database import DatabaseManager
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
 from kalshi_toolbox.clients.xai_client import XAIClient
 from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.config.trading_mode import trading_scope
 
 from kalshi_toolbox.strategies.unified_trading_system import run_unified_trading_system, TradingSystemConfig
 
@@ -45,6 +46,8 @@ class TradingBot:
     """
 
     def __init__(self, live_mode: bool = False):
+        if type(live_mode) is not bool:
+            raise TypeError("live_mode must be a boolean")
         self.live_mode = live_mode
         self.logger = get_trading_logger("trading_bot")
         self.shutdown_event = asyncio.Event()
@@ -70,6 +73,10 @@ class TradingBot:
 
     async def run_trading_mode(self):
         """Run the example trading system with all its strategies."""
+        with trading_scope(self.live_mode):
+            await self._run_tasks()
+
+    async def _run_tasks(self):
         try:
             self.logger.info("Trading bot started")
             self.logger.info(f"📊 Trading Mode: {'LIVE' if self.live_mode else 'PAPER'}")
@@ -209,13 +216,11 @@ class TradingBot:
                 
                 if results and results.total_positions > 0:
                     self.logger.info(
-                        f"✅ Cycle #{cycle_count} Complete - "
-                        f"Positions: {results.total_positions}, "
-                        f"Capital Used: ${results.total_capital_used:.0f} ({results.capital_efficiency:.1%}), "
-                        f"Expected Return: {results.expected_annual_return:.1%}"
+                        f"Cycle {cycle_count} planned {results.total_positions} positions "
+                        f"using ${results.total_capital_used:.2f}. Check receipts for actual fills."
                     )
                 else:
-                    self.logger.info(f"📊 Cycle #{cycle_count} Complete - No new positions created")
+                    self.logger.info(f"Cycle {cycle_count} returned no allocation plan. Check receipts independently.")
                 
                 # Wait for next cycle (settings.trading.scan_interval_seconds)
                 await asyncio.sleep(settings.trading.scan_interval_seconds)

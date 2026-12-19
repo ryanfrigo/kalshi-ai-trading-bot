@@ -83,6 +83,36 @@ async def test_trade_default_is_dry_run(patched_client):
     assert pgo.call_args.kwargs["dry"] is True
 
 
+@pytest.mark.parametrize("value", [None, "true", "yes", "false", 1, 0])
+@pytest.mark.parametrize("tool", ["trade", "close"])
+async def test_non_boolean_confirmations_cannot_select_execution(tool, value, patched_client):
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    call = getattr(server, tool)
+    args = {"ticker": "TEST", "confirm": value}
+    if tool == "trade":
+        args.update(side="yes", count=1)
+    with patch.object(server, "_with_client", AsyncMock()) as start:
+        assert (await call(**args))["ok"] is False
+        with pytest.raises(ToolError):
+            await server.mcp.call_tool(tool, args)
+        start.assert_not_awaited()
+
+
+@pytest.mark.parametrize("changes", [
+    {"override_policy": "true"}, {"count": True}, {"count": "1"},
+    {"price": True}, {"est_prob": True}, {"max_position_pct": True}
+])
+async def test_no_string_override_or_boolean_amounts_reach_a_client(changes):
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    args = {"ticker": "TEST", "side": "yes", "count": 1, "confirm": True, **changes}
+    with patch.object(server, "_with_client", AsyncMock()) as start:
+        with pytest.raises(ToolError):
+            await server.mcp.call_tool("trade", args)
+        start.assert_not_awaited()
+
+
 async def test_trade_confirm_true_places_live(patched_client):
     """Only confirm=True flips the guarded call to a live (dry=False) order."""
     with patch("kalshi_toolbox.agent.toolbelt.place_guarded_order", new=AsyncMock(

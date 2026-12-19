@@ -102,13 +102,15 @@ def _verdict_section(edge: Dict[str, Any]) -> List[str]:
         "",
         f"> **{edge.get('verdict', 'n/a')}**",
         "",
-        "Only *forward-settled* trades — where the market resolved strictly "
-        "after the trade — count as out-of-sample evidence. Everything else is "
-        "quarantined, never silently counted.",
+        "Scores cover journal entries where the recorded resolution followed the trade. "
+        "Review missed fills, earlier outcomes and mixed markets separately. "
+        "A timing check alone cannot establish out-of-sample performance.",
         "",
         "| Metric | Value |",
         "|---|---|",
         f"| Settled trades (journal) | {edge.get('n_settled', 0)} |",
+        f"| Settled markets with unassigned buys | {edge.get('unassigned_settlements', 'unchecked')} |",
+        f"| Older forward outcomes to verify | {edge.get('unverified_outcomes', 'unchecked')} |",
         f"| Forward-settled (scorable) | {edge.get('n_forward', 0)} |",
         f"| Quarantined (suspect / unknown) | {edge.get('n_suspect', 0)} / {edge.get('n_unknown', 0)} |",
         f"| Brier score | {_metric(edge.get('brier'))} |",
@@ -123,23 +125,29 @@ def _settlements_section(summary: Dict[str, Any]) -> List[str]:
     lines = [
         "## Account settlement history",
         "",
-        "Every settlement Kalshi reports for this account, wins and losses.",
+        "Local records only. Recent pulls request the primary subaccount. "
+        "Check the scope of older rows. The recent settlements endpoint excludes archived history. "
+        "A market held on both sides contributes dollars without a directional win. "
+        "These sums may omit earlier exits, transfers and other activity. "
+        "Reconcile them with the full account ledger before drawing conclusions.",
         "",
         "| Metric | Value |",
         "|---|---|",
         f"| Settled markets | {n} |",
-        f"| Win rate | {_pct(wr) if wr is not None else 'n/a'} |",
-        f"| Net realized P&L | {_money(summary.get('pnl', 0))} |",
+        f"| Binary outcomes | {summary.get('binary_n', n)} |",
+        f"| Binary win rate | {_pct(wr) if wr is not None else 'n/a'} |",
+        f"| Net settlement P&L | {_money(summary.get('pnl', 0))} |",
         "",
     ]
     by_side = summary.get("by_side") or {}
     if by_side:
-        lines += ["| Side held | n | Win rate | P&L |", "|---|---|---|---|"]
+        lines += ["| Side held | n | Binary n | Binary win rate | P&L |", "|---|---|---|---|---|"]
         for side, d in sorted(by_side.items()):
             side_n = d.get("n", 0)
-            side_wr = (d.get("wins", 0) / side_n) if side_n else 0
+            binary = d.get("binary_n", side_n)
+            side_wr = _pct(d.get("wins", 0) / binary) if binary else "n/a"
             lines.append(
-                f"| {side.upper()} | {side_n} | {_pct(side_wr)} | {_money(d.get('pnl', 0))} |"
+                f"| {side.upper()} | {side_n} | {binary} | {side_wr} | {_money(d.get('pnl', 0))} |"
             )
         lines.append("")
     return lines
@@ -247,7 +255,7 @@ def render_report(
     lines += [
         "---",
         "",
-        "**How this report is made:** `settle` pulls the account's settlements, "
+        "**Method.** `settle` pulls recent account settlements, "
         "`learnings` joins them to the decision journal, `improve` re-derives "
         "the Edge Policy, and `report` renders this page from those files. The "
         "scoring code is `kalshi_toolbox/agent/edge.py` (pure, deterministic, "

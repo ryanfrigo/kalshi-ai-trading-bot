@@ -26,12 +26,11 @@ class FakeClient:
     async def get_balance(self):
         return {"balance": 1000, "portfolio_value": 250}
 
-    async def _make_authenticated_request(self, method, path, params=None):
-        assert method == "GET"
+    async def get_positions(self, **params):
         self.cursors.append(params.get("cursor"))
         return self.pages.pop(0)
 
-    async def get_orders(self, status=None):
+    async def get_orders(self, status=None, **kwargs):
         if self.orders_fail:
             raise RuntimeError("503")
         return {"orders": self.orders, "cursor": self.orders_cursor}
@@ -84,20 +83,61 @@ async def test_a_position_with_no_position_fp_is_reported():
 
 
 async def test_hitting_the_position_page_cap_is_reported():
-    c = FakeClient(pages=[{"market_positions": [], "cursor": "more"}] * 30)
+    c = FakeClient(pages=[{"market_positions": [], "cursor": str(i)} for i in range(30)])
     assert (await _brief(c))["read_errors"] == ["positions: page cap"]
     assert c.pages == []
 
 
 async def test_a_last_position_page_inside_the_cap_is_not_an_error():
-    c = FakeClient(pages=[{"market_positions": [], "cursor": "more"}] * 29 + [{"market_positions": []}])
+    c = FakeClient(pages=[{"market_positions": [], "cursor": str(i)} for i in range(29)] + [{"market_positions": []}])
     assert (await _brief(c))["read_errors"] == []
 
 
-async def test_more_resting_pages_than_were_read_is_reported():
-    b = await _brief(FakeClient(pages=[{"market_positions": []}], orders=[{"ticker": "A"}], orders_cursor="more"))
-    assert len(b["resting_orders"]) == 1
-    assert b["read_errors"] == ["resting_orders: first page only"]
+def _order(key):
+    return {"ticker": key, "order_id": key, "remaining_count_fp": "1.50"}
+
+
+async def test_resting_orders_follow_each_cursor_and_keep_partial_results_on_failure():
+    class Paged(FakeClient):
+        async def get_orders(self, limit, cursor, status):
+            assert status == "resting" and limit == 200
+            if cursor is None:
+                return {"orders": [_order("A")], "cursor": "more"}
+            assert cursor == "more"
+            if self.orders_fail:
+                raise RuntimeError("private message")
+            return {"orders": [_order("B")]}
+
+    for failed in (False, True):
+        b = await _brief(Paged(pages=[{"market_positions": []}], orders_fail=failed))
+        assert [o["ticker"] for o in b["resting_orders"]] == (["A"] if failed else ["A", "B"])
+        assert b["read_errors"] == (["resting_orders"] if failed else [])
+
+
+async def test_repeated_cursors_and_duplicate_rows_never_inflate_counts():
+    b = await _brief(FakeClient(
+        pages=[{"market_positions": [_pos("A")], "cursor": "repeat"}] * 2,
+        orders=[_order("A")], orders_cursor="repeat",
+    ))
+    assert len(b["positions"]) == len(b["resting_orders"]) == 1
+    assert "positions: incomplete read" in b["read_errors"]
+    assert "resting_orders" in b["read_errors"]
+
+
+async def test_fractional_quantities_are_never_rounded_to_whole_contracts():
+    positions = [_pos("A", "-0.35"), _pos("B", "1.99"), _pos("C", "0.001")]
+    b = await _brief(FakeClient(pages=[{"market_positions": positions}]))
+    assert [(p["side"], p["count"]) for p in b["positions"]] == [("NO", .35), ("YES", 1.99)]
+    assert b["read_errors"] == ["position C"]
+
+
+async def test_bad_amounts_and_resting_counts_cannot_be_mistaken_for_zero():
+    p = {**_pos("A"), "market_exposure_dollars": "not a price"}
+    o = {**_order("C"), "remaining_count_fp": "-2.00"}
+    b = await _brief(FakeClient(pages=[{"market_positions": [p]}], orders=[o]))
+    assert b["positions"][0]["exposure"] is None
+    assert b["resting_orders"][0]["remaining"] is None
+    assert len(b["read_errors"]) == 2
 
 
 async def test_a_flat_position_is_not_an_error():
@@ -124,6 +164,7 @@ class NoBalanceClient(FakeClient):
 async def test_a_balance_reply_missing_a_figure_is_reported(bal):
     b = await _brief(NoBalanceClient(bal, pages=[{"market_positions": []}]))
     assert b["read_errors"] == ["balance"]
+    assert b["equity"] is b["cash"] is b["portfolio"] is None
 
 
 async def test_a_real_zero_balance_is_not_an_error():
@@ -168,7 +209,7 @@ class OrdersReplyClient(FakeClient):
         super().__init__(**kw)
         self.reply = reply
 
-    async def get_orders(self, status=None):
+    async def get_orders(self, status=None, **params):
         return self.reply
 
 
@@ -185,7 +226,7 @@ async def test_a_resting_reply_with_no_list_is_reported(reply):
 
 
 async def test_a_resting_row_that_is_no_dict_is_reported():
-    b = await _brief(OrdersReplyClient({"orders": [None, {"ticker": "A"}]}, pages=[{"market_positions": []}]))
+    b = await _brief(OrdersReplyClient({"orders": [None, _order("A")]}, pages=[{"market_positions": []}]))
     assert [o["ticker"] for o in b["resting_orders"]] == ["A"]
     assert b["read_errors"] == ["resting_orders: bad row"]
 
@@ -230,3 +271,12 @@ async def test_a_partial_balance_reaches_the_governor_as_unreadable():
     c = CountingClient([{"balance": 1000}], pages=[{"market_positions": []}])
     b = await account_brief(c, governor=gov)
     assert gov.equity == 0 and b["read_errors"] == ["balance"]
+
+
+async def test_fixed_point_only_read_used_for_both_governor_and_display():
+    gov = FakeGovernor()
+    c = CountingClient([{"balance_dollars": "10.0000", "portfolio_value_dollars": "2.5099"}],
+                       pages=[{"market_positions": []}])
+    b = await account_brief(c, governor=gov)
+    assert gov.equity == 1250 and b["read_errors"] == []
+    assert (b["cash"], b["portfolio"], b["equity"]) == (10.0, 2.5, 12.5)

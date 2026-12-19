@@ -26,6 +26,7 @@ def test_policy_note_recorded_when_present_absent_otherwise():
     # ephemeral response — the "override is recorded" claim depends on this.
     without = make_decision_record(ticker="X", side="no", count=1, price=0.9)
     assert "policy_note" not in without
+    assert without["strategy"] == "unspecified" and "submission_route" not in without
     with_note = make_decision_record(
         ticker="X", side="no", count=1, price=0.9,
         policy_note={"overridden_block": ["category=KXCPI loses money"]})

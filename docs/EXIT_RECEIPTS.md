@@ -1,0 +1,45 @@
+# Reviewing an interrupted SQLite exit
+
+This page covers the legacy position tracker in [jobs/execute.py](../kalshi_toolbox/jobs/execute.py). It uses its own local database. The guarded journal, bulk commands, outside orders and other programs have separate records. Reconcile the whole account independently. Never use this job as an ownership check for a shared account. Even a matching position size and a successful entry cannot exclude later manual trades.
+
+## Before an upgrade
+
+Stop every writer and preserve a private, consistent database backup. Test the migration on an isolated copy first. Do not downgrade a working database or mix old and new writers. The schema adds a nullable `positions.exit_request_id` and separate `exit_receipts` and `exit_fills` tables. It cannot reconstruct orders sent by older versions. The legacy `positions.live` flag was also used by simulation.
+
+## How to read an exit
+
+| State | What the tracker knows |
+| --- | --- |
+| `pending` | A request was saved before the order call. It may never have left the process, or it may already have traded. Reserve its full possible exposure. |
+| `rejected` | A typed local refusal or definitive exchange rejection. A timeout, duplicate ID or generic exception cannot establish this. |
+| `resting` | An order ID and positive remaining count were verified. Only the filled part can reduce the position. |
+| `terminal` | No outstanding quantity on this order. The position can still have contracts if the order was smaller than the position, partially filled or unfilled. |
+
+`positions.exit_order_id` holds `coid:` plus the request ID while dispatch is unresolved, then the exchange ID while an order rests. The latest request ID stays on the position even after resolution. That prevents a stale worker from submitting again after another worker clears the hold. Each new attempt also competes for a single active ledger row per market.
+
+A [direct reply](https://docs.kalshi.com/api-reference/orders/create-order-v2) must match the request ID, order identity, terms and fill quantities. A sale needs an execution price on the unified YES book. A NO sale uses its complement. The tracker records the actual filled quantity and the corresponding **gross** proceeds. `fees` stores the per-contract fee multiplied by the filled count when reported. Empty fees are unknown. The trade log records gross P&L and observation time. It cannot establish the net result, exact fill times, order ownership or attribution. Reconcile exchange fills, entry fees, exit fees, corrections, cash flows and open positions before reporting performance.
+
+## What a restart can verify
+
+On a tracking pass, requests with a durable ID use a [GET-only review](../kalshi_toolbox/jobs/exit_review.py). It cannot place, replace or cancel an order. The surrounding legacy tracking job can submit orders in live mode. Never launch that job to inspect a private database.
+
+The reviewer explicitly requests the primary subaccount. It checks both current and archived order lists for the same client ID and a single exchange ID. It reads the order before and after paging the fills. Only a definitive 404 permits an archived detail lookup. Current fills use the order ID filter. The historical endpoint uses a market filter, so unrelated orders are excluded locally. A missing cursor, failed request, material change, conflicting copy, bad timestamp, excessive page count or missing economic evidence keeps the order on hold.
+
+Individual fills must match the request window, market, order, direction and limit. The previous partial sale must match the beginning of the fill history, including the amount and any known fees. Fills with an identical timestamp are considered together. The tracker cannot choose a favorable ordering within a tie. Matching copies across datasets count once. Previously saved fills cannot disappear or be replaced with a different ID of the same value. Only the increase in confirmed proceeds and contracts reaches the gross trade log.
+
+This is a conservative consistency check. The exchange can change between reads. A local clock discrepancy or precision difference can withhold a genuine sale. The lookup is bounded to ten current order pages, five archived order pages and five pages per fill source. It cannot prove completeness beyond the provided pages or exclusive ownership. Earlier records with no durable request ID require separate review.
+
+## When a request needs review
+
+1. Stop further submissions. Keep the original working directory and all ledger rows. Never delete a hold or resend to test whether the first order succeeded.
+2. Compare the original request ID with [current orders](https://docs.kalshi.com/api-reference/orders/get-orders) and [archived orders](https://docs.kalshi.com/api-reference/historical/get-historical-orders). An empty search cannot prove rejection.
+3. Compare the exact exchange order ID with [current fills](https://docs.kalshi.com/api-reference/portfolio/get-fills) and [archived fills](https://docs.kalshi.com/api-reference/historical/get-historical-fills). Verify every page, market, partition, direction, execution quantity, price and fee. Leave unrelated activity unassigned.
+4. If evidence conflicts, leave the hold in place. A price on a limit order cannot prove the amount received. The old `reconcile_exit_fill` helper is read-only. Calling it again cannot credit another sale.
+
+## Offline check
+
+```sh
+python -m pytest -m "not live" tests/test_exit_intents.py tests/test_exit_recovery.py tests/test_exit_read_transport.py tests/test_direct_receipts.py
+```
+
+These tests use fictional responses and temporary SQLite databases. They exercise concurrent writers, lost responses, contradictory evidence, restarts and injected write failures. They neither connect to a broker nor establish that an account is safe to trade.

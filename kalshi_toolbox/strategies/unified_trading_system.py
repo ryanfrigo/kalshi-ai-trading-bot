@@ -20,8 +20,10 @@ import numpy as np
 
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
 from kalshi_toolbox.clients.xai_client import XAIClient
+from kalshi_toolbox.utils.balances import checked_portfolio_cents
 from kalshi_toolbox.utils.database import DatabaseManager, Market, Position
 from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.config.trading_mode import entry_mode, trading_scope
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.utils.market_prices import get_market_prices
 
@@ -30,7 +32,7 @@ from kalshi_toolbox.strategies.market_making import (
     MarketMakingOpportunity,
     run_market_making_strategy
 )
-from kalshi_toolbox.strategies.portfolio.immediate import holds_or_rests_opposite_side
+from kalshi_toolbox.strategies.portfolio.immediate import clears_live_edge, holds_or_rests_opposite_side
 from kalshi_toolbox.strategies.portfolio_optimization import (
     AdvancedPortfolioOptimizer, 
     MarketOpportunity, 
@@ -64,7 +66,11 @@ class TradingSystemConfig:
 
 @dataclass
 class TradingSystemResults:
-    """Results from unified trading system execution."""
+    """Planning estimates, including allocations that might never fill.
+
+    Position counts and capital describe the plan. Keep unlike strategy
+    estimates separate. Use verified fills and marks for any performance.
+    """
     # Market making results
     market_making_orders: int = 0
     market_making_exposure: float = 0.0
@@ -77,7 +83,7 @@ class TradingSystemResults:
     
     # Portfolio metrics
     total_capital_used: float = 0.0
-    portfolio_expected_return: float = 0.0
+    portfolio_expected_return: Optional[float] = None  # No common return horizon
     portfolio_sharpe_ratio: float = 0.0
     portfolio_volatility: float = 0.0
     
@@ -89,7 +95,7 @@ class TradingSystemResults:
     # Performance
     total_positions: int = 0
     capital_efficiency: float = 0.0  # % of capital used
-    expected_annual_return: float = 0.0
+    expected_annual_return: Optional[float] = None
 
 
 class UnifiedAdvancedTradingSystem:
@@ -119,10 +125,7 @@ class UnifiedAdvancedTradingSystem:
         self.logger = get_trading_logger("unified_trading_system")
         
         # 🚨 DYNAMIC CAPITAL: Will be set by async_initialize() from actual Kalshi balance
-        self.total_capital = 100  # Temporary default, will be updated by async_initialize()
-        
-        # OLD HARDCODED WAY (REMOVED):
-        # self.total_capital = getattr(settings.trading, 'total_capital', 10000)
+        self.total_capital = 0  # Remains zero until a successful account read.
         self.last_rebalance = datetime.now()
         self.system_metrics = {}
 
@@ -138,36 +141,14 @@ class UnifiedAdvancedTradingSystem:
         """
         try:
             # Get total portfolio value (cash + current positions)
-            balance_response = await self.kalshi_client.get_balance()
-            available_cash = balance_response.get('balance', 0) / 100  # Convert cents to dollars
-
-            # Get current positions to calculate total portfolio value
-            # Kalshi API v2 returns portfolio_value in balance response (in cents)
-            total_position_value = balance_response.get('portfolio_value', 0) / 100  # Convert cents to dollars
-
-            # Also log active positions for visibility
-            positions_response = await self.kalshi_client.get_positions()
-            event_positions = positions_response.get('event_positions', []) if isinstance(positions_response, dict) else []
-            active_positions = [p for p in event_positions if float(p.get('event_exposure_dollars', '0')) > 0]
-            if active_positions:
-                self.logger.info(f"📊 Active positions: {len(active_positions)}")
-                for pos in active_positions:
-                    ticker = pos.get('event_ticker', '?')
-                    exposure = float(pos.get('event_exposure_dollars', '0'))
-                    pnl = float(pos.get('realized_pnl_dollars', '0'))
-                    self.logger.info(f"  📌 {ticker}: exposure=${exposure:.2f}, realized_pnl=${pnl:.2f}")
-
-            # Total portfolio value is the basis for all allocations
-            total_portfolio_value = available_cash + total_position_value
-            self.total_capital = total_portfolio_value
-
-            self.logger.info(f"💰 PORTFOLIO VALUE: Cash=${available_cash:.2f} + Positions=${total_position_value:.2f} = Total=${self.total_capital:.2f}")
+            cash, mark = await checked_portfolio_cents(self.kalshi_client)
+            self.total_capital = (cash + mark) / 100
 
             if self.total_capital < 10:  # Minimum $10 to trade
                 self.logger.warning(f"⚠️ Total capital too low: ${self.total_capital:.2f} - may limit trading")
 
-        except Exception as e:
-            self.logger.error(f"Failed to read portfolio value; capital set to 0, no new buys: {e}")
+        except Exception:
+            self.logger.error("Unable to verify portfolio value. Capital set to zero.")
             self.total_capital = 0  # Unreadable balance must not invent capital
 
         # Update capital allocation based on actual balance
@@ -257,20 +238,8 @@ class UnifiedAdvancedTradingSystem:
                 market_making_results, portfolio_allocation, arbitrage_results
             )
             
-            # Step 4.5: Log if no positions were created (removed emergency fallback)
-            if results.total_positions == 0:
-                self.logger.warning("No positions created by main strategies - investigating why")
-            
             # Step 5: Risk management and rebalancing
             await self._manage_risk_and_rebalance(results)
-            
-            self.logger.info(
-                f"🎯 Unified Strategy Complete: "
-                f"Capital Used: ${results.total_capital_used:.0f} ({results.capital_efficiency:.1%}), "
-                f"Expected Return: {results.expected_annual_return:.1%}, "
-                f"Sharpe Ratio: {results.portfolio_sharpe_ratio:.2f}, "
-                f"Positions: {results.total_positions}"
-            )
             
             return results
             
@@ -334,28 +303,18 @@ class UnifiedAdvancedTradingSystem:
             original_capital = self.portfolio_optimizer.total_capital
             self.portfolio_optimizer.total_capital = self.directional_capital
             
-            # Optimize portfolio
-            allocation = await self.portfolio_optimizer.optimize_portfolio(opportunities)
-            
-            # Restore original capital setting
-            self.portfolio_optimizer.total_capital = original_capital
-            
-            # DEBUG: Log allocation details before execution attempt
-            self.logger.info(f"Portfolio allocation result: {len(allocation.allocations) if allocation else 0} allocations, ${allocation.total_capital_used if allocation else 0:.0f} capital used")
+            try:
+                allocation = await self.portfolio_optimizer.optimize_portfolio(opportunities)
+            finally:
+                self.portfolio_optimizer.total_capital = original_capital
             
             # Actually execute the trades from the allocation
             if allocation and allocation.allocations:
-                self.logger.info(f"Attempting to execute {len(allocation.allocations)} allocations: {list(allocation.allocations.keys())}")
+                self.logger.info(f"Checking {len(allocation.allocations)} planned allocations")
                 execution_results = await self._execute_portfolio_allocations(allocation, opportunities)
-                self.logger.info(f"Executed {execution_results['positions_created']} positions from portfolio allocation")
+                self.logger.info(f"Recorded {execution_results['positions_created']} new entries in the allocation step")
             else:
                 self.logger.warning(f"No allocations to execute. Allocation exists: {allocation is not None}, Has allocations: {bool(allocation and allocation.allocations)}")
-            
-            self.logger.info(
-                f"✅ Directional Trading: {len(allocation.allocations)} positions, "
-                f"${allocation.total_capital_used:.0f} allocated, "
-                f"Sharpe: {allocation.portfolio_sharpe:.2f}"
-            )
             
             return allocation
             
@@ -374,13 +333,19 @@ class UnifiedAdvancedTradingSystem:
         """
         results = {
             'positions_created': 0,
+            'previews_recorded': 0,
             'total_capital_used': 0.0,
             'successful_executions': 0,
             'failed_executions': 0
         }
         
         try:
-            from kalshi_toolbox.jobs.execute import execute_position
+            from kalshi_toolbox.jobs.execute import process_candidate
+
+            live_mode = entry_mode()
+            if live_mode is None:
+                self.logger.error("Inconsistent trade mode. Skipping allocations.")
+                return results
             
             for market_id, allocation_fraction in allocation.allocations.items():
                 try:
@@ -398,8 +363,6 @@ class UnifiedAdvancedTradingSystem:
                     
                     if existing_position:
                         self.logger.info(f"⏭️ SKIPPING {market_id} {intended_side} - exact position already exists (likely from immediate trade)")
-                        results['positions_created'] += 1  # Count as created since it exists
-                        results['total_capital_used'] += allocation_fraction * self.directional_capital
                         continue
                     
                     # Never open the opposite side of a market we hold or rest: YES + NO
@@ -490,15 +453,9 @@ class UnifiedAdvancedTradingSystem:
                         results['failed_executions'] += 1
                         continue
 
-                    # The optimizer's edge came from the mid-price at discovery, but the buy
-                    # lifts the live ask. Never pay the bot's own estimate or more. NaN
-                    # compares false, so it skips too.
-                    own_probability = (
-                        opportunity.predicted_probability if intended_side == "YES"
-                        else 1 - opportunity.predicted_probability
-                    )
-                    if not price < own_probability:
-                        self.logger.info(f"⏭️ SKIPPING {market_id} {intended_side} - ask {price:.2f} is not below own estimate {own_probability:.2f}")
+                    if not clears_live_edge(opportunity.predicted_probability, intended_side, price,
+                                            opportunity.confidence):
+                        self.logger.info(f"Skipping {market_id}: live {intended_side} ask fails the edge floor")
                         results['failed_executions'] += 1
                         continue
 
@@ -548,40 +505,25 @@ class UnifiedAdvancedTradingSystem:
                         target_confidence_change=exit_levels['target_confidence_change']
                     )
                     
-                    # Add position to database
-                    position_id = await self.db_manager.add_position(position)
-                    if position_id is None:
-                        # This shouldn't happen now that we check above, but safety net
-                        self.logger.warning(f"Position already exists for {market_id}, skipping execution")
-                        continue
-                    
-                    position.id = position_id
-                    
-                    # Execute the position
-                    live_mode = getattr(settings.trading, 'live_trading_enabled', False)
-                    self.logger.info(f"🎛️ Trading mode check: live_mode={live_mode} for market {opportunity.market_id}")
-                    
-                    # A failed buy leaves its row open (live=0): the order may have been
-                    # accepted but not yet visible. The stale-row pass voids it later only
-                    # if the exchange is flat.
-                    success = await execute_position(
-                        position=position,
-                        live_mode=live_mode,
-                        db_manager=self.db_manager,
-                        kalshi_client=self.kalshi_client
+                    success = await process_candidate(
+                        position, live_mode, self.db_manager, self.kalshi_client
                     )
-
+                    if success is None:
+                        continue
+                    if not live_mode:
+                        results["previews_recorded"] += int(success)
+                        continue
                     if success:
                         results['successful_executions'] += 1
                         results['positions_created'] += 1
-                        results['total_capital_used'] += position_value
-                        self.logger.info(f"✅ Executed position: {market_id} {intended_side} {quantity} at {price:.3f}")
+                        results['total_capital_used'] += position.quantity * position.entry_price
+                        self.logger.info("Recorded a portfolio entry using its actual size.")
                     else:
                         results['failed_executions'] += 1
-                        self.logger.error(f"❌ Failed to execute position for {market_id}")
+                        self.logger.error("No confirmed entry. Review receipts before retrying.")
                 
-                except Exception as e:
-                    self.logger.error(f"Error executing allocation for {market_id}: {e}")
+                except Exception:
+                    self.logger.error("Allocation failed. Review receipts before retrying.")
                     results['failed_executions'] += 1
                     continue
             
@@ -635,21 +577,9 @@ class UnifiedAdvancedTradingSystem:
                 arbitrage_results.get('arbitrage_exposure', 0)
             )
             
-            # Weight expected returns by capital allocation
-            mm_weight = market_making_results.get('total_exposure', 0) / (total_capital_used + 1e-8)
-            dir_weight = portfolio_allocation.total_capital_used / (total_capital_used + 1e-8)
-            arb_weight = arbitrage_results.get('arbitrage_exposure', 0) / (total_capital_used + 1e-8)
-            
-            # Portfolio expected return (weighted average)
-            portfolio_expected_return = (
-                mm_weight * market_making_results.get('expected_profit', 0) +
-                dir_weight * portfolio_allocation.expected_portfolio_return +
-                arb_weight * arbitrage_results.get('arbitrage_profit', 0)
-            )
-            
-            # Annualize expected return (assume positions held for 30 days average)
-            expected_annual_return = portfolio_expected_return * (365 / 30)
-            
+            # Maker estimates are dollars. Directional estimates are returns
+            # over varying horizons on proposed allocations. They cannot be
+            # averaged together or annualized as an account return.
             # Capital efficiency
             capital_efficiency = total_capital_used / self.total_capital if self.total_capital > 0 else 0.0
             
@@ -673,7 +603,6 @@ class UnifiedAdvancedTradingSystem:
                 
                 # Portfolio metrics
                 total_capital_used=total_capital_used,
-                portfolio_expected_return=portfolio_expected_return,
                 portfolio_sharpe_ratio=portfolio_allocation.portfolio_sharpe,
                 portfolio_volatility=portfolio_allocation.portfolio_volatility,
                 
@@ -685,7 +614,6 @@ class UnifiedAdvancedTradingSystem:
                 # Performance
                 total_positions=total_positions,
                 capital_efficiency=capital_efficiency,
-                expected_annual_return=expected_annual_return
             )
             
         except Exception as e:
@@ -788,36 +716,25 @@ async def run_unified_trading_system(
     try:
         logger.info("Starting unified trading system")
         
-        # Initialize system
-        trading_system = UnifiedAdvancedTradingSystem(
-            db_manager, kalshi_client, xai_client, config
-        )
+        live = entry_mode()
+        if live is None:
+            logger.error("Inconsistent trading mode. Skipping the strategy cycle.")
+            return TradingSystemResults()
+        with trading_scope(live):
+            trading_system = UnifiedAdvancedTradingSystem(
+                db_manager, kalshi_client, xai_client, config
+            )
+            await trading_system.async_initialize()
+            if entry_mode() is not live:
+                return TradingSystemResults()
+            results = await trading_system.execute_unified_trading_strategy()
         
-        # 🚨 CRITICAL: Initialize with dynamic balance from Kalshi
-        await trading_system.async_initialize()
-        
-        # Execute unified strategy
-        results = await trading_system.execute_unified_trading_strategy()
-        
-        # Log final summary
         logger.info(
-            f"🎯 UNIFIED SYSTEM COMPLETE 🎯\n"
-            f"📊 PERFORMANCE SUMMARY:\n"
-            f"  • Total Positions: {results.total_positions}\n" 
-            f"  • Capital Used: ${results.total_capital_used:.0f} ({results.capital_efficiency:.1%})\n"
-            f"  • Expected Annual Return: {results.expected_annual_return:.1%}\n"
-            f"  • Portfolio Sharpe Ratio: {results.portfolio_sharpe_ratio:.2f}\n"
-            f"  • Portfolio Volatility: {results.portfolio_volatility:.1%}\n"
-            f"  • Max Drawdown: {results.max_portfolio_drawdown:.1%}\n"
-            f"  • Diversification Ratio: {results.diversification_ratio:.2f}\n"
-            f"\n"
-            f"💰 STRATEGY BREAKDOWN:\n"
-            f"  • Market Making: {results.market_making_orders} orders, ${results.market_making_expected_profit:.2f} profit\n"
-            f"  • Directional: {results.directional_positions} positions, ${results.directional_expected_return:.2f} return\n"
+            "Strategy plan calculated. Confirm executions from receipts.",
+            planned_positions=results.total_positions,
         )
-        
         return results
         
-    except Exception as e:
-        logger.error(f"Error in unified trading system: {e}")
+    except Exception:
+        logger.error("Strategy cycle failed. Check receipts before retrying.")
         return TradingSystemResults() 

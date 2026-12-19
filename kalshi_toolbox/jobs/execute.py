@@ -3,17 +3,48 @@ Trade Execution Job
 
 This job takes a position and executes it as a trade.
 """
-import asyncio
 import math
 import uuid
+from dataclasses import replace
 from datetime import datetime
+from decimal import Decimal, ROUND_DOWN
 from typing import Optional, Dict
 
+from kalshi_toolbox.config.trading_mode import entry_mode, run_blocks_write, trading_scope
 from kalshi_toolbox.utils.database import DatabaseManager, Position, TradeLog
-from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.jobs.exit_review import read_exit_order, reconcile_claim
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
-from kalshi_toolbox.clients.kalshi_client import KalshiClient, KalshiAPIError, KalshiOrderOutcomeUnknown
+from kalshi_toolbox.clients.kalshi_client import (
+    KalshiClient, KalshiOrderBlocked, build_order_v2_payload, order_definitely_rejected,
+)
 from kalshi_toolbox.utils.market_prices import get_market_prices, is_tradeable_market
+from kalshi_toolbox.utils.balances import amount_cents, fixed_count
+from kalshi_toolbox.utils.entry_receipts import EntryReceipt, entry_receipt
+from kalshi_toolbox.utils.exit_receipts import (
+    PENDING_EXIT_PREFIX, ExitIntent, ExitReceipt, contracts, direct_exit,
+)
+from kalshi_toolbox.utils.fees import affordable_contracts
+from kalshi_toolbox.utils.order_evidence import (
+    find_order_by_request, identifier, side_limit,
+    verify_identity, verify_progress, verify_quantity,
+)
+from kalshi_toolbox.utils.pagination import fetch_all_pages
+
+
+async def process_candidate(
+    position: Position, live_mode: bool, db_manager: DatabaseManager, kalshi_client: KalshiClient
+) -> Optional[bool]:
+    """Reserve a row only for a real attempt. None means skipped before dispatch."""
+    if type(live_mode) is not bool or entry_mode() is not live_mode:
+        return None
+    if live_mode:
+        position.id = await db_manager.add_position(position)
+        # Leave a reserved row intact on interruption, just like a failed buy.
+        if not position.id or entry_mode() is not True:
+            return None
+    with trading_scope(live_mode):
+        return await execute_position(position, live_mode, db_manager, kalshi_client)
+
 
 async def execute_position(
     position: Position, 
@@ -31,186 +62,107 @@ async def execute_position(
         kalshi_client: The Kalshi client instance.
         
     Returns:
-        True if execution was successful, False otherwise.
+        True for a recorded fill (including a partial one) or a new preview.
+        False also covers unknown outcomes. Never resubmit on this return value.
     """
     logger = get_trading_logger("trade_execution")
-    logger.info(f"🎯 Executing position for market: {position.market_id}")
-    logger.info(f"🎛️ Live mode: {live_mode}")
+    if type(live_mode) is not bool or (live_mode and run_blocks_write()):
+        logger.error("Invalid trade mode. Entry skipped.")
+        return False
     
     if live_mode:
-        logger.warning(f"💰 PLACING LIVE ORDER - Real money will be used for {position.market_id}")
-        try:
-            # Get current market prices to determine the appropriate price field
-            market_data = await kalshi_client.get_market(position.market_id)
-            market = market_data.get('market', {})
-            
-            # For market orders, use the ask price based on which side we're buying
-            side_lower = position.side.lower()
-            client_order_id = str(uuid.uuid4())
-            
-            # Prepare order parameters
-            order_params = {
-                "ticker": position.market_id,
-                "client_order_id": client_order_id,
-                "side": side_lower,
-                "action": "buy",
-                "count": position.quantity,
-                "type_": "market"
-            }
-            
-            # Add the appropriate price field based on side
-            # For market orders, we use the ask price (what we're willing to pay)
-            # get_market_prices normalizes both API v2 (dollar floats) and legacy (cent ints)
-            # to dollar values (0.0–1.0). place_order expects cents (int), so multiply by 100.
-            _yes_bid, yes_ask_dollars, _no_bid, no_ask_dollars = get_market_prices(market)
-
-            # --- Price sanity checks (issue #42) ---
-            # Guard 1: Collection/aggregate tickers return $1.00/$1.00 and are not
-            # directly tradeable.  Placing an order against them yields HTTP 400
-            # invalid_price.  Reject early if both asks are at or above $0.99.
-            if not is_tradeable_market(market):
-                logger.warning(
-                    f"⚠️  Skipping {position.market_id}: collection/aggregate ticker "
-                    f"(yes_ask={yes_ask_dollars:.4f}, no_ask={no_ask_dollars:.4f}). "
-                    "Both asks >= $0.99 — market is not directly tradeable (issue #42)."
-                )
-                return False
-
-            # Guard 2: Reject any price that would convert to 0¢ or >= 100¢ — these
-            # are outside the valid Kalshi order range and will be rejected by the API.
-            ask_dollars = yes_ask_dollars if side_lower == "yes" else no_ask_dollars
-            ask_cents = int(round(ask_dollars * 100))
-            if ask_cents <= 0 or ask_cents >= 100:
-                logger.warning(
-                    f"⚠️  Skipping {position.market_id}: {side_lower} ask price "
-                    f"{ask_dollars:.4f} converts to {ask_cents}¢ which is outside the "
-                    "valid Kalshi range (1–99¢). Cannot place order (issue #42)."
-                )
-                return False
-            # --- End price sanity checks ---
-
-            if side_lower == "yes":
-                yes_ask_cents = int(round(yes_ask_dollars * 100))
-                if not (1 <= yes_ask_cents <= 99):
-                    logger.warning(
-                        f"Price sanity check failed for {position.market_id}: "
-                        f"yes_ask_cents={yes_ask_cents} is outside valid range 1–99 "
-                        f"(raw yes_ask_dollars={yes_ask_dollars:.4f}). Skipping order."
-                    )
-                    return False
-                order_params["yes_price"] = yes_ask_cents
-            else:  # side_lower == "no"
-                no_ask_cents = int(round(no_ask_dollars * 100))
-                if not (1 <= no_ask_cents <= 99):
-                    logger.warning(
-                        f"Price sanity check failed for {position.market_id}: "
-                        f"no_ask_cents={no_ask_cents} is outside valid range 1–99 "
-                        f"(raw no_ask_dollars={no_ask_dollars:.4f}). Skipping order."
-                    )
-                    return False
-                order_params["no_price"] = no_ask_cents
-
-            # --- Balance guard: never place an order we cannot afford ---
-            # Fail closed: if the balance check itself errors, skip the order
-            # rather than risk placing it against a stale bankroll figure.
-            order_cost_cents = ask_cents * position.quantity
-            try:
-                balance_response = await kalshi_client.get_balance()
-                available_cents = int(balance_response.get("balance", 0) or 0)
-            except Exception as e:
-                logger.error(
-                    f"❌ Could not verify balance before order for {position.market_id} "
-                    f"({e}); skipping order (fail-closed)."
-                )
-                return False
-            if order_cost_cents > available_cents:
-                logger.warning(
-                    f"⚠️  Insufficient balance for {position.market_id}: order needs "
-                    f"~{order_cost_cents}¢ ({position.quantity} @ {ask_cents}¢) but only "
-                    f"{available_cents}¢ available. Skipping order."
-                )
-                return False
-            # --- End balance guard ---
-
-            logger.info(f"Placing order with params: {order_params}")
-            order_response = await kalshi_client.place_order(**order_params)
-            
-            # For a market order, the fill price is not guaranteed.
-            # A more robust implementation would query the /fills endpoint
-            # to confirm the execution price after the fact.
-            # For now, we will optimistically assume it fills at the entry price.
-            fill_price = position.entry_price
-
-            await db_manager.update_position_to_live(position.id, fill_price)
-            logger.info(f"✅ LIVE ORDER PLACED for {position.market_id}. Order ID: {order_response.get('order', {}).get('order_id')}")
-            logger.info(f"💰 Real money used: ${position.quantity * fill_price:.2f}")
-            return True
-
-        except KalshiAPIError as e:
-            logger.error(f"❌ FAILED to place LIVE order for {position.market_id}: {e}")
+        if (position.live or position.status != "open" or not position.id
+                or position.side not in ("YES", "NO")
+                or type(position.quantity) is not int or position.quantity < 1
+                or type(position.entry_price) not in (int, float)
+                or not 0 < position.entry_price < 1):
+            logger.warning("Skipping invalid or already active entry")
             return False
+        side = position.side.lower()
+        client_id = str(uuid.uuid4())
+        try:
+            market = (await kalshi_client.get_market(position.market_id))["market"]
+            if market.get("status") not in ("active", "open") or not is_tradeable_market(market):
+                return False
+            if market.get("ticker", position.market_id) != position.market_id:
+                return False
+            _, yes_ask, _, no_ask = get_market_prices(market)
+            ask = Decimal(str(yes_ask if side == "yes" else no_ask))
+            # A refreshed ask is not permission to spend above the evaluated
+            # price. This path only supports whole-cent limits.
+            if (not 0 < ask < 1 or ask > Decimal(str(position.entry_price))
+                    or ask * 100 != int(ask * 100)):
+                logger.warning("Entry ask no longer fits the evaluated limit")
+                return False
+            cents = int(ask * 100)
+            cash = amount_cents(await kalshi_client.get_balance(), "balance")
+            if position.quantity > affordable_contracts(cash, cents):
+                logger.warning("Entry exceeds available cash including estimated fee")
+                return False
+            request = dict(
+                ticker=position.market_id, client_order_id=client_id, side=side, action="buy",
+                count=position.quantity, type_="market", **{side + "_price": cents},
+            )
+            submitted = build_order_v2_payload(**request)
+            if run_blocks_write() or not await db_manager.begin_entry(position, client_id, cents):
+                logger.warning("Entry has changed or is already claimed. Check receipts.")
+                return False
+        except Exception:
+            logger.error("Could not verify the entry or record its intent. No order sent.")
+            return False
+
+        try:
+            if run_blocks_write():
+                raise KalshiOrderBlocked("Mode changed before entry dispatch")
+            response = await kalshi_client.place_order(**request)
+            receipt = entry_receipt(response, submitted=submitted)
+        except Exception as exc:
+            receipt = EntryReceipt("rejected" if order_definitely_rejected(exc) else "review")
+
+        try:
+            await db_manager.finish_entry(position.id, client_id, receipt)
+        except Exception:
+            logger.error("Entry receipt could not be committed. Reconcile before retrying.")
+            return False
+        if receipt.state in ("partial", "filled"):
+            position.quantity = float(receipt.fill_count)
+            position.entry_price = float(receipt.average_price)
+            position.live = True
+            logger.info("Confirmed %s entry using the exchange fill count and price", receipt.state)
+            return True
+        if receipt.state == "review":
+            logger.error("Entry outcome unknown. Check the recorded client ID before retrying.")
+        else:
+            logger.info("Entry %s. No confirmed fill.", receipt.state)
+        return False
     else:
-        # Simulate the trade
-        await db_manager.update_position_to_live(position.id, position.entry_price)
-        logger.info(f"📝 PAPER TRADE SIMULATED for {position.market_id} - No real money used")
-        logger.info(f"📊 Would have used: ${position.quantity * position.entry_price:.2f}")
-        return True
+        try:
+            saved = await db_manager.record_entry_preview(position)
+        except Exception:
+            logger.error("Could not save the paper preview. No order sent.")
+            return False
+        if saved:
+            logger.info("Paper preview saved. No order or fill recorded.")
+        return saved
 
 
 def _filled_count(order: Dict) -> float:
-    """fill_count from a Kalshi order response; 0.0 when absent or unreadable."""
-    for key in ("fill_count_fp", "fill_count"):
-        try:
-            v = float(order.get(key))
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(v) and v >= 0:
-            return v
-    return 0.0
+    """Conservative display for the bulk command. Never used to record sales."""
+    from kalshi_toolbox.utils.direct_receipts import reported_count
 
-
-async def _record_ioc_exit(position: Position, order: Dict, limit_price: float,
-                           db_manager: DatabaseManager, logger,
-                           reason: str = "partial IOC fill under risk halt",
-                           track: bool = False) -> bool:
-    """True only when the IOC sell filled the whole position.
-
-    A partial fill logs the sold part and shrinks the open position to what is
-    left; no fill leaves it untouched. Either way the caller keeps it open.
-    With ``track`` the rest is a resting GTC order: its id is stored in the same
-    transaction as the partial exit.
-    """
-    filled = round(min(_filled_count(order), position.quantity), 2)
-    if filled >= round(position.quantity, 2):
-        return True
-    if filled > 0:
-        columns = _resting_exit_columns(position, order, logger) if track else {}
-        await db_manager.record_partial_exit(position.id, TradeLog(
-            market_id=position.market_id, side=position.side,
-            entry_price=position.entry_price, exit_price=limit_price,
-            quantity=filled, pnl=(limit_price - position.entry_price) * filled,
-            entry_timestamp=position.timestamp, exit_timestamp=datetime.now(),
-            rationale=f"{position.rationale} | EXIT: {reason}"),
-            round(position.quantity - filled, 2), **columns)
-    elif track:
-        await _track_resting_exit(position, order, db_manager, logger)
-    logger.warning(
-        f"Exit sell for {position.market_id} filled {filled} of {position.quantity} "
-        f"({reason}); the rest stays open.")
-    return False
+    try:
+        return float(reported_count(order, "fill_count") or 0)
+    except (ValueError, TypeError):
+        return 0.0
 
 
 def log_paper_exit(position: Position, limit_price: float, reason: str) -> bool:
     """Paper-mode exit: a log line and NOTHING else.
 
-    No exchange request and no DB write. The DB cannot tell a paper-simulated row from a
-    real holding (execute_position's paper branch also stores live=1), so closing or
-    logging a P&L for the row would corrupt a real position's management.
+    Older versions also assigned live=1 to simulated entries. An ambiguous
+    row may be real, so never close it or record P&L in paper mode.
     """
-    cents = int(round(limit_price * 100))
-    get_trading_logger("paper_exit").info(
-        f"PAPER: would sell {position.quantity} {position.side} {position.market_id} "
-        f"at {cents}c ({reason})")
+    get_trading_logger("paper_exit").info("Paper exit preview. Position unchanged.")
     return True
 
 
@@ -221,124 +173,88 @@ async def place_sell_limit_order(
     kalshi_client: KalshiClient,
     order_out: Optional[Dict] = None,
     live: bool = False,
+    *,
+    reason: str = "sell",
 ) -> bool:
-    """
-    Place a sell limit order to close an existing position.
-    
-    Args:
-        position: The position to close
-        limit_price: The limit price for the sell order (in dollars)
-        db_manager: Database manager
-        kalshi_client: Kalshi API client
-        order_out: If given, filled with the order response so the caller can
-            reconcile fills (see reconcile_exit_fill)
-        live: must be True to send. False (default) refuses before any request.
-    
-    Returns:
-        True if order placed successfully, False otherwise
+    """Claim one exit, dispatch once and persist only verified execution evidence.
+
+    A False result can include a partial IOC or an unknown outcome. Never
+    resubmit based on this boolean. Only a committed acknowledgement reaches
+    order_out. This local claim cannot establish ownership on a shared account.
     """
     logger = get_trading_logger("sell_limit_order")
-
-    # Lowest-layer paper guard: no caller can send a sell without live=True.
-    if not live:
-        logger.warning(f"Not selling {position.market_id}: paper mode (live=False); "
-                       f"no order sent.")
+    if live is not True or run_blocks_write() or (order_out is not None and (type(order_out) is not dict or order_out)):
         return False
 
     try:
-        # Convert price to cents for Kalshi API; round, since int() truncates
-        # float error (0.29 * 100 == 28.999...) and would sell 1c low.
-        limit_price_cents = int(round(limit_price * 100))
-        if not 1 <= limit_price_cents <= 99:
-            logger.warning(f"Not selling {position.market_id}: limit {limit_price_cents}c "
-                           f"is outside 1-99c.")
+        if (type(limit_price) not in (int, float, Decimal) or not 0 < limit_price < 1
+                or position.side not in ("YES", "NO") or position.status != "open"
+                or type(position.live) not in (bool, int) or position.live != 1
+                or type(position.id) is not int or position.id < 1):
             return False
-        if _pending_coid(position.exit_order_id):
-            logger.warning(f"Not selling {position.market_id}: exit {position.exit_order_id} "
-                           f"has an unknown outcome and is not resolved yet.")
+        cents = Decimal(str(limit_price)) * 100
+        if cents != int(cents) or not 1 <= cents <= 99:
             return False
-        if position.exit_order_id and not await _cancel_exit_above(
-                position, limit_price_cents, kalshi_client, db_manager, logger):
-            logger.warning(f"Not selling {position.market_id}: exit order "
-                           f"{position.exit_order_id} is still being tracked.")
-            return False
+        identifier(position.market_id)
+        if position.exit_order_id is not None:
+            if (position.exit_request_id is not None or _pending_coid(position.exit_order_id)
+                    or not await _cancel_exit_above(
+                        position, int(cents), kalshi_client, db_manager, logger)):
+                return False
 
-        # Never sell more than we hold on the exchange, net of our resting sells:
-        # a DB row can outlive the contracts, and an oversell opens the other side.
-        sellable = await _sellable_contracts(kalshi_client, position.market_id, position.side)
-        if sellable is None:
-            logger.warning(f"Not selling {position.market_id}: could not confirm held "
-                           f"contracts or resting sells on the exchange.")
+        snapshot = replace(position)
+        sellable = await _sellable_contracts(kalshi_client, snapshot.market_id, snapshot.side)
+        if sellable is None or sellable <= 0:
+            logger.warning("Exit refused. No verified quantity available.")
             return False
-        count = min(position.quantity, math.floor(sellable * 100) / 100)
-        if count <= 0:
-            logger.warning(f"Not selling {position.market_id}: nothing sellable "
-                           f"(held minus resting sells = {sellable}).")
+        count = min(contracts(snapshot.quantity), Decimal(str(sellable)).quantize(
+            Decimal("0.01"), rounding=ROUND_DOWN))
+        intent = ExitIntent(str(uuid.uuid4()), count, int(cents))
+        pending = intent.pending(snapshot)
+        side = snapshot.side.lower()
+        request = dict(
+            ticker=snapshot.market_id, client_order_id=intent.client_id, side=side,
+            action="sell", count=float(count), type_="limit", **{side + "_price": int(cents)},
+        )
+        submitted = build_order_v2_payload(**request)
+        if fixed_count(submitted["count"]) != count:
             return False
-
-        import uuid
-        client_order_id = str(uuid.uuid4())
-        
-        # For sell orders, we need to use the opposite side logic:
-        # - If we have YES position, we sell YES shares (action="sell", side="yes")
-        # - If we have NO position, we sell NO shares (action="sell", side="no")
-        side = position.side.lower()  # "YES" -> "yes", "NO" -> "no"
-        
-        order_params = {
-            "ticker": position.market_id,
-            "client_order_id": client_order_id,
-            "side": side,
-            "action": "sell",  # We're selling our existing position
-            "count": count,
-            "type_": "limit"
-        }
-        
-        # Add the appropriate price parameter based on what we're selling
-        if side == "yes":
-            order_params["yes_price"] = limit_price_cents
-        else:
-            order_params["no_price"] = limit_price_cents
-        
-        logger.info(f"🎯 Placing SELL LIMIT order: {count} {side.upper()} at {limit_price_cents}¢ for {position.market_id}")
-        
-        # Place the sell limit order
-        try:
-            response = await kalshi_client.place_order(**order_params)
-        except KalshiOrderOutcomeUnknown as e:
-            # The sell may be on the book or filled. Track it by client_order_id so
-            # later passes resolve it before any new exit or settlement.
-            logger.error(f"Exit sell for {position.market_id} outcome unknown ({e}); "
-                         f"tracking client_order_id {client_order_id} as pending.")
-            await db_manager.set_exit_order(position.id, PENDING_EXIT_PREFIX + client_order_id,
-                                            None)
+        if run_blocks_write() or await db_manager.begin_exit(snapshot, intent) is not True:
+            logger.warning("Exit refused. Position changed or already claimed.")
             return False
-        if order_out is not None and isinstance(response, dict):
-            order_out.update(response)
-        
-        if response and 'order' in response:
-            order_id = response['order'].get('order_id', client_order_id)
-
-            if response.get('reduce_only_ioc'):
-                # Under a limit halt the sell went out immediate-or-cancel, so the
-                # unfilled remainder is gone. Count only what filled.
-                return await _record_ioc_exit(
-                    position, response['order'], limit_price, db_manager, logger)
-            
-            # Record the sell order in the database (we could add a sell_orders table if needed)
-            logger.info(f"✅ SELL LIMIT ORDER placed successfully! Order ID: {order_id}")
-            logger.info(f"   Market: {position.market_id}")
-            logger.info(f"   Side: {side.upper()} (selling {count} shares)")
-            logger.info(f"   Limit Price: {limit_price_cents}¢")
-            logger.info(f"   Expected Proceeds: ${limit_price * count:.2f}")
-            
-            return True
-        else:
-            logger.error(f"❌ Failed to place sell limit order: {response}")
-            return False
-            
-    except Exception as e:
-        logger.error(f"❌ Error placing sell limit order for {position.market_id}: {e}")
+    except Exception:
+        logger.error("Could not establish the exit claim. No new sell sent.")
         return False
+
+    try:
+        if run_blocks_write():
+            raise KalshiOrderBlocked("Mode changed before exit dispatch")
+        response = await kalshi_client.place_order(**request)
+    except Exception as exc:
+        if order_definitely_rejected(exc):
+            try:
+                await db_manager.finish_exit(pending, intent, ExitReceipt.rejected())
+            except Exception:
+                logger.error("Exit refusal could not be recorded. Review the pending request.")
+        else:
+            logger.error("Exit acknowledgement uncertain. The original request stays pending.")
+        return False
+
+    try:
+        receipt = direct_exit(response, submitted)
+        if await db_manager.finish_exit(pending, intent, receipt, reason) is not True:
+            logger.warning("Position changed before exit confirmation. Review the ledger.")
+            return False
+    except Exception:
+        logger.error("Exit could not be verified or committed. Check the original request.")
+        return False
+
+    if order_out is not None:
+        order_out.update(response)
+    complete = receipt.filled == contracts(snapshot.quantity)
+    if receipt.filled and not complete:
+        logger.warning("Partial sale recorded. The unsold quantity remains open.")
+    return complete if receipt.ioc else bool(receipt.filled or receipt.remaining)
 
 
 async def _cancel_exit_above(position: Position, limit_cents: int, kalshi_client: KalshiClient,
@@ -357,26 +273,41 @@ async def _cancel_exit_above(position: Position, limit_cents: int, kalshi_client
     async def refresh(expected_oid) -> bool:
         fresh = await db_manager.get_position_by_market_and_side(position.market_id,
                                                                  position.side)
-        if fresh is None or fresh.id != position.id or fresh.exit_order_id != expected_oid:
+        if (fresh is None or fresh.id != position.id or fresh.exit_order_id != expected_oid
+                or fresh.exit_order_read_failures):
             return False
         vars(position).update(vars(fresh))
         return True
 
     try:
-        order = (await kalshi_client.get_order(oid)).get("order")
-        cents = int(round(float(order[f"{position.side.lower()}_price_dollars"]) * 100))
+        side = position.side.lower()
+        order = (await kalshi_client.get_order(identifier(oid)))["order"]
+        if verify_identity(order, position.market_id, side, "sell") != oid:
+            return False
+        baseline = fixed_count(str(
+            0 if position.exit_order_filled is None else position.exit_order_filled
+        ))
+        maximum = fixed_count(str(position.quantity)) + baseline
+        seen = verify_quantity(order, maximum, allow_resting=True)
+        if seen < baseline:
+            return False
+        price = side_limit(order, side)
+        cents = price * 100
         if order["status"] != "resting" or cents <= limit_cents:
             return False
-        if (await reconcile_resting_exit(position, kalshi_client, db_manager)
+        if (await reconcile_resting_exit(position, kalshi_client, db_manager,
+                                         observed_limit=price, observed_count=seen)
                 not in ("unchanged", "shrunk") or not await refresh(oid)):
             return False
-        logger.info(f"Cancelling exit {oid} on {position.market_id} at {cents}c: "
-                    f"above the new exit at {limit_cents}c.")
+        if run_blocks_write():
+            return False
+        logger.info("Requesting replacement of an older exit.")
         await kalshi_client.cancel_order(oid)
-        return (await reconcile_resting_exit(position, kalshi_client, db_manager)
+        return (await reconcile_resting_exit(position, kalshi_client, db_manager,
+                                             observed_limit=price, observed_count=seen)
                 in ("cleared", "shrunk") and await refresh(None))
-    except Exception as e:
-        logger.error(f"Exit {oid} on {position.market_id} not replaced ({e!r}).")
+    except Exception:
+        logger.error("Exit replacement stopped. Verify the existing order.")
         return False
 
 
@@ -408,27 +339,27 @@ async def _sellable_contracts(kalshi_client: KalshiClient, ticker: str,
     when an exchange read fails or a resting order can't be read, so the caller
     sends nothing (fail closed); an unreadable order is logged by its fields.
     """
+    from kalshi_toolbox.utils.pagination import fetch_all_pages
+
     logger = get_trading_logger("sellable_guard")
     held = await kalshi_client._held_on_side(ticker, side)
-    if isinstance(held, bool) or not isinstance(held, (int, float)) or not math.isfinite(held):
-        logger.error(f"Exit blocked on {ticker}: held {side} contracts unreadable ({held!r}).")
+    if type(held) not in (int, float, Decimal) or not math.isfinite(held) or held < 0:
+        logger.error("Exit blocked because the holding could not be verified.")
         return None
     try:
-        resp = await kalshi_client.get_orders(ticker=ticker, status="resting")
+        orders = await fetch_all_pages(
+            kalshi_client.get_orders, "orders", page_size=None, ticker=ticker, status="resting"
+        )
     except Exception as e:
         logger.error(f"Exit blocked on {ticker}: resting-orders read failed ({e}).")
         return None
-    orders = resp.get("orders") if isinstance(resp, dict) else None
-    if not isinstance(orders, list):
-        logger.error(f"Exit blocked on {ticker}: resting-orders response has no 'orders' list.")
-        return None
-    if resp.get("cursor") and len(orders) >= 100:  # a full default page: there may be more
-        logger.error(f"Exit blocked on {ticker}: resting orders span more than one page.")
-        return None
     against = "no" if side.lower() == "yes" else "yes"
-    resting = 0.0
+    resting = Decimal(0)
     for o in orders:
-        if not isinstance(o, dict) or o.get("ticker") != ticker:
+        if not isinstance(o, dict) or not isinstance(o.get("ticker"), str) or not o["ticker"].strip():
+            logger.error(f"Exit blocked on {ticker}: unidentified resting order.")
+            return None
+        if o["ticker"] != ticker:
             continue
         outcome = _order_outcome(o)
         if outcome is None:
@@ -437,54 +368,44 @@ async def _sellable_contracts(kalshi_client: KalshiClient, ticker: str,
             return None
         if outcome != against:
             continue
-        left = None
-        for key in ("remaining_count_fp", "remaining_count"):
-            try:
-                left = float(o.get(key))
-                break
-            except (TypeError, ValueError):
-                continue
-        if left is None or not math.isfinite(left) or left < 0:
-            logger.error(f"Exit blocked on {ticker}: resting order {o.get('order_id')} has no "
-                         f"readable remaining_count_fp; keys={sorted(o)}.")
+        try:
+            left = fixed_count(str(o.get("remaining_count_fp", o.get("remaining_count"))))
+        except ValueError:
+            logger.error("Exit blocked because a resting order has an unreadable quantity.")
             return None
         resting += left
-    return held - resting
+    return float(Decimal(str(held)) - resting)
 
 
 async def _read_ticker_state(kalshi_client: KalshiClient, ticker: str, logger):
     """GET-only read of what the exchange shows on ``ticker``.
 
     Returns ``(held_signed, resting_orders, resting_qty)`` or None when any read
-    fails or is unreadable (several position rows, a non-finite count, a full
-    orders page). Callers treat None as "unknown" and change nothing.
+    fails or is unreadable. Callers treat None as "unknown" and change nothing.
     """
     try:
-        from kalshi_toolbox.utils.market_prices import signed_position
-        resp = await kalshi_client.get_positions(ticker=ticker)
-        rows = resp.get("market_positions") if isinstance(resp, dict) else None
-        if not isinstance(rows, list):
-            logger.error(f"{ticker}: positions response unreadable.")
+        rows = await fetch_all_pages(
+            kalshi_client.get_positions, "market_positions", ticker=ticker, page_size=None
+        )
+        if any(not isinstance(r, dict) or not isinstance(r.get("ticker"), str)
+               or not r["ticker"].strip() for r in rows):
             return None
-        mine = [r for r in rows if isinstance(r, dict) and r.get("ticker") == ticker]
+        mine = [r for r in rows if r["ticker"] == ticker]
         if len(mine) > 1:
             logger.error(f"{ticker}: {len(mine)} position rows.")
             return None
-        held = signed_position(mine[0]) if mine else 0.0
+        if mine and isinstance(mine[0]["position_fp"], bool):
+            return None
+        held = float(mine[0]["position_fp"]) if mine else 0.0
         if not math.isfinite(held):
             logger.error(f"{ticker}: exchange position {held!r} is not finite.")
             return None
-        resp = await kalshi_client.get_orders(ticker=ticker, status="resting")
-        orders = resp.get("orders") if isinstance(resp, dict) else None
-        if not isinstance(orders, list):
-            logger.error(f"{ticker}: resting-orders response unreadable.")
-            return None
-        if resp.get("cursor") and len(orders) >= 100:
-            logger.error(f"{ticker}: resting orders span more than one page.")
-            return None
+        orders = await fetch_all_pages(
+            kalshi_client.get_orders, "orders", ticker=ticker, status="resting", page_size=None
+        )
         n, qty = 0, 0.0
         for o in orders:
-            if isinstance(o, dict) and o.get("ticker") != ticker:
+            if isinstance(o, dict) and isinstance(o.get("ticker"), str) and o["ticker"].strip() and o["ticker"] != ticker:
                 continue
             n += 1  # an unreadable entry still counts as an order
             for key in ("remaining_count_fp", "remaining_count"):
@@ -511,8 +432,8 @@ async def reconcile_stale_failed_rows(db_manager: DatabaseManager, kalshi_client
     Such rows come from an ambiguous failed buy and otherwise block their market
     and hold a position slot forever. Only GET requests are made. A row whose
     ticker shows a holding or a resting order is NOT adopted or marked live: one
-    ERROR line names the ticker, side and exchange quantity and the row is left
-    as is. A read failure also leaves the row open. Returns the number voided.
+    ERROR line flags it for review. Read failures and pending or ambiguous
+    receipts also leave the row open. Returns the number voided.
     """
     from datetime import timedelta
     logger = get_trading_logger("stale_failed_rows")
@@ -532,9 +453,11 @@ async def reconcile_stale_failed_rows(db_manager: DatabaseManager, kalshi_client
                 continue  # unknown: leave open
             held, n_orders, resting_qty = state
             if held == 0 and not n_orders:
-                await db_manager.update_position_status(row.id, 'voided')
-                voided += 1
-                logger.info(f"Voided stale failed row {row.id} on {row.market_id}: exchange flat.")
+                if await db_manager.void_stale_entry(row.id):
+                    voided += 1
+                    logger.info(f"Voided stale failed row {row.id} on {row.market_id}: exchange flat.")
+                else:
+                    logger.warning("Stale entry changed or has an unresolved receipt. Review manually.")
             else:
                 logger.error(
                     f"STALE FAILED ROW NOT RECONCILED: {row.market_id} side={row.side} "
@@ -548,64 +471,24 @@ async def reconcile_stale_failed_rows(db_manager: DatabaseManager, kalshi_client
 async def reconcile_exit_fill(position: Position, response: Dict, sell_ok: bool,
                               limit_price: float, db_manager: DatabaseManager,
                               reason: str) -> str:
-    """Record what an exit sell filled, read from the order response, never assumed.
+    """Compatibility read only. place_sell_limit_order now commits before return.
 
-    Returns "filled" (exit logged, position closed), "partial" (sold part logged,
-    position shrunk), "resting" (GTC order on the book, nothing recorded) or
-    "none" (no order went out, or it filled nothing).
+    Never use a caller-supplied fill count, limit or success flag to write a
+    sale. Use reconcile_resting_exit to check later exchange evidence.
     """
-    logger = get_trading_logger("exit_fill")
-    order = response.get("order") if isinstance(response, dict) else None
-    if not isinstance(order, dict):
-        logger.warning(f"No {reason} sell sent for {position.market_id}; position unchanged.")
+    if not isinstance(response, dict) or not isinstance(order := response.get("order", response), dict):
         return "none"
-    if response.get("reduce_only_ioc"):
-        # place_sell_limit_order already ran _record_ioc_exit: True = all filled.
-        full = sell_ok
-    elif _filled_count(order) > 0:
-        full = await _record_ioc_exit(position, order, limit_price, db_manager, logger,
-                                      reason=f"partial fill ({reason})", track=True)
-    else:
-        logger.info(f"{reason} sell for {position.market_id} is resting; "
-                    f"not recorded as sold until it fills.")
-        await _track_resting_exit(position, order, db_manager, logger)
-        return "resting"
-    if full:
-        await db_manager.add_trade_log(TradeLog(
-            market_id=position.market_id, side=position.side,
-            entry_price=position.entry_price, exit_price=limit_price,
-            quantity=position.quantity,
-            pnl=(limit_price - position.entry_price) * position.quantity,
-            entry_timestamp=position.timestamp, exit_timestamp=datetime.now(),
-            rationale=f"{position.rationale} | EXIT: {reason}"))
-        await db_manager.update_position_status(position.id, 'closed')
-        logger.info(f"✅ {reason} sell for {position.market_id} filled; position closed.")
-        return "filled"
-    if _filled_count(order) > 0:
-        logger.info(f"{reason} sell for {position.market_id} partly filled; "
-                    f"sold part logged, the rest stays open.")
-        return "partial"
-    logger.info(f"{reason} sell for {position.market_id} filled nothing; position unchanged.")
-    return "none"
-
-
-async def _track_resting_exit(position: Position, order: Dict, db_manager: DatabaseManager,
-                              logger) -> None:
-    """Store a GTC exit's order id and recorded fill count so later fills get booked."""
-    columns = _resting_exit_columns(position, order, logger)
-    if columns:
-        await db_manager.set_exit_order(position.id, columns["exit_order_id"],
-                                        columns["exit_order_filled"])
-
-
-def _resting_exit_columns(position: Position, order: Dict, logger) -> Dict:
-    """The exit_order_* columns that track a resting GTC exit; {} without an order_id."""
-    if not order.get("order_id"):
-        logger.warning(f"Exit sell for {position.market_id} has no order_id; "
-                       f"a later fill cannot be reconciled.")
-        return {}
-    return {"exit_order_id": order["order_id"], "exit_order_filled": _filled_count(order),
-            "exit_order_read_failures": 0}
+    try:
+        saved = await db_manager.get_exit_receipt(identifier(order.get("client_order_id")))
+        if (not saved or saved["position_id"] != position.id
+                or saved["order_id"] != identifier(order.get("order_id"))):
+            return "none"
+        filled = fixed_count(saved["filled"])
+        if filled:
+            return "filled" if filled == fixed_count(saved["starting_quantity"]) else "partial"
+        return "resting" if saved["state"] == "resting" else "none"
+    except Exception:
+        return "none"
 
 
 _EXIT_READ_ALERT_EVERY = 3
@@ -620,20 +503,15 @@ async def _exit_read_failed(position: Position, db_manager: DatabaseManager, log
     """
     oid = position.exit_order_id
     failures = (position.exit_order_read_failures or 0) + 1
-    await db_manager.set_exit_order(position.id, oid, position.exit_order_filled, failures)
+    if not await db_manager.set_exit_order(
+        position.id, oid, position.exit_order_filled, failures, expected=position
+    ):
+        return "stale"
     if failures % _EXIT_READ_ALERT_EVERY == 0:
         logger.error(f"Exit order {oid} on {position.market_id} unreadable {failures} times "
                      f"in a row: late fills of {oid} are NOT booked yet and new exits are "
                      f"blocked; still retrying, check the order on Kalshi.")
     return "unchanged"
-
-
-_HISTORICAL_ORDER_PAGES = 5
-_ORDER_LOOKUP_PAGES = 10
-
-# exit_order_id value for an exit sell whose POST outcome is unknown: the prefix
-# plus its client_order_id. Kalshi order ids are UUIDs, so they never collide.
-PENDING_EXIT_PREFIX = "coid:"
 
 
 def _pending_coid(exit_order_id: Optional[str]) -> Optional[str]:
@@ -643,125 +521,91 @@ def _pending_coid(exit_order_id: Optional[str]) -> Optional[str]:
     return None
 
 
-async def _find_by_client_order_id(coid: str, ticker: str,
-                                   kalshi_client: KalshiClient) -> Optional[Dict]:
-    """The order with ``coid`` among the ticker's orders, then its archived orders.
-
-    Same lookup as KalshiClient._resolve_order_create (no client_order_id filter
-    exists, so page and match locally), plus the archive. None only when every page
-    of both was read; a failed read or a page cap hit raises.
-    """
-    reads = ((lambda c: kalshi_client.get_orders(ticker=ticker, limit=200, cursor=c),
-              _ORDER_LOOKUP_PAGES),
-             (lambda c: kalshi_client.get_historical_orders(ticker, limit=1000, cursor=c),
-              _HISTORICAL_ORDER_PAGES))
-    for fetch, max_pages in reads:
-        cursor = None
-        for _ in range(max_pages):
-            page = await fetch(cursor)
-            for o in page.get("orders") or []:
-                if isinstance(o, dict) and o.get("client_order_id") == coid:
-                    return o
-            cursor = page.get("cursor")
-            if not cursor:
-                break
-        else:
-            raise LookupError(f"orders for {ticker} span more than {max_pages} pages")
-    return None
-
-
-async def _read_exit_order(oid: str, ticker: str, kalshi_client: KalshiClient) -> Dict:
-    """get_order, plus an archive lookup when (and only when) Kalshi answers a definitive 404.
-
-    A 5xx, a timeout or any other error propagates: the order is just unreadable.
-    On a 404 the order may have been archived, so page the historical orders for the
-    ticker (capped) and match the id locally. Not found, or the lookup failing, raises
-    so the caller keeps the id and counts a failure.
-    """
-    try:
-        return await kalshi_client.get_order(oid)
-    except KalshiAPIError as e:
-        if getattr(e, "status_code", None) != 404:
-            raise
-    cursor = None
-    for _ in range(_HISTORICAL_ORDER_PAGES):
-        page = await kalshi_client.get_historical_orders(ticker, limit=1000, cursor=cursor)
-        for o in page.get("orders") or []:
-            if isinstance(o, dict) and o.get("order_id") == oid:
-                return {"order": o}
-        cursor = page.get("cursor")
-        if not cursor:
-            break
-    raise LookupError(f"order {oid} is 404 on get_order and not in the historical orders")
-
-
 async def reconcile_resting_exit(position: Position, kalshi_client: KalshiClient,
-                                 db_manager: DatabaseManager) -> str:
+                                 db_manager: DatabaseManager, *,
+                                 observed_limit: Optional[Decimal] = None,
+                                 observed_count: Decimal = Decimal(0)) -> str:
     """Book fills of the position's stored exit order since we last looked.
 
     Returns "closed", "shrunk", "cleared" (order done, nothing new filled),
-    or "unchanged". A read or field problem books nothing, counts one failure and
+    "unchanged" or "stale" (another writer changed the position). A read or
+    field problem books nothing, counts one failure and
     keeps the stored id and baseline for the next pass; only a good read clears it.
     """
     logger = get_trading_logger("exit_fill")
-    coid = _pending_coid(position.exit_order_id)
-    if coid:
+    ticker, side = position.market_id, position.side.lower()
+    if position.exit_request_id is not None:
         try:
-            found = await _find_by_client_order_id(coid, position.market_id, kalshi_client)
-            if found is not None and not found.get("order_id"):
-                raise ValueError("found without an order_id")
-        except Exception as e:
-            logger.error(f"Pending exit {coid} on {position.market_id} unresolved ({e!r}); "
-                         f"new exits and settlement stay blocked.")
+            return await reconcile_claim(position, kalshi_client, db_manager)
+        except Exception:
+            logger.error("Incomplete or conflicting exit history. The request remains on hold.")
             return await _exit_read_failed(position, db_manager, logger)
-        if found is None:
-            await db_manager.set_exit_order(position.id, None, None)
-            logger.info(f"Pending exit {coid} on {position.market_id} never landed; cleared.")
-            return "cleared"
-        # Nothing of it was booked yet: track it from a zero baseline.
-        await db_manager.set_exit_order(position.id, found["order_id"], 0.0)
-        position.exit_order_id, position.exit_order_filled = found["order_id"], 0.0
-        position.exit_order_read_failures = 0
-        logger.info(f"Pending exit {coid} on {position.market_id} is order "
-                    f"{found['order_id']}; reconciling it.")
-    oid, ticker = position.exit_order_id, position.market_id
     try:
-        order = (await _read_exit_order(oid, ticker, kalshi_client)).get("order")
-        filled = float(order["fill_count_fp"])
-        price = float(order[f"{position.side.lower()}_price_dollars"])
+        stored = identifier(position.exit_order_id)
+        coid = _pending_coid(stored)
+        baseline = fixed_count(str(
+            0 if position.exit_order_filled is None else position.exit_order_filled
+        ))
+        quantity = fixed_count(str(position.quantity))
+        if quantity <= 0:
+            raise ValueError("no open position")
+        found = None
+        oid = stored
+        if coid is not None:
+            # Even complete empty lists cannot prove a timed-out exit failed.
+            # Never swap the pending request for an unverified order ID.
+            found = await find_order_by_request(coid, ticker, kalshi_client)
+            if found is None or baseline:
+                raise ValueError("unverified pending exit")
+            oid = verify_identity(found, ticker, side, "sell")
+            if oid.startswith(PENDING_EXIT_PREFIX):
+                raise ValueError("reserved order ID")
+        order = (await read_exit_order(oid, ticker, kalshi_client))["order"]
+        if verify_identity(order, ticker, side, "sell") != oid:
+            raise ValueError("wrong exit order")
+        total = verify_quantity(order, baseline + quantity, allow_resting=True)
+        limit = side_limit(order, side)
         status = order["status"]
-    except Exception as e:
-        logger.error(f"Exit order {oid} on {ticker} unreadable ({e!r}); position unchanged.")
-        return await _exit_read_failed(position, db_manager, logger)
-    new = round(min(filled - (position.exit_order_filled or 0), position.quantity), 2)
-    if (order.get("ticker") != ticker or status not in ("resting", "canceled", "executed")
-            or not math.isfinite(filled) or not math.isfinite(price) or new < 0):
-        logger.error(f"Exit order {oid} on {ticker} inconsistent (ticker={order.get('ticker')}, "
-                     f"status={status}, filled={filled}); position unchanged.")
+        if total < max(baseline, observed_count):
+            raise ValueError("inconsistent fill progression")
+        if observed_limit is not None and limit != observed_limit:
+            raise ValueError("order price changed")
+        if found is not None:
+            if order.get("client_order_id") != coid:
+                raise ValueError("wrong request")
+            verify_progress(found, order, baseline + quantity, total, side)
+        filled, price, new = float(total), float(limit), float(total - baseline)
+    except Exception:
+        logger.error("Exit receipt could not be verified. Position unchanged.")
         return await _exit_read_failed(position, db_manager, logger)
     done = status != "resting"
     if new == 0:
         if done:
-            await db_manager.set_exit_order(position.id, None, None)
+            if not await db_manager.set_exit_order(position.id, None, None, expected=position):
+                return "stale"
             logger.info(f"Exit order {oid} on {ticker} {status} with no new fill; cleared.")
             return "cleared"
-        if position.exit_order_read_failures:
-            await db_manager.set_exit_order(position.id, oid, position.exit_order_filled)
+        if coid is not None or position.exit_order_read_failures:
+            if not await db_manager.set_exit_order(position.id, oid, filled, expected=position):
+                return "stale"
         return "unchanged"
     log = TradeLog(market_id=ticker, side=position.side, entry_price=position.entry_price,
                    exit_price=price, quantity=new, pnl=(price - position.entry_price) * new,
                    entry_timestamp=position.timestamp, exit_timestamp=datetime.now(),
                    rationale=f"{position.rationale} | EXIT: resting exit {oid} filled later")
-    if new >= round(position.quantity, 2):
-        await db_manager.record_partial_exit(position.id, log, position.quantity, status="closed",
-                                             exit_order_id=None, exit_order_filled=None,
-                                             exit_order_read_failures=0)
+    complete = total - baseline == quantity
+    updated = await db_manager.record_partial_exit(
+        position.id, log, position.quantity if complete else float(quantity - (total - baseline)),
+        status="closed" if complete else "open", expected=position,
+        exit_order_id=None if done else oid, exit_order_filled=None if done else filled,
+        exit_order_read_failures=0,
+    )
+    if not updated:
+        logger.warning("Exit review stopped. Another writer changed the position.")
+        return "stale"
+    if complete:
         logger.info(f"Exit order {oid} on {ticker} filled; position closed.")
         return "closed"
-    await db_manager.record_partial_exit(position.id, log, round(position.quantity - new, 2),
-                                         exit_order_id=None if done else oid,
-                                         exit_order_filled=None if done else filled,
-                                         exit_order_read_failures=0)
     logger.info(f"Exit order {oid} on {ticker} filled {new} more; position shrunk.")
     return "shrunk"
 
@@ -792,6 +636,8 @@ async def place_profit_taking_orders(
     logger = get_trading_logger("profit_taking")
     
     results = {'orders_placed': 0, 'positions_processed': 0}
+    if type(live) is not bool or (live and run_blocks_write()):
+        return results
     
     try:
         # Get all open live positions
@@ -835,7 +681,7 @@ async def place_profit_taking_orders(
                     # Check if we should place a profit-taking sell order
                     if profit_pct >= profit_threshold - _PCT_EPS:
                         # Calculate sell limit price (slightly below current to ensure execution)
-                        sell_price = current_price * 0.98  # 2% below current price for quick execution
+                        sell_price = round(current_price * 0.98, 2)  # 2% below current price for quick execution
                         
                         logger.info(f"💰 PROFIT TARGET HIT: {position.market_id} - {profit_pct:.1%} profit (${unrealized_pnl:.2f})")
                         
@@ -845,17 +691,14 @@ async def place_profit_taking_orders(
                             continue
                         # Place sell limit order
                         order = {}
-                        success = await place_sell_limit_order(
+                        await place_sell_limit_order(
                             position=position,
                             limit_price=sell_price,
                             db_manager=db_manager,
                             kalshi_client=kalshi_client,
                             order_out=order,
-                            live=live,
+                            live=live, reason="profit_take",
                         )
-                        # Logs the outcome; closes or shrinks the position only on a fill.
-                        await reconcile_exit_fill(position, order, success, sell_price,
-                                                  db_manager, "profit_take")
                         if order:
                             results['orders_placed'] += 1
                 
@@ -892,11 +735,13 @@ async def place_stop_loss_orders(
     logger = get_trading_logger("stop_loss_orders")
     
     results = {'orders_placed': 0, 'positions_processed': 0}
+    if type(live) is not bool or (live and run_blocks_write()):
+        return results
     
     try:
         # Get all open live positions
         positions = await db_manager.get_open_live_positions()
-        
+
         if not positions:
             logger.info("No open positions to process for stop-loss orders")
             return results
@@ -944,17 +789,14 @@ async def place_stop_loss_orders(
                             continue
                         # Place stop-loss sell order
                         order = {}
-                        success = await place_sell_limit_order(
+                        await place_sell_limit_order(
                             position=position,
                             limit_price=stop_price,
                             db_manager=db_manager,
                             kalshi_client=kalshi_client,
                             order_out=order,
-                            live=live,
+                            live=live, reason="stop_loss",
                         )
-                        # Logs the outcome; closes or shrinks the position only on a fill.
-                        await reconcile_exit_fill(position, order, success, stop_price,
-                                                  db_manager, "stop_loss")
                         if order:
                             results['orders_placed'] += 1
                 

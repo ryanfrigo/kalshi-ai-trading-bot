@@ -13,12 +13,12 @@ Return ``None`` to pass, or an order: ``{"side": "yes" | "no", "est_prob": p}``
 with ``p`` your probability that the side wins. Optional keys: ``price``
 (a limit in dollars; default is the ask), ``count`` and ``rationale``.
 
-``decide`` must depend only on the row it is given. A function that keeps
-state between calls (a price history in a global, say) is called out of order
-and more than once by the backtest command, and would see the future.
+Keep ``decide`` independent of future data. The CLI freezes decisions before
+playing orders, including signals that the risk governor might later refuse.
 """
 from __future__ import annotations
 
+import math
 import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
@@ -27,9 +27,11 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from kalshi_toolbox.agent.toolbelt import place_guarded_order
 from kalshi_toolbox.risk.risk_governor import RiskGovernor
+from kalshi_toolbox.sim.evidence import (
+    MIN_BINARY, MIN_GROUPS, assess_coverage, concentration, paired_scores,
+)
 from kalshi_toolbox.sim.exchange import SimExchange, parse_ts
-
-MIN_SETTLED_FOR_VERDICT = 30
+from kalshi_toolbox.sim.journal import ReplayJournal
 
 
 @dataclass
@@ -45,6 +47,10 @@ class ReplayResult:
     open: List[Dict[str, Any]] = field(default_factory=list)      # still held at the end
     refused: Counter = field(default_factory=Counter)
     equity_curve: List[Tuple[str, float]] = field(default_factory=list)
+    require_depth: bool = False
+    depth_checked: int = 0
+    depth_limited: int = 0
+    depth_missing: int = 0
 
 
 def _order_from(decision: Any, ticker: str) -> Dict[str, Any]:
@@ -57,18 +63,21 @@ def _order_from(decision: Any, ticker: str) -> Dict[str, Any]:
         est = float(decision["est_prob"])
     except (KeyError, TypeError, ValueError):
         raise ValueError(f"decide() must return a numeric est_prob for {ticker}") from None
-    if not 0.0 <= est <= 1.0:
+    if isinstance(decision["est_prob"], bool) or not 0.0 <= est <= 1.0:
         raise ValueError(f"decide() returned est_prob={est} for {ticker}; it must be between 0 and 1")
+    n = decision.get("count")
+    if n is not None and (type(n) is not int or n < 1):
+        raise ValueError("decide() count must be a positive whole number")
     return {"side": side, "est_prob": est, "price": decision.get("price"),
             "count": decision.get("count"), "rationale": str(decision.get("rationale", ""))}
 
 
 def _closed(row: Dict[str, Any], now) -> bool:
-    """True if the row's close time has passed. An unreadable close time is not a reason to skip."""
+    """Only take entries with an identifiable future close."""
     try:
         return parse_ts(row["close"]) <= now
     except (KeyError, TypeError, ValueError):
-        return False
+        return True
 
 
 async def replay(
@@ -81,34 +90,40 @@ async def replay(
     max_position_pct: float = 0.10,
     workdir: Optional[str] = None,
     on_day: Optional[Callable[[Dict[str, Any]], None]] = None,
+    require_depth: bool = False,
 ) -> ReplayResult:
     """Run ``decide`` over ``days`` (an iterable of ``(timestamp, rows)``).
 
     ``outcomes`` maps a ticker to ``{"yes_value": 0..1, "settled_ts": iso}``.
     A position with no outcome stays open and is left out of the settled P&L.
     ``max_orders_per_day`` caps fills; refused and unfilled orders do not count.
-    Governor state and the decision journal are written under ``workdir``
-    (a temporary folder by default), never under ``data/runtime``.
+    ``require_depth`` caps marketable orders at remaining whole contracts
+    shown at the best quote. Missing or inconsistent sizes cannot fill.
+    Governor state and the decision journal use a fresh ``workdir`` (temporary
+    by default). Only a simulation halt or policy may already exist there.
     """
+    if isinstance(cash, bool) or not math.isfinite(cash) or cash < 0.01:
+        raise ValueError("Initial cash must be finite and at least one cent")
+    if any(type(n) is not int or n < 1 for n in (count, max_orders_per_day)):
+        raise ValueError("Counts and daily order limits must be positive whole numbers")
     outcomes = outcomes or {}
     if workdir is None:
         tmp = tempfile.TemporaryDirectory(prefix="kalshi-replay-")
         try:
             return await replay(days, decide, outcomes, cash, count, max_orders_per_day,
-                                max_position_pct, tmp.name, on_day)
+                                max_position_pct, tmp.name, on_day, require_depth)
         finally:
             tmp.cleanup()
 
-    work = Path(workdir)
-    work.mkdir(parents=True, exist_ok=True)
-    ex = SimExchange(cash=cash)
+    journal = ReplayJournal(Path(workdir))
+    work = journal.work
+    ex = SimExchange(cash=cash, require_depth=require_depth)
     gov = RiskGovernor(
         kalshi_client=ex,
         state_path=str(work / "risk_governor_state.json"),
         halt_flag_path=str(work / "TRADING_HALTED"),
         clock=lambda: ex.now,
     )
-    journal = str(work / "decision_journal.jsonl")
     policy = str(work / "edge_policy.json")
     result = ReplayResult(start_cash=cash)
 
@@ -116,7 +131,10 @@ async def replay(
     for now, rows in days:
         # Open the governor's day on yesterday's closing equity, then apply today's
         # prices: an overnight fall counts against the daily-loss limit, as it does live.
-        ex.now = parse_ts(now)
+        timestamp = parse_ts(now)
+        if ex.now is not None and timestamp <= ex.now:
+            raise ValueError("Snapshot times must be strictly increasing")
+        ex.now = timestamp
         await gov.check()
         ex.load_day(now, rows)
         settled = ex.settle(outcomes)
@@ -135,16 +153,21 @@ async def replay(
                 known = outcomes.get(ticker)
                 if known and parse_ts(known["settled_ts"]) <= ex.now:
                     continue        # already settled: buying it would use the future
-                decision = decide(row)
+                decision = decide(dict(row))
                 if decision is None:
                     continue
                 order = _order_from(decision, ticker)
+                # Only this private, sequential SimExchange uses a one-request
+                # staging journal. The guarded path still syncs before the
+                # simulated fill. Archive each receipt in one run history.
                 res = await place_guarded_order(
                     ex, ticker=ticker, side=order["side"], count=int(order["count"] or count),
                     price=order["price"], est_prob=order["est_prob"], rationale=order["rationale"],
                     category=row.get("cat", ""), governor=gov, max_position_pct=max_position_pct,
-                    dry=False, journal_path=journal, policy_path=policy,
+                    dry=False, journal_path=str(journal.pending), policy_path=policy,
+                    submission_route="simulation",
                 )
+                journal.archive(res)
                 if not res.get("ok"):
                     reason = str(res.get("reason", "refused")).split("(")[0].strip()
                     result.refused[reason] += 1
@@ -181,6 +204,10 @@ async def replay(
     result.end_equity = ex.equity_cents() / 100.0
     result.equity_curve.append(("final", result.end_equity))
     result.fees = ex.fees_cents / 100.0
+    result.require_depth = ex.require_depth
+    result.depth_checked = ex.depth_checked
+    result.depth_limited = ex.depth_limited
+    result.depth_missing = ex.depth_missing
     return result
 
 
@@ -196,6 +223,7 @@ def max_drawdown_pct(curve: List[Tuple[str, float]]) -> float:
 def summarize(result: ReplayResult) -> Dict[str, Any]:
     """Plain numbers from a replay. Settled figures cover settled trades only."""
     settled = [t for t in result.trades if t["how"] == "settled"]
+    binary = [t for t in settled if t["won"] is not None]
     pnl = sum(t["pnl"] for t in result.trades)
     out: Dict[str, Any] = {
         "days": result.days,
@@ -210,17 +238,22 @@ def summarize(result: ReplayResult) -> Dict[str, Any]:
         "open_cost": round(sum(p["cost"] for p in result.open), 2),
         "max_drawdown_pct": max_drawdown_pct(result.equity_curve),
         "refused": dict(result.refused),
-        "enough_to_judge": len(settled) >= MIN_SETTLED_FOR_VERDICT,
+        "binary_settled": len(binary),
+        "settled_contracts": sum(t["count"] for t in settled),
+        "settled_fees": round(sum(t["fee"] for t in settled), 2),
+        "require_depth": result.require_depth,
+        "depth_checked": result.depth_checked,
+        "depth_limited": result.depth_limited,
+        "depth_missing": result.depth_missing,
+        **concentration(result.trades),
+        **paired_scores(settled),
     }
+    assess_coverage(out)
+    if binary:
+        wins = sum(1 for t in binary if t["won"])
+        out["win_rate"] = round(wins / len(binary), 3)
+        out["avg_price"] = round(sum(t["price"] for t in binary) / len(binary), 3)
     if settled:
-        wins = sum(1 for t in settled if t["won"])
-        scored = [t for t in settled if t.get("est_prob") is not None]
-        out["win_rate"] = round(wins / len(settled), 3)
-        out["avg_price"] = round(sum(t["price"] for t in settled) / len(settled), 3)
-        if scored:
-            won = [1.0 if t["won"] else 0.0 for t in scored]
-            out["brier_model"] = round(sum((t["est_prob"] - w) ** 2 for t, w in zip(scored, won)) / len(scored), 4)
-            out["brier_book"] = round(sum((t["price"] - w) ** 2 for t, w in zip(scored, won)) / len(scored), 4)
         by_cat: Dict[str, Dict[str, Any]] = {}
         for t in settled:
             c = by_cat.setdefault(t["category"] or "(none)", {"n": 0, "wins": 0, "pnl": 0.0})
@@ -245,23 +278,53 @@ def format_report(summary: Dict[str, Any], title: str = "Replay report") -> str:
     if s["open"]:
         lines.append(f"open positions cost ${s['open_cost']:,.2f}; they are marked at the last bid "
                      "and are not in the closed P&L")
-    if s["settled"]:
+    if s["settled"] > s["binary_settled"]:
+        lines.append(f"Excluded {s['settled'] - s['binary_settled']} scalar payouts from "
+                     "binary scoring. Closed P&L includes them.")
+    if s["binary_settled"]:
         lines.append(f"win rate {s['win_rate']:.1%} at an average entry price of {s['avg_price']:.2f}")
         if "brier_model" in s:
-            better = "beats" if s["brier_model"] < s["brier_book"] else "does not beat"
-            lines.append(f"Brier score: your est_prob {s['brier_model']:.4f} vs the entry price "
-                         f"{s['brier_book']:.4f} (lower is better; yours {better} the book)")
+            lines.append(f"Brier score: model {s['brier_model']:.4f} vs entry price "
+                         f"{s['brier_book']:.4f} (lower is better).")
+    if s["settled"]:
         for cat, c in list(s["by_category"].items())[:6]:
             lines.append(f"  {cat[:24]:24s} n={c['n']:<4d} wins={c['wins']:<4d} P&L ${c['pnl']:+,.2f}")
     if s["refused"]:
         lines.append("orders refused by the guards: "
                      + ", ".join(f"{k} x{v}" for k, v in sorted(s["refused"].items())))
-    if not s["enough_to_judge"]:
-        lines.append(f"Only {s['settled']} settled trades: too few to judge "
-                     f"(the report wants {MIN_SETTLED_FOR_VERDICT}).")
-    lines += [
-        "",
-        "How to read this: one snapshot per market per step, full fill at that ask, taker fee",
-        "on every fill, no book depth, no orders that rest. Real fills will be worse.",
-    ]
+    if s["paired_n"]:
+        lines.append(f"Brier gain per trade {s['brier_gain']:+.5f} · paired trades {s['paired_n']} "
+                     f"· UTC entry days {s['entry_days']}")
+    if s["brier_gain_per_event"] is not None:
+        lines.append(f"Equal event weight {s['brier_gain_per_event']:+.5f} · events {s['paired_events']} "
+                     f"· linked groups {s['paired_groups']} · pairs in largest group {s['largest_group_n']}")
+        if s["brier_gain"] * s["brier_gain_per_event"] < 0:
+            lines.append("The stronger forecast changes when each event gets one vote.")
+    if s["unlinked_pairs"]:
+        lines.append("Missing event IDs prevent a grouped comparison and interval.")
+    if s["paired_n"] < MIN_BINARY or (s["paired_groups"] is not None and s["paired_groups"] < MIN_GROUPS):
+        lines.append("Evidence groups are too few to judge. "
+                     f"Minimum {MIN_BINARY} pairs and {MIN_GROUPS} groups linked by event or UTC entry day.")
+    if s["interval_available"]:
+        lo, hi = s["brier_gain_ci95"]
+        lines.append(f"95% grouped bootstrap interval for gain per trade [{lo:+.5f}, {hi:+.5f}].")
+    if s["coverage_flags"]:
+        lines.append("Incomplete evidence · " + ", ".join(s["coverage_flags"]))
+    if s["settled_contracts"]:
+        stressed = s["closed_pnl"] - s["settled_contracts"] / 100
+        lines.append(f"Closed P&L with 1 cent extra cost per settled contract: ${stressed:+,.2f} "
+                     "(same fills).")
+    if s["pnl_ex_best_day"] is not None:
+        lines.append(f"Without the best UTC entry day, closed P&L was ${s['pnl_ex_best_day']:+,.2f}.")
+    if s["pnl_ex_best_event"] is not None:
+        lines.append(f"Without the best event, closed P&L was ${s['pnl_ex_best_event']:+,.2f}.")
+    elif s["closed_events"] is None:
+        lines.append("Event comparison unavailable because identifiers are missing.")
+    lines.append("")
+    if s["require_depth"]:
+        lines.append(f"Displayed size required · {s['depth_checked']} orders checked, "
+                     f"{s['depth_limited']} size-limited, {s['depth_missing']} with unusable data.")
+    else:
+        lines.append("Fills assume sufficient size at the snapshot ask.")
+    lines.append("The taker fee is estimated. Queues and latency are omitted.")
     return "\n".join(lines)

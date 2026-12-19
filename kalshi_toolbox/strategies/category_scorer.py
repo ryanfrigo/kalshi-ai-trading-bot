@@ -16,10 +16,9 @@ Allocation tiers:
                 order path reads it)
 """
 
-import asyncio
 import math
-from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional, Tuple
+from datetime import datetime, timezone
+from typing import Dict, List
 
 import aiosqlite
 
@@ -71,14 +70,16 @@ def _compute_score(
     recent_trend: float,
 ) -> float:
     """Compute 0-100 score from component metrics."""
+    if not all(math.isfinite(v) for v in (win_rate, avg_roi, sample_size, recent_trend)):
+        return 0.0
     # ROI score: map [-100%, +50%] → [0, 100]
-    # -100% ROI → 0, 0% ROI → 40, +50% → 100
+    # -100% ROI → 0, 0% ROI → 66.7, +50% → 100
     roi_normalized = max(0.0, min(1.0, (avg_roi + 1.0) / 1.50))
     roi_score = roi_normalized * 100
 
     # Sample size score: max 40pts (represents data confidence, not performance).
     # Caps at 40 so poor-ROI categories can't float above block threshold on sample alone.
-    # 5 samples → ~13pts, 50+ → 40pts, 200+ → 40pts
+    # 5 samples → ~27pts, 14+ → 40pts
     if sample_size <= 0:
         sample_score = 0.0
     else:
@@ -88,7 +89,7 @@ def _compute_score(
     # +1 = strong up, -1 = strong down
     trend_score = max(0.0, min(100.0, (recent_trend + 1.0) / 2.0 * 100))
 
-    # Win rate score: 50% → 50pts, 70% → 85pts, 100% → 100pts
+    # Win rate score: 50% → 50pts, 70% → 70pts, 100% → 100pts
     winrate_score = max(0.0, min(100.0, win_rate * 100))
 
     total = (
@@ -102,6 +103,8 @@ def _compute_score(
 
 def get_allocation_pct(score: float) -> float:
     """Return max allocation % for a given score."""
+    if not 0 <= score <= 100:
+        return 0.0
     for min_score, pct in ALLOCATION_TIERS:
         if score >= min_score:
             return pct
@@ -128,9 +131,6 @@ class CategoryScorer:
 
     def __init__(self, db_path: str = "trading_system.db"):
         self.db_path = db_path
-        self._cache: Dict[str, dict] = {}
-        self._cache_ts: Dict[str, datetime] = {}
-        self._cache_ttl = timedelta(minutes=15)
 
     # ------------------------------------------------------------------
     # Setup
@@ -160,6 +160,19 @@ class CategoryScorer:
                     trade_time      TEXT NOT NULL
                 )
             """)
+            # Keep operator intent separate from a transient low score. An old
+            # block on a low-scoring row with history is indistinguishable
+            # from an automatic block. Migrate only unambiguous overrides.
+            await db.execute("""
+                CREATE TABLE IF NOT EXISTS category_manual_blocks (
+                    category TEXT PRIMARY KEY
+                )
+            """)
+            await db.execute("""
+                INSERT OR IGNORE INTO category_manual_blocks (category)
+                SELECT category FROM category_scores
+                WHERE blocked = 1 AND (score >= ? OR total_count = 0)
+            """, (BLOCK_THRESHOLD,))
             await db.commit()
 
         # Seed known historical data
@@ -194,22 +207,36 @@ class CategoryScorer:
     # Read
     # ------------------------------------------------------------------
 
+    # Read the override in the same snapshot as the score. A separate instance
+    # may have forced a block or an older writer may have reset the flag.
+    _SCORES = """
+        SELECT s.*, (m.category IS NOT NULL) AS manual_block
+        FROM category_scores AS s
+        LEFT JOIN category_manual_blocks AS m ON s.category = m.category
+    """
+
     async def get_score(self, category: str) -> float:
-        """Return the current score for a category (0-100). Unknown = 0."""
-        data = await self._load(category)
-        if data is None:
+        """Return the effective score. Unknown, invalid and manual blocks get zero."""
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(self._SCORES + " WHERE s.category = ?", (category,))
+            row = await cursor.fetchone()
+        if row is None or not 0 <= row["score"] <= 100:
             return 0.0
-        return data["score"]
+        if row["manual_block"] or (row["blocked"] and row["score"] >= BLOCK_THRESHOLD):
+            return 0.0
+        return row["score"]
 
     async def get_all_scores(self) -> List[Dict]:
         """Return all category scores sorted by score descending."""
         async with aiosqlite.connect(self.db_path) as db:
             db.row_factory = aiosqlite.Row
-            cursor = await db.execute(
-                "SELECT * FROM category_scores ORDER BY score DESC"
-            )
+            cursor = await db.execute(self._SCORES + " ORDER BY s.score DESC")
             rows = await cursor.fetchall()
-        return [dict(r) for r in rows]
+        return [
+            dict(r, blocked=int(bool(r["blocked"] or r["manual_block"] or is_blocked(r["score"]))))
+            for r in rows
+        ]
 
     async def is_blocked(self, category: str) -> bool:
         """Return True if category is blocked."""
@@ -234,8 +261,10 @@ class CategoryScorer:
     ) -> float:
         """
         Record a trade outcome and recompute the score.
-        Returns the new score.
+        Returns the effective score. Manual blocks persist as history grows.
         """
+        if isinstance(roi, bool) or not math.isfinite(roi):
+            raise ValueError("ROI must be a finite number")
         now = datetime.now(timezone.utc)
         now_iso = now.isoformat()
 
@@ -271,7 +300,11 @@ class CategoryScorer:
             else:
                 score = _compute_score(win_rate, avg_roi, total_count, trend)
 
-            blocked = 1 if is_blocked(score) else 0
+            cursor = await db.execute(
+                "SELECT 1 FROM category_manual_blocks WHERE category = ?", (category,)
+            )
+            manual = await cursor.fetchone() is not None
+            blocked = int(manual or is_blocked(score))
 
             await db.execute("""
                 INSERT OR REPLACE INTO category_scores
@@ -281,16 +314,15 @@ class CategoryScorer:
 
             await db.commit()
 
-        # Invalidate cache
-        self._cache.pop(category, None)
-        self._cache_ts.pop(category, None)
-
-        return score
+        return 0.0 if manual else score
 
     async def force_block(self, category: str, reason: str = "") -> None:
         """Manually block a category regardless of score."""
         now_iso = datetime.now(timezone.utc).isoformat()
         async with aiosqlite.connect(self.db_path) as db:
+            await db.execute(
+                "INSERT OR IGNORE INTO category_manual_blocks (category) VALUES (?)", (category,)
+            )
             await db.execute("""
                 INSERT OR IGNORE INTO category_scores
                 (category, score, win_count, total_count, total_pnl, recent_trend, last_updated, blocked)
@@ -301,33 +333,10 @@ class CategoryScorer:
                 (now_iso, category)
             )
             await db.commit()
-        self._cache.pop(category, None)
 
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
-
-    async def _load(self, category: str) -> Optional[Dict]:
-        """Load from cache or DB."""
-        now = datetime.now(timezone.utc)
-        if category in self._cache:
-            if now - self._cache_ts[category] < self._cache_ttl:
-                return self._cache[category]
-
-        async with aiosqlite.connect(self.db_path) as db:
-            db.row_factory = aiosqlite.Row
-            cursor = await db.execute(
-                "SELECT * FROM category_scores WHERE category = ?", (category,)
-            )
-            row = await cursor.fetchone()
-
-        if row is None:
-            return None
-
-        data = dict(row)
-        self._cache[category] = data
-        self._cache_ts[category] = now
-        return data
 
     async def _compute_recent_trend(
         self, db: aiosqlite.Connection, category: str, n: int = 10
@@ -361,6 +370,8 @@ class CategoryScorer:
 
     def score_label(self, score: float) -> str:
         """Human-readable label for a score."""
+        if is_blocked(score):
+            return "BLOCKED 🚫"
         if score >= 80:
             return "STRONG ✅"
         elif score >= 60:
@@ -392,8 +403,11 @@ class CategoryScorer:
                 any_seeded = True
             wr = f"{wins/total*100:.0f}%" if total > 0 else "n/a"
             avg_roi = f"{pnl/total*100:.1f}%" if total > 0 else "n/a"
-            alloc = f"{get_allocation_pct(score)*100:.0f}%"
-            label = self.score_label(score)
+            effective = 0.0 if row.get("blocked") else score
+            alloc = f"{get_allocation_pct(effective)*100:.0f}%"
+            label = self.score_label(effective)
+            if row.get("manual_block"):
+                label += " (manual)"
             lines.append(
                 f"  {cat:<18} {score:>6.1f} {wr:>6} {avg_roi:>8} {total:>7} {alloc:>6}  {label}"
             )
@@ -411,11 +425,12 @@ def infer_category(ticker: str, title: str = "") -> str:
     Infer trading category from a Kalshi ticker or market title.
     Returns a normalized category string.
     """
-    ticker_upper = ticker.upper()
+    ticker_upper = ticker.upper().partition("-")[0]
+    series = ticker_upper.removeprefix("KX")
     title_lower = title.lower()
 
     # Sports
-    if any(ticker_upper.startswith(p) for p in ["KXNCAAB", "KXNCAAM", "NCAAB", "NCAAM", "KXBIG10", "KXBIG12", "KXACC", "KXSEC", "KXAAC", "KXBIGEAST"]):
+    if series.startswith(("NCAAB", "NCAAM", "BIG10", "BIG12", "BIGEAST")) or series in {"ACC", "SEC", "AAC"}:
         return "NCAAB"
     if any(ticker_upper.startswith(p) for p in ["KXNBA", "NBA"]):
         return "NBA"
@@ -445,13 +460,13 @@ def infer_category(ticker: str, title: str = "") -> str:
         return "ECON_MACRO"
 
     # Politics / Elections
-    if any(x in ticker_upper for x in ["PRES", "SENATE", "HOUSE", "ELECT", "TRUMP", "BIDEN"]):
+    if series == "HOUSE" or series.startswith(("PRES", "SENATE", "ELECT", "TRUMP", "BIDEN")):
         return "POLITICS"
     if any(x in title_lower for x in ["election", "president", "senate", "congress"]):
         return "POLITICS"
 
     # Crypto
-    if any(x in ticker_upper for x in ["BTC", "ETH", "CRYPTO", "SOL"]):
+    if series in {"SOL", "SOLD", "SOL15M"} or series.startswith(("BTC", "ETH", "CRYPTO", "SOLANA")):
         return "CRYPTO"
 
     # Market / Stocks
@@ -459,7 +474,7 @@ def infer_category(ticker: str, title: str = "") -> str:
         return "MARKETS"
 
     # Weather / Climate
-    if any(x in ticker_upper for x in ["TEMP", "SNOW", "RAIN", "WEATHER"]):
+    if series.startswith(("TEMP", "SNOW", "RAIN", "WEATHER")):
         return "WEATHER"
 
     # Entertainment

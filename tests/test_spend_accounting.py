@@ -125,7 +125,9 @@ def test_sentiment_spend_counted_once_and_trips_the_budget(tmp_path, monkeypatch
         xai.get_trading_decision = AsyncMock(side_effect=decision)
         kalshi = MagicMock()
         kalshi.get_balance = AsyncMock(return_value={"balance": 100000})
-        kalshi.get_market = AsyncMock(return_value={"market": {}})
+        kalshi.get_market = AsyncMock(side_effect=lambda ticker: {
+            "market": {"ticker": ticker, "status": "active", "rules_primary": "Test rule"}
+        })
 
         assert await make_decision_for_market(_market("M-1"), db, xai, kalshi) is None
         total = await db.get_daily_ai_cost()

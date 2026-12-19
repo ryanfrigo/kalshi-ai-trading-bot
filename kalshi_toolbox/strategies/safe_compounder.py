@@ -27,10 +27,17 @@ import math
 import time
 import uuid
 from datetime import datetime, timezone, timedelta
+from decimal import Decimal
 from typing import Dict, List, Optional, Tuple
 
 import aiosqlite
 
+from kalshi_toolbox.clients.kalshi_client import order_definitely_rejected
+from kalshi_toolbox.risk.risk_governor import resolve_halt_flag_path
+from kalshi_toolbox.utils.balances import balance_cents, fixed_amount, fixed_count, signed_count
+from kalshi_toolbox.utils.daily_receipts import DailyReceipts
+from kalshi_toolbox.utils.fees import affordable_contracts, taker_fee
+from kalshi_toolbox.utils.pagination import fetch_all_pages as _fetch_all_pages
 from kalshi_toolbox.utils.position_sizing import kelly_fraction
 
 logger = logging.getLogger(__name__)
@@ -62,7 +69,7 @@ SKIP_TITLE_PHRASES = [
 # Thresholds (all in dollar format 0.00-1.00)
 MIN_VOLUME = 10
 MIN_NO_ASK = 0.80      # Lowest NO ask must be > $0.80
-MIN_EDGE = 0.03        # Edge (EV - price) must be > $0.03
+MIN_EDGE = 0.03        # Minimum gross forecast difference against the observed ask
 MAX_POSITION_PCT = 0.10    # Max 10% of portfolio per position
 USE_KELLY = True
 MIN_CONFIDENCE = 0.4
@@ -225,32 +232,6 @@ def market_confidence_score(ticker: str, orderbook: dict, market: dict) -> Tuple
 # SafeCompounder class
 # -----------------------------------------------------------------------
 
-LOOKUP_PAGE_LIMIT = 200
-LOOKUP_MAX_PAGES = 50
-
-
-async def _fetch_all_pages(fetch, key: str, **kw) -> List[Dict]:
-    """Collect every row of a cursor-paginated Kalshi list. Raises (so callers can
-    fail closed) on a malformed page, a repeated cursor, or more than
-    LOOKUP_MAX_PAGES pages."""
-    rows: List[Dict] = []
-    seen = set()
-    cursor = None
-    for _ in range(LOOKUP_MAX_PAGES):
-        resp = await fetch(limit=LOOKUP_PAGE_LIMIT, cursor=cursor, **kw)
-        if not isinstance(resp, dict) or key not in resp or \
-                not isinstance(resp[key] or [], list):
-            raise RuntimeError(f"malformed {key} page")
-        rows.extend(resp[key] or [])
-        cursor = resp.get("cursor")
-        if not cursor:
-            return rows
-        if cursor in seen:
-            raise RuntimeError(f"repeated cursor while paging {key}")
-        seen.add(cursor)
-    raise RuntimeError(f"more than {LOOKUP_MAX_PAGES} pages of {key}")
-
-
 def _has_last_price(m: Dict) -> bool:
     """True iff the market carries a last price > 0 (missing, "", 0 and "0.0000" all fail)."""
     for k in ("last_price_dollars", "last_price"):
@@ -263,12 +244,46 @@ def _has_last_price(m: Dict) -> bool:
 
 
 def _to_int_count(v) -> int:
-    """Coerce a Kalshi count field to int. The v2 API returns these as strings
-    ('0.00', '16.00'); comparing a str to an int raises TypeError."""
+    """Legacy helper for whole-count displays. Keep fractional fills in reports."""
     try:
         return int(float(v or 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
+
+
+def _book_levels(ob: Dict, side: str) -> list[tuple[Decimal, Decimal]]:
+    """Parse units by field name. A legacy 1 is one cent, a v2 1 is one dollar."""
+    dollars = side + "_dollars"
+    rows = ob[dollars] if dollars in ob else ob.get(side)
+    if rows is None:
+        return []
+    if not isinstance(rows, list):
+        raise ValueError("expected an orderbook array")
+    levels = []
+    for row in rows:
+        if not isinstance(row, (list, tuple)) or len(row) != 2:
+            raise ValueError("invalid price level")
+        price = fixed_amount(str(row[0]))
+        size = fixed_count(str(row[1]))
+        if dollars not in ob:
+            if price != int(price):
+                raise ValueError("invalid legacy cent price")
+            price /= 100
+        if not 0 < price < 1 or not size:
+            raise ValueError("empty or invalid quote")
+        levels.append((price, size))
+    return levels
+
+
+def _resting_reserve_cents(orders: List[Dict]) -> int:
+    """Stress every resting contract at its full dollar face, including exits."""
+    reserve = 0
+    for order in orders:
+        left = fixed_count(str(order.get("remaining_count_fp", order.get("remaining_count"))))
+        if not left:
+            raise ValueError("invalid resting size")
+        reserve += int(left * 100)
+    return reserve
 
 
 class SafeCompounder:
@@ -277,7 +292,7 @@ class SafeCompounder:
 
     Usage:
         compounder = SafeCompounder(client=kalshi_client, db_path="trading_system.db")
-        await compounder.run(dry_run=False)
+        await compounder.run()
     """
 
     def __init__(
@@ -286,13 +301,15 @@ class SafeCompounder:
         db_path: str = "trading_system.db",
         dry_run: bool = True,
         min_no_ask: int = MIN_NO_ASK,
-        min_edge: int = MIN_EDGE,
+        min_edge: float = MIN_EDGE,
         max_position_pct: float = MAX_POSITION_PCT,
         use_kelly: bool = USE_KELLY,
         min_confidence: float = MIN_CONFIDENCE,
     ):
         self.client = client
         self.db_path = db_path
+        if type(dry_run) is not bool:
+            raise TypeError("dry_run must be a boolean")
         self.dry_run = dry_run
         self.min_no_ask = min_no_ask
         self.min_edge = min_edge
@@ -306,6 +323,8 @@ class SafeCompounder:
         Returns stats dict.
         """
         if dry_run is not None:
+            if type(dry_run) is not bool:
+                raise TypeError("dry_run must be a boolean")
             self.dry_run = dry_run
 
         start = time.time()
@@ -320,9 +339,7 @@ class SafeCompounder:
         logger.info("=" * 70)
 
         # Get portfolio state
-        bal = await self.client.get_balance()
-        portfolio = bal.get("portfolio_value", 0)
-        cash = bal.get("balance", 0)
+        cash, portfolio = balance_cents(await self.client.get_balance())
 
         print(f"\n💰 Cash: ${cash/100:.2f} | Portfolio: ${portfolio/100:.2f} | "
               f"Total: ${(cash+portfolio)/100:.2f}\n", flush=True)
@@ -331,7 +348,6 @@ class SafeCompounder:
         # mode and its deprecated `side` filter matched other strategies' NO
         # orders; with a working v2 cancel it would wipe the whole account's
         # resting book. This strategy must never cancel orders it didn't place.
-        cancelled = 0
 
         # Step 1: Fetch all markets
         print("\n📡 Step 1: Fetching all active markets...", flush=True)
@@ -355,20 +371,19 @@ class SafeCompounder:
             print(
                 f"  NO ask:${opp['lowest_no_ask']:.2f} → our:${opp['our_price']:.2f} | "
                 f"EV:${opp['true_no_prob']:.2f} edge:${opp['edge']:.2f} | "
-                f"YES@${opp['yes_last']:.2f} | {opp['roi_pct']:.1f}% "
-                f"({opp['annualized_roi']:.0f}%ann) | "
+                f"YES@${opp['yes_last']:.2f} | gross if won {opp['roi_pct']:.1f}% | "
                 f"{opp['days_to_expiry']}d | vol:{opp['volume']} | {opp['ticker']}",
                 flush=True,
             )
             print(f"    {opp['title']}", flush=True)
 
         # Step 4: Place orders
-        print(f"\nStep 4: Placing maker orders (ask - $0.01)...", flush=True)
+        print("\nReviewing limit bids" if self.dry_run else "\nSubmitting limit bids", flush=True)
         stats = await self._place_resting_orders(sorted_opps, portfolio, cash)
 
         elapsed = time.time() - start
         try:
-            bal = await self.client.get_balance()
+            bal = balance_cents(await self.client.get_balance())
         except Exception as e:
             logger.warning("Final balance read failed after placing orders: %s", e)
             bal = None
@@ -378,20 +393,21 @@ class SafeCompounder:
         print(f"{'='*70}", flush=True)
         print(f"  Markets scanned:      {len(markets)}", flush=True)
         print(f"  NO candidates:        {len(candidates)}", flush=True)
-        print(f"  With edge > ${self.min_edge:.2f}:      {len(opportunities)}", flush=True)
-        print(f"  Orders placed:        {stats['placed']}", flush=True)
+        print(f"  With gross edge ≥ ${self.min_edge:.2f}: {len(opportunities)}", flush=True)
+        label = "Orders planned" if self.dry_run else "Orders acknowledged"
+        print(f"  {label}: {stats['placed']}", flush=True)
         print(f"  Instantly filled:     {stats['filled']}", flush=True)
         print(f"  Skipped (existing):   {stats['skipped_existing']}", flush=True)
         print(f"  Errors:               {stats['errors']}", flush=True)
-        print(f"  Capital deployed:     ${stats['total_deployed']/100:.2f}", flush=True)
-        print(f"  Potential profit:     ${stats['total_potential_profit']/100:.2f}", flush=True)
-        print(f"  YES orders cancelled: {cancelled}", flush=True)
+        print(f"  Order principal:      ${stats['total_deployed']/100:.2f}", flush=True)
+        print(f"  Entry fee reserve:    ${stats['fee_reserve_cents']/100:.2f}", flush=True)
+        print(f"  Gross if all win:     ${stats['total_potential_profit']/100:.2f}", flush=True)
         if bal is None:
             print("  Cash:                 unavailable (balance read failed)", flush=True)
             print("  Portfolio:            unavailable (balance read failed)", flush=True)
         else:
-            print(f"  Cash:                 ${bal.get('balance', 0)/100:.2f}", flush=True)
-            print(f"  Portfolio:            ${bal.get('portfolio_value', 0)/100:.2f}", flush=True)
+            print(f"  Cash:                 ${bal[0]/100:.2f}", flush=True)
+            print(f"  Portfolio:            ${bal[1]/100:.2f}", flush=True)
         print(f"  Elapsed:              {elapsed:.0f}s", flush=True)
         print(f"{'='*70}\n", flush=True)
 
@@ -571,56 +587,39 @@ class SafeCompounder:
                 logger.debug("Orderbook fetch failed for %s: %s", ticker, e)
                 continue
 
-            conf_score, conf_reason = market_confidence_score(ticker, ob, m)
-            if conf_score < self.min_confidence:
-                logger.debug(
-                    "Low confidence (%.2f) %s — %s", conf_score, ticker, conf_reason
-                )
+            if not isinstance(ob, dict):
                 continue
-
-            # Handle both new and old orderbook formats
-            yes_bids = ob.get("yes_dollars", ob.get("yes", []))
-            no_bids = ob.get("no_dollars", ob.get("no", []))
-
-            # No YES bids means no real NO ask; never invent one from the NO bids.
+            try:
+                yes_bids = _book_levels(ob, "yes")
+            except (ValueError, TypeError):
+                continue
             if not yes_bids:
                 logger.info("no NO ask: no YES bids (%s)", ticker)
                 continue
-
-            lowest_no_ask = None
             try:
-                highest_yes_bid = max(float(b[0]) for b in yes_bids)
-                # Convert cents to dollars if needed
-                if highest_yes_bid > 1.0:
-                    highest_yes_bid = highest_yes_bid / 100.0
-                lowest_no_ask = 1.0 - highest_yes_bid
+                no_bids = _book_levels(ob, "no")
             except (ValueError, TypeError):
-                pass
-
-            best_no_bid = 0
-            if no_bids:
-                try:
-                    best_no_bid = max(float(b[0]) for b in no_bids)
-                    # Convert cents to dollars if needed
-                    if best_no_bid > 1.0:
-                        best_no_bid = best_no_bid / 100.0
-                except (ValueError, TypeError):
-                    pass
-
-            if lowest_no_ask is None:
+                no_bids = []  # Never invent a bid on a missing side.
+            normalized = {"yes_dollars": yes_bids, "no_dollars": no_bids}
+            conf_score, conf_reason = market_confidence_score(ticker, normalized, m)
+            if not math.isfinite(conf_score) or conf_score < self.min_confidence:
+                logger.debug("Low confidence (%.2f) %s — %s", conf_score, ticker, conf_reason)
                 continue
 
-            if lowest_no_ask < self.min_no_ask:
+            ask = 1 - max(price for price, _ in yes_bids)
+            best_bid = max((price for price, _ in no_bids), default=Decimal(0))
+            # The current entry path accepts whole cents only. A crossed
+            # snapshot or unsupported price should not generate a candidate.
+            if best_bid >= ask or ask * 100 != int(ask * 100):
                 continue
-
-            edge = true_no_prob - lowest_no_ask
-            if edge < self.min_edge:
+            gap = Decimal(str(true_no_prob)) - ask
+            if gap < Decimal(str(self.min_edge)):
                 continue
-
-            our_price = lowest_no_ask - 0.01  # 1¢ = $0.01
-            if our_price < self.min_no_ask:
+            bid = ask - Decimal("0.01")
+            if bid < Decimal(str(self.min_no_ask)):
                 continue
-
+            lowest_no_ask, best_no_bid = float(ask), float(best_bid)
+            our_price, edge = float(bid), float(gap)
             profit_per_contract = 1.0 - our_price
             roi_pct = profit_per_contract / our_price * 100
             days = m["_days_to_expiry"] if m["_days_to_expiry"] > 0 else 1
@@ -672,16 +671,29 @@ class SafeCompounder:
             "errors": 0,
             "total_potential_profit": 0,
             "total_deployed": 0,
+            "fee_reserve_cents": 0,
         }
+
+        # Take the receipt snapshot before the dedupe reads. Another worker
+        # writing a receipt during either read invalidates this plan.
+        try:
+            receipts = None if self.dry_run else DailyReceipts()
+        except Exception:
+            logger.error("Review daily order receipts before resuming. No orders submitted.")
+            stats["errors"] += 1
+            return stats
 
         # Get existing positions and orders. If either lookup fails the dedupe set
         # is unknowable: place nothing this run rather than risk doubling exposure.
         try:
             positions = await _fetch_all_pages(self.client.get_positions, "market_positions")
-            pos_tickers = {
-                p["ticker"] for p in positions
-                if abs(float(p.get("position_fp", 0) or 0)) > 0  # Kalshi uses position_fp, not position
-            }
+            pos_tickers = set()
+            for row in positions:
+                count = signed_count(str(row["position_fp"]))
+                if not isinstance(row["ticker"], str) or not row["ticker"].strip():
+                    raise ValueError("unreadable position")
+                if count:
+                    pos_tickers.add(row["ticker"])
         except Exception as e:
             logger.error("Positions lookup failed (%s); placing no orders this run", e)
             stats["errors"] += 1
@@ -691,6 +703,12 @@ class SafeCompounder:
             existing_orders = await _fetch_all_pages(
                 self.client.get_orders, "orders", status="resting")
             ord_tickers = {o["ticker"] for o in existing_orders}
+            if not all(isinstance(t, str) and t.strip() for t in ord_tickers):
+                raise ValueError("unreadable resting order")
+            # Use a stress budget across the whole plan. A resting bid can
+            # fill after the next one is submitted. Never spend the same cash
+            # twice or subtract a resting exit from a pending entry.
+            available = max(0, cash - _resting_reserve_cents(existing_orders))
         except Exception as e:
             logger.error("Resting-orders lookup failed (%s); placing no orders this run", e)
             stats["errors"] += 1
@@ -704,6 +722,7 @@ class SafeCompounder:
             flush=True,
         )
 
+        halted = False
         for opp in opportunities:
             ticker = opp["ticker"]
 
@@ -711,14 +730,21 @@ class SafeCompounder:
                 stats["skipped_existing"] += 1
                 continue
 
-            contracts = self._calculate_position_size(opp, portfolio, cash)
+            contracts = self._calculate_position_size(opp, portfolio, available)
             if contracts < 1:
                 stats["skipped_size"] += 1
                 continue
 
             price = opp["our_price"]
-            cost = contracts * price * 100  # Convert dollars to cents for cost calculation
+            price_cents = int(round(price * 100))
+            cost = contracts * price_cents
+            fee = round(100 * taker_fee(contracts, price_cents / 100))
             profit = contracts * opp["profit"] * 100  # Convert dollars to cents for profit calculation
+
+            # Reserve even on an uncertain response. Do not retry that ticker
+            # this cycle. Apply identical accounting to the dry run.
+            available -= cost + fee
+            ord_tickers.add(ticker)
 
             if self.dry_run:
                 kelly_info = ""
@@ -731,7 +757,7 @@ class SafeCompounder:
                     f"  🏷️ [DRY] NO x{contracts} @ ${price:.2f} | "
                     f"ask:${opp['lowest_no_ask']:.2f} EV:${opp['true_no_prob']:.2f} "
                     f"edge:${opp['edge']:.2f} | "
-                    f"+${profit/100:.2f} ({opp['roi_pct']:.1f}% / {opp['annualized_roi']:.0f}%ann) | "
+                    f"gross if won +${profit/100:.2f} ({opp['roi_pct']:.1f}%) | "
                     f"{opp['days_to_expiry']}d{kelly_info}",
                     flush=True,
                 )
@@ -739,56 +765,94 @@ class SafeCompounder:
                 stats["placed"] += 1
                 stats["total_potential_profit"] += profit
                 stats["total_deployed"] += cost
+                stats["fee_reserve_cents"] += fee
                 continue
 
             try:
-                # Convert dollar price to cents for API call
-                price_cents = int(round(price * 100))
+                # Honor a manual halt even with a custom client. The normal
+                # client independently enforces its full governor at placement.
+                flag = resolve_halt_flag_path()
+                if halted or flag.exists() or flag.is_symlink():
+                    if not halted:
+                        logger.warning("Manual halt detected. No further orders this cycle.")
+                    halted = True
+                    stats["errors"] += 1
+                    continue
                 client_order_id = str(uuid.uuid4())
-                r = await self.client.place_order(
-                    ticker=ticker,
-                    client_order_id=client_order_id,
-                    side="no",
-                    action="buy",
-                    count=contracts,
-                    type_="limit",  # resting maker order at ask-1c (was defaulting to market/IOC -> never filled)
-                    no_price=price_cents,
-                )
-                order = r.get("order", {})
-                status = order.get("status", "resting")
-                filled = _to_int_count(order.get("fill_count_fp", order.get("fill_count", 0)))
+                receipts.begin(client_order_id, ticker, contracts, price_cents)
+                try:
+                    r = await self.client.place_order(
+                        ticker=ticker,
+                        client_order_id=client_order_id,
+                        side="no",
+                        action="buy",
+                        count=contracts,
+                        type_="limit",
+                        no_price=price_cents,
+                    )
+                except Exception as exc:
+                    if not order_definitely_rejected(exc):
+                        raise
+                    receipts.reject(client_order_id)
+                    stats["errors"] += 1
+                    logger.error("Daily order refused. No retry this cycle.")
+                    continue
+                order = r.get("order", r) if isinstance(r, dict) else None
+                order_id = order.get("order_id") if isinstance(order, dict) else None
+                if (not isinstance(order_id, str) or not order_id.strip()
+                        or order.get("ticker", ticker) != ticker
+                        or order.get("client_order_id", client_order_id) != client_order_id):
+                    logger.error("Order outcome unknown. Reconcile the client order ID before resuming.")
+                    stats["errors"] += 1
+                    break
+                status = order.get("status", "acknowledged")
+                fill = fixed_count(str(order.get("fill_count_fp", order.get("fill_count"))))
+                remaining = fixed_count(str(order.get("remaining_count_fp", order.get("remaining_count", 0))))
+                if fill + remaining > contracts or status in ("rejected", "failed"):
+                    logger.error("Invalid fill quantity. Reconcile the order before resuming.")
+                    stats["errors"] += 1
+                    break
 
+                filled = float(fill)
+                stats["placed"] += 1
+                stats["total_potential_profit"] += profit
+                stats["total_deployed"] += cost
+                stats["fee_reserve_cents"] += fee
+                stats["filled"] += filled
+                receipts.acknowledge(client_order_id, order_id, str(fill))
                 if filled > 0:
-                    stats["filled"] += filled
                     print(
                         f"  🎯 FILLED NO x{filled}/{contracts} @ ${price:.2f} | "
-                        f"edge:${opp['edge']:.2f} +${filled * opp['profit']/100:.2f} | {ticker}",
+                        f"gross if won +${filled * opp['profit']:.2f} | {ticker}",
                         flush=True,
                     )
                 else:
                     print(
                         f"  ✅ NO x{contracts} @ ${price:.2f} | {status} | "
-                        f"edge:${opp['edge']:.2f} {opp['roi_pct']:.1f}% | {ticker}",
+                        f"edge:${opp['edge']:.2f} gross if won {opp['roi_pct']:.1f}% | {ticker}",
                         flush=True,
                     )
 
-                stats["placed"] += 1
-                stats["total_potential_profit"] += profit
-                stats["total_deployed"] += cost
-                ord_tickers.add(ticker)
                 await asyncio.sleep(0.2)
 
-            except Exception as e:
-                print(f"  ❌ {ticker}: {e}", flush=True)
+            except Exception:
+                logger.error("Daily submission interrupted. Reconcile private order receipts before retrying.")
                 stats["errors"] += 1
-                await asyncio.sleep(0.3)
+                break
 
         return stats
 
     def _calculate_position_size(self, opp: Dict, portfolio: int, cash: int) -> int:
         """Size each position using Kelly or fixed fraction."""
-        max_position_value = int(portfolio * self.max_position_pct)
         price = opp["our_price"]  # Already in dollar format
+        if (type(portfolio) is not int or portfolio <= 0 or type(cash) is not int or cash <= 0
+                or type(price) not in (float, int) or not 0 < price < 1
+                or type(self.max_position_pct) not in (float, int) or not 0 < self.max_position_pct <= 1):
+            return 0
+        price_cents = int(round(price * 100))
+        if not 1 <= price_cents <= 99 or abs(price * 100 - price_cents) > 1e-9:
+            return 0
+        max_position_value = int(portfolio * Decimal(str(self.max_position_pct)))
 
         if self.use_kelly:
             true_prob = opp["true_no_prob"]  # Already in 0-1 format
@@ -801,10 +865,8 @@ class SafeCompounder:
             position_value = max_position_value
 
         # Convert price to cents for position calculation
-        price_cents = int(round(price * 100))
         contracts = position_value // price_cents  # 0 when one contract exceeds the cap
-        contracts = min(contracts, 200)
-        return contracts
+        return max(0, min(contracts, 200, affordable_contracts(cash, price_cents)))
 
     async def check_fills(self) -> None:
         """Check recent fills and resting orders."""

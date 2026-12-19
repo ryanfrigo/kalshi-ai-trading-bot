@@ -107,8 +107,9 @@ class ReadOnlyClient:
             "outcome_side": "no" if held == "yes" else "yes",
             "remaining_count_fp": f"{float(params.get('count', 0)):.2f}",
         })
-        return {"order": {"order_id": NOT_SENT_ID, "fill_count_fp": "0.00",
-                          "status": "resting"}}
+        return {"order": {"order_id": NOT_SENT_ID, "fill_count": "0.00",
+                          "remaining_count": f"{float(params['count']):.2f}",
+                          "client_order_id": params.get("client_order_id"), "status": "resting"}}
 
     async def list_all_orders(self) -> List[Dict]:
         """Every order, any status: GET /portfolio/orders paginated by cursor.
@@ -163,6 +164,17 @@ class ReadOnlyDB:
         with patch.object(aiosqlite, "connect",
                           lambda path, **k: real_connect(path, uri=True, **k)):
             return await self._inner.get_open_live_positions()
+
+    async def begin_exit(self, position, intent):
+        """Accept only a hypothetical claim. No ledger writes or exchange dispatch."""
+        intent.check(position)
+        self.writes.append(("begin_exit", (), {}))
+        return True
+
+    async def finish_exit(self, position, intent, receipt, *args):
+        """The simulated order always rests unfilled in the read-only client."""
+        self.writes.append(("finish_exit", (), {}))
+        return receipt.order_id == NOT_SENT_ID and not receipt.filled
 
     def __getattr__(self, name: str):
         async def _dropped(*args, **kwargs):
@@ -228,7 +240,10 @@ def _table(headers: List[str], rows: List[List[Any]]) -> str:
     cells = [[_fmt(c) for c in r] for r in rows]
     widths = [max(len(h), *(len(r[i]) for r in cells)) if cells else len(h)
               for i, h in enumerate(headers)]
-    line = lambda r: "  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip()
+
+    def line(r):
+        return "  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip()
+
     return "\n".join([line(headers), line(["-" * w for w in widths])] + [line(r) for r in cells])
 
 
@@ -253,7 +268,7 @@ def exit_rows(positions, client: ReadOnlyClient, db: ReadOnlyDB,
         elif not ex[0]:
             steps.append("hold")
         elif ex[1] == "market_resolution":
-            closes = [w for w in db.writes if w[0] == "update_position_status"
+            closes = [w for w in db.writes if w[0] == "record_partial_exit" and w[2].get("status") == "closed"
                       and w[1] and w[1][0] == p.id]
             steps.append(f"resolution: DB close at {ex[2]:.2f}, no order"
                          + ("" if closes else " (not written)"))
@@ -277,14 +292,17 @@ def _phase_steps(ticker, phase, client, result) -> List[str]:
     """One line per sell attempt run_tracking made for ``ticker`` in ``phase``."""
     out = []
     name = phase.split(":", 1)[-1]
-    pick = lambda xs: [x for x in xs if x.get("ticker") == ticker and x["phase"] == phase]
+
+    def pick(xs):
+        return [x for x in xs if x.get("ticker") == ticker and x["phase"] == phase]
+
     sold, guard = pick(client.sells), pick(result["sellable"])
     for a in pick(result["attempts"]):
         if sold:
             o = sold.pop(0)
             cents = o.get("yes_price") if o.get("side") == "yes" else o.get("no_price")
             g = guard.pop(0)["sellable"] if guard else None
-            out.append(f"{name}: sell {o.get('count')} @ {cents}c (sellable {g})")
+            out.append(f"{name}: sell {o['count']:g} @ {cents}c (sellable {g})")
         elif guard:
             g = guard.pop(0)["sellable"]
             out.append(f"{name}: blocked, sellable guard could not confirm holdings/resting orders"

@@ -1,15 +1,14 @@
 """Kalshi MCP server — a THIN FastMCP wrapper over the existing in-process toolkit.
 
-No official Kalshi MCP exists. This is the distribution layer: it lets any MCP
+This is the distribution layer: it lets any MCP
 client (Claude Desktop, Claude Code, etc.) drive the SAME governor-gated tools the
 CLI already exposes — ``brief``, ``settle``, ``learnings``, ``edge``, ``hunt`` and
 the two mutating hands ``trade`` / ``close``.
 
 TRUST MODEL (read this before connecting):
   - Runs LOCALLY on the user's own machine, against the user's own Kalshi key.
-  - The Kalshi API key NEVER leaves the machine — it is read from the environment
-    (``KALSHI_API_KEY`` + the private-key file) by ``KalshiClient``, exactly as the
-    CLI does. This server opens no outbound channel of its own.
+  - Signing uses the local private-key file. The client sends the key ID,
+    timestamp and signature with authenticated requests to the exchange.
   - It adds NO new authority. Every tool calls an EXISTING function; the mutating
     tools route through ``place_guarded_order`` / ``close_position``, which enforce
     the risk governor (daily-loss + drawdown kill switch + manual halt) and the 10%
@@ -18,9 +17,8 @@ TRUST MODEL (read this before connecting):
 SAFETY:
   - The two mutating tools (``trade``, ``close``) default to ``confirm=False`` →
     they return a DRY-RUN preview (the guard checks, the capped size) and place NO
-    order. Only ``confirm=True`` places a live order — and even then it goes through
-    the full guard stack. The governor halt / kill switch / 10% cap remain
-    authoritative.
+    order. A model can supply a Boolean True. Use the separate review server
+    to remove order tools entirely. The client governor runs at submission.
 
 Thin wrappers only: ALL logic lives in ``kalshi_toolbox.agent.*`` / ``kalshi_toolbox.risk.*`` — this file
 just instantiates ``KalshiClient`` and forwards. Do not reimplement logic here.
@@ -31,6 +29,7 @@ from typing import Any, Dict, List, Optional
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
+from pydantic import StrictBool, StrictFloat, StrictInt
 
 mcp = FastMCP("kalshi-trading")
 
@@ -69,8 +68,8 @@ async def brief() -> Dict[str, Any]:
 
 @mcp.tool(annotations=_READ_ONLY)
 async def settle() -> Dict[str, Any]:
-    """Pull Kalshi's authoritative settlements, append new ones to the local log,
-    and summarize realized win-rate / P&L by side. Read-only vs. the account
+    """Pull recent primary-subaccount settlements, append new ones to the local log,
+    and summarize single-side wins and all settlement P&L. Read-only vs. the account
     (writes only the local settlements log). Mirrors ``cli.py settle``."""
     from kalshi_toolbox.agent.settle import (
         fetch_settlements, settlement_pnl, record_settlements,
@@ -81,14 +80,14 @@ async def settle() -> Dict[str, Any]:
         raw = await fetch_settlements(c, limit=300)
         mine = [s for s in (settlement_pnl(r) for r in raw) if s]
         new = record_settlements(mine)
-        summary = summarize_settlements(load_settlements())
+        summary = summarize_settlements(load_settlements(strict=True))
         return {"new_this_run": len(new), "new": new, "realized_edge": summary}
 
     return await _with_client(_run)
 
 
 @mcp.tool(annotations=_READ_ONLY)
-async def learnings(dry: bool = True) -> Dict[str, Any]:
+async def learnings(dry: StrictBool = True) -> Dict[str, Any]:
     """Reconcile settled outcomes into the journal and surface candidate learnings
     (calibration + per-category/side edge + deterministic flag rules). Defaults to
     ``dry=True`` (no journal/learnings writes) for a read-only preview; pass
@@ -99,17 +98,19 @@ async def learnings(dry: bool = True) -> Dict[str, Any]:
     from kalshi_toolbox.agent.settle import fetch_settlements, settlement_pnl
     from kalshi_toolbox.agent.journal import load_journal, write_journal, DEFAULT_JOURNAL_PATH
     from kalshi_toolbox.agent.learnings import (
-        reconcile_outcomes, calibration_table, edge_breakdown,
+        reconcile_outcomes, calibration_table, edge_breakdown, unassigned_settlements,
         flag_rules, append_learnings, load_learnings, DEFAULT_LEARNINGS_PATH,
     )
 
+    if type(dry) is not bool:
+        return {"ok": False, "reason": "dry must be a boolean"}
     today = _date.today().isoformat()
     raw = await _with_client(lambda c: fetch_settlements(c, limit=300))
     settlements = [s for s in (settlement_pnl(r) for r in raw) if s]
-    journal = load_journal()
+    journal = load_journal(strict=True)
     reconciled, newly = reconcile_outcomes(journal, settlements)
     if not dry and newly:
-        write_journal(reconciled, DEFAULT_JOURNAL_PATH)
+        write_journal(reconciled, DEFAULT_JOURNAL_PATH, expected=journal)
 
     calibration = calibration_table(reconciled)
     edges = edge_breakdown(reconciled)
@@ -124,6 +125,7 @@ async def learnings(dry: bool = True) -> Dict[str, Any]:
         "date": today,
         "dry": dry,
         "reconciled": newly,
+        "unassigned_settlements": unassigned_settlements(reconciled, settlements),
         "settled_total": sum(1 for r in reconciled if r.get("outcome")),
         "calibration": calibration,
         "edges": edges,
@@ -148,9 +150,9 @@ async def edge() -> Dict[str, Any]:
     today = _date.today().isoformat()
     raw = await _with_client(lambda c: fetch_settlements(c, limit=300))
     settlements = [s for s in (settlement_pnl(r) for r in raw) if s]
-    journal = load_journal()
+    journal = load_journal(strict=True)
     reconciled, _ = reconcile_outcomes(journal, settlements)  # in-memory only
-    return edge_report(reconciled, today)
+    return edge_report(reconciled, today, settlements=settlements)
 
 
 @mcp.tool(annotations=_READ_ONLY)
@@ -172,7 +174,7 @@ async def policy() -> Dict[str, Any]:
     today = _date.today().isoformat()
     raw = await _with_client(lambda c: fetch_settlements(c, limit=300))
     settlements = [s for s in (settlement_pnl(r) for r in raw) if s]
-    journal = load_journal()
+    journal = load_journal(strict=True)
     records = build_settled_records(journal, settlements)
     return derive_policy(edge_breakdown(records), calibration_table(records), date=today)
 
@@ -182,13 +184,13 @@ async def status() -> Dict[str, Any]:
     """Portfolio balance, position value, and active event positions. Read-only.
     Mirrors ``cli.py status`` as structured JSON."""
 
-    from kalshi_toolbox.strategies.safe_compounder import _fetch_all_pages
+    from kalshi_toolbox.utils.balances import balance_cents
+    from kalshi_toolbox.utils.pagination import fetch_all_pages
 
     async def _run(c):
-        bal = await c.get_balance()
-        cash = (bal.get("balance", 0) or 0) / 100.0
-        pv = (bal.get("portfolio_value", 0) or 0) / 100.0
-        positions = await _fetch_all_pages(c.get_positions, "event_positions")
+        cash_cents, pv_cents = balance_cents(await c.get_balance())
+        cash, pv = cash_cents / 100.0, pv_cents / 100.0
+        positions = await fetch_all_pages(c.get_positions, "event_positions")
         active = [
             {
                 "event": p.get("event_ticker"),
@@ -223,38 +225,23 @@ async def scores() -> List[Dict[str, Any]]:
 
 @mcp.tool(annotations=_READ_ONLY)
 async def history(limit: int = 50) -> Dict[str, Any]:
-    """Closed-trade history: overall win-rate/P&L plus recent trades from the local
-    trading database. Read-only. Mirrors ``cli.py history``."""
-    from pathlib import Path
+    """Private rows from ./trading_system.db. Contains trade details your client can see.
+    Local labels, coverage and fees are unverified. Use CLI history --check for status only."""
+    import asyncio
 
-    import aiosqlite
+    from kalshi_toolbox.agent.history import HistoryError, history as read_history
 
-    db_path = Path(__file__).resolve().parent.parent / "trading_system.db"
-    if not db_path.exists():
-        return {"error": "no trading database found", "trades": []}
-
-    async with aiosqlite.connect(str(db_path)) as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT COUNT(*) total, SUM(CASE WHEN pnl>0 THEN 1 ELSE 0 END) wins, "
-            "SUM(pnl) total_pnl FROM trade_logs"
-        )
-        ov = await cur.fetchone()
-        cur = await db.execute(
-            "SELECT market_id, side, entry_price, exit_price, quantity, pnl, "
-            "entry_timestamp, strategy FROM trade_logs ORDER BY entry_timestamp DESC LIMIT ?",
-            (int(limit),),
-        )
-        trades = [dict(r) for r in await cur.fetchall()]
-
-    total = (ov["total"] if ov else 0) or 0
-    wins = (ov["wins"] if ov else 0) or 0
-    pnl = (ov["total_pnl"] if ov else 0.0) or 0.0
+    try:
+        report = await asyncio.to_thread(read_history, limit)
+    except HistoryError as exc:
+        return {"error": str(exc), "trades": []}
+    total = report.total
     return {
-        "total_trades": total,
-        "win_rate": round(wins / total, 4) if total else None,
-        "total_pnl": round(pnl, 2),
-        "recent": trades,
+        "scope": "local_trade_logs",
+        "total_trades": total.trades,
+        "win_rate": round(total.wins / total.trades, 4),
+        "total_pnl": float(format(total.pnl, ".2f")),
+        "recent": report.recent,
     }
 
 
@@ -293,14 +280,15 @@ async def hunt(top: int = 25, books: bool = True) -> Dict[str, Any]:
 async def trade(
     ticker: str,
     side: str,
-    count: int,
-    price: Optional[float] = None,
-    est_prob: Optional[float] = None,
+    count: StrictInt,
+    price: Optional[StrictFloat] = None,
+    est_prob: Optional[StrictFloat] = None,
     rationale: str = "",
     category: str = "",
-    max_position_pct: float = 0.10,
-    confirm: bool = False,
-    override_policy: bool = False,
+    max_position_pct: StrictFloat = 0.10,
+    confirm: StrictBool = False,
+    override_policy: StrictBool = False,
+    method: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Place ONE guarded, journaled order — the agent's hands.
 
@@ -316,10 +304,12 @@ async def trade(
     """
     from kalshi_toolbox.agent.toolbelt import place_guarded_order
 
+    if type(confirm) is not bool or type(override_policy) is not bool:
+        return {"ok": False, "reason": "confirm and override_policy must be booleans"}
     return await _with_client(lambda c: place_guarded_order(
         c, ticker=ticker, side=side, count=count, price=price,
-        rationale=rationale, est_prob=est_prob, category=category,
-        max_position_pct=max_position_pct, dry=not confirm,
+        rationale=rationale, est_prob=est_prob, category=category, method=method,
+        max_position_pct=max_position_pct, dry=not confirm, submission_route="mcp",
         override_policy=override_policy,
     ))
 
@@ -327,10 +317,10 @@ async def trade(
 @mcp.tool(annotations=_MUTATING)
 async def close(
     ticker: str,
-    count: Optional[int] = None,
-    price: Optional[float] = None,
+    count: Optional[StrictInt] = None,
+    price: Optional[StrictFloat] = None,
     rationale: str = "close position",
-    confirm: bool = False,
+    confirm: StrictBool = False,
 ) -> Dict[str, Any]:
     """Close (sell) an existing position with a marketable limit at the bid.
 
@@ -344,9 +334,11 @@ async def close(
     """
     from kalshi_toolbox.agent.toolbelt import close_position
 
+    if type(confirm) is not bool:
+        return {"ok": False, "reason": "confirm must be a boolean"}
     return await _with_client(lambda c: close_position(
         c, ticker=ticker, count=count, price=price,
-        rationale=rationale, dry=not confirm,
+        rationale=rationale, dry=not confirm, submission_route="mcp",
     ))
 
 

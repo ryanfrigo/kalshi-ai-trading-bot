@@ -28,7 +28,7 @@ def _journal(ticker, side, est_prob=None, edge=None, price=0.95, count=10,
         "ts": "2026-06-20T00:00:00Z", "strategy": "claude", "ticker": ticker,
         "side": side, "action": "buy", "count": count, "price": price,
         "est_prob": est_prob, "edge": edge, "rationale": "", "category": category,
-        "order_id": "oid", "outcome": outcome,
+        "order_id": f"oid-{ticker}", "outcome": outcome,
     }
     rec.update(extra)
     return rec
@@ -36,10 +36,11 @@ def _journal(ticker, side, est_prob=None, edge=None, price=0.95, count=10,
 
 def _settlement(ticker, result, held_side=None, pnl=0.0):
     """A settlement_pnl-shaped record (already normalized)."""
+    revenue = 10.0 if (held_side or result) == result else 0.0
     return {
         "ticker": ticker, "event": ticker, "held_side": held_side or result,
         "count": 10, "won": (held_side or result) == result, "result": result,
-        "cost": 0.0, "revenue": 0.0, "fee": 0.0, "pnl": pnl,
+        "cost": revenue - pnl, "revenue": revenue, "fee": 0.0, "pnl": pnl,
         "settled_time": "2026-06-20T01:00:00Z",
     }
 
@@ -49,14 +50,14 @@ def _settlement(ticker, result, held_side=None, pnl=0.0):
 # ---------------------------------------------------------------------------
 
 def test_reconcile_no_side_won_uses_settlement_pnl():
-    # I bought NO; the market resolved NO -> I won. Settlement's held side
-    # matches mine, so its dollar pnl is trusted verbatim.
-    journal = [_journal("KXALIENS-27", "no", est_prob=0.99, edge=0.09)]
+    # My order explains the settled side, count and cost.
+    journal = [_journal("KXALIENS-27", "no", est_prob=0.99, edge=0.07, price=0.92)]
     settlements = [_settlement("KXALIENS-27", result="no", held_side="no", pnl=0.80)]
     updated, newly = reconcile_outcomes(journal, settlements)
     assert newly == 1
     assert updated[0]["outcome"]["won"] is True
     assert abs(updated[0]["outcome"]["pnl"] - 0.80) < 1e-9
+    assert updated[0]["outcome"]["pnl_source"] == "position_match"
 
 
 def test_reconcile_no_side_lost():
@@ -79,17 +80,15 @@ def test_reconcile_yes_side_won():
     assert abs(updated[0]["outcome"]["pnl"] - 4.5) < 1e-9
 
 
-def test_reconcile_won_judged_against_my_side_not_settlement_held_side():
-    # The settlement's *net* held side is NO and that side won (result=no), but
-    # MY journal entry bought YES on this ticker -> I lost. won must reflect my
-    # side, and pnl is reconstructed from my entry (held sides differ).
+def test_opposing_position_cannot_prove_realized_outcome_of_earlier_buy():
+    from kalshi_toolbox.agent.learnings import _pnl_from_my_side
+
     journal = [_journal("KX-SPLIT", "yes", price=0.40, count=10)]
     settlements = [_settlement("KX-SPLIT", result="no", held_side="no", pnl=0.50)]
     updated, newly = reconcile_outcomes(journal, settlements)
-    assert newly == 1
-    assert updated[0]["outcome"]["won"] is False
-    # reconstructed: revenue 0 (lost) - cost (0.40*10=4.0) = -4.0
-    assert abs(updated[0]["outcome"]["pnl"] - (-4.0)) < 1e-9
+    assert newly == 0 and updated[0]["outcome"] is None
+    # The old hypothetical loss remains available for a scenario only.
+    assert _pnl_from_my_side(journal[0], settlements[0], False) == -4.0
 
 
 def test_reconcile_idempotent_skips_filled():
@@ -127,9 +126,9 @@ def test_reconcile_enrichment_makes_legacy_trades_forward_classifiable():
 
 
 def test_reconcile_idempotent_on_rerun():
-    journal = [_journal("KX-A", "no"), _journal("KX-B", "no")]
+    journal = [_journal("KX-A", "no"), _journal("KX-B", "no", price=0.90)]
     settlements = [_settlement("KX-A", result="no", pnl=0.5),
-                   _settlement("KX-B", result="yes", pnl=-9.0)]
+                   _settlement("KX-B", result="yes", held_side="no", pnl=-9.0)]
     first, n1 = reconcile_outcomes(journal, settlements)
     assert n1 == 2
     second, n2 = reconcile_outcomes(first, settlements)  # re-run
@@ -393,8 +392,8 @@ def test_a_record_with_no_side_is_not_scored():
 
 
 def test_a_later_good_settlement_still_scores_after_a_none_row():
-    rec = {"ticker": "KXA", "side": "no", "price": 0.9, "count": 1, "outcome": None}
-    out, newly = reconcile_outcomes([rec], [None, {"ticker": "KXA", "result": "no"}])
+    rec = _journal("KXA", "no", price=0.9)
+    out, newly = reconcile_outcomes([rec], [None, _settlement("KXA", "no", pnl=1.0)])
     assert newly == 1 and out[0]["outcome"]["won"] is True
 
 

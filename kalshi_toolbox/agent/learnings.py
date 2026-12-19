@@ -25,11 +25,18 @@ load/append/CLI layer.
 from __future__ import annotations
 
 import json
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from collections import Counter, defaultdict
+from decimal import Decimal
+from typing import Any, Dict, List, Tuple
 
-from kalshi_toolbox.agent.journal import is_pending
-from kalshi_toolbox.agent.settle import settlement_pnl
+from kalshi_toolbox.agent.journal import compatible_with_account, is_pending
+from kalshi_toolbox.agent.order_terms import verify_saved_terms
+from kalshi_toolbox.agent.settle import settlement_pnl, verify_settlement_scope
+
+from kalshi_toolbox.risk.risk_governor import runtime_file
+from kalshi_toolbox.utils.balances import fixed_count
+from kalshi_toolbox.utils.order_evidence import identifier, require_primary
+from kalshi_toolbox.utils.records import RecordError
 
 DEFAULT_LEARNINGS_PATH = "data/runtime/learnings.jsonl"
 
@@ -53,55 +60,30 @@ def _index_settlements(settlements: List[Dict[str, Any]]) -> Dict[str, Dict[str,
     Accepts either *raw* Kalshi settlement rows (with ``yes_count_fp`` etc.) or
     rows already passed through ``settlement_pnl`` (with ``result``/``pnl``).
     Raw rows are normalized via ``settlement_pnl`` so callers can hand us either
-    shape. If a ticker appears more than once, the last one wins (settlements are
-    terminal, so duplicates should agree).
+    shape. Conflicting positions cannot be attributed by input order.
     """
     out: Dict[str, Dict[str, Any]] = {}
     for s in settlements:
         if s is None:
             continue
+        verify_settlement_scope(s)
         # Already-normalized rows carry a "result" key; raw rows do not.
         norm = s if "result" in s else settlement_pnl(s)
         if not norm:
             continue
         ticker = norm.get("ticker")
         if ticker:
+            if ticker in out and out[ticker] != norm:
+                raise RecordError("Conflicting settlements for one market. Verify account scope.")
             out[ticker] = norm
     return out
 
 
-def _outcome_for_record(record: Dict[str, Any], settlement: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Compute ``{won, pnl}`` for ONE journal record from its settlement.
-
-    ``won`` is judged against MY journaled side (the side I bought), not the
-    settlement's net held side — they can differ if I traded both sides or the
-    legacy bot also held the market. pnl uses ``settlement_pnl`` semantics; we
-    only trust the settlement's pnl directly when its held side matches mine,
-    otherwise the settlement's dollars describe a different position than my
-    journaled one and we fall back to a per-contract reconstruction.
-    """
-    result = settlement.get("result")
-    side = record.get("side")
-    if result is None or side is None:
-        return None
-    won = side == result
-    return {
-        "won": won,
-        "pnl": _pnl_from_my_side(record, settlement, won),
-        # Authoritative resolution timing — lets forward_only classify this
-        # trade as forward-settled (edge) instead of "unknown". Add-only
-        # metadata: never touches won/pnl.
-        "settled_time": settlement.get("settled_time"),
-    }
-
-
 def _pnl_from_my_side(record: Dict[str, Any], settlement: Dict[str, Any], won: bool) -> float:
-    """Realized P&L on MY journaled position.
+    """Legacy scenario estimate. Side alone cannot establish realized dollars.
 
-    When the settlement's held side matches my journaled side, the settlement's
-    own ``pnl`` already describes my position — trust it (it includes real fees).
-    Otherwise reconstruct from my journaled entry price and contract count:
-    payout is $1/contract on a win, $0 on a loss; cost is price * count.
+    An opposing-side reconstruction assumes a hold to expiry without fees.
+    Reconciliation uses _allocate_position exclusively.
     """
     if settlement.get("held_side") == record.get("side"):
         try:
@@ -119,13 +101,68 @@ def _pnl_from_my_side(record: Dict[str, Any], settlement: Dict[str, Any], won: b
     return round(revenue - cost, 4)
 
 
+def _allocate_position(records: list[dict], settlement: dict, occurrences: Counter,
+                       requests: Counter) -> dict[str, float]:
+    """Split one settlement only when journal buys explain its size and cost.
+
+    The exchange reports position-level dollars. Attribute entry cost to each
+    distinct buy and split net proceeds by quantity. Keep the rounding residual
+    on the last record. This is an estimate of per-order fees. Any ambiguity
+    leaves the position for settlement-only reporting and manual reconciliation.
+    """
+    if (settlement.get("mixed_sides") or settlement.get("result") not in ("yes", "no")
+            or settlement.get("held_side") not in ("yes", "no")):
+        return {}
+    try:
+        count = fixed_count(str(settlement["count"]))
+        cost = Decimal(str(settlement["cost"]))
+        pnl = Decimal(str(settlement["pnl"]))
+        if not all(x.is_finite() for x in (count, cost, pnl)) or count <= 0 or cost <= 0:
+            return {}
+        lots = {}
+        for row in records:
+            require_primary(row)
+            oid = identifier(row["order_id"])
+            if "client_order_id" in row and requests[identifier(row["client_order_id"])] != 1:
+                return {}
+            if (occurrences[oid] != 1
+                    or row.get("outcome") or is_pending(row) or row.get("action") != "buy"
+                    or not compatible_with_account(row) or row["side"] != settlement["held_side"]):
+                return {}
+            verify_saved_terms(row)
+            qty, price = fixed_count(str(row["count"])), Decimal(str(row["price"]))
+            if not price.is_finite() or qty <= 0 or not 0 < price < 1:
+                return {}
+            lots[oid] = (qty, qty * price)
+        # Historical journals stored averages as floats. Allow a binary rounding
+        # residual well below the smallest exchange dollar unit (one microdollar).
+        entry_cost = sum(c for _, c in lots.values())
+        if sum(q for q, _ in lots.values()) != count or abs(entry_cost - cost) > Decimal("1e-9"):
+            return {}
+        # Carry the exchange total at full precision to the last lot, including
+        # the common single-entry case. Split estimates alone use four places.
+        remaining = pnl
+        parts = {}
+        for oid, (qty, entry) in lots.items():
+            part = round((cost + pnl) * qty / count - entry, 4)
+            if len(parts) + 1 == len(lots):
+                part = remaining
+            parts[oid] = float(part)
+            remaining -= part
+        return parts
+    except (KeyError, TypeError, ArithmeticError, ValueError, OSError):
+        return {}
+
+
 def reconcile_outcomes(
     journal_records: List[Dict[str, Any]],
     settlements: List[Dict[str, Any]],
 ) -> Tuple[List[Dict[str, Any]], int]:
     """Fill each matching journal entry's ``outcome`` from settlements.
 
-    Match by ticker. Idempotent: records that already have a non-null
+    Validate every buy against the settlement, even if just one order was
+    journaled. The account may contain other activity on the same market.
+    Idempotent: records that already have a non-null
     ``outcome`` are passed through untouched. Records are NOT mutated in place —
     a shallow copy is returned for any record that changes.
 
@@ -133,6 +170,18 @@ def reconcile_outcomes(
     parallel to the input (same order, same length).
     """
     index = _index_settlements(settlements)
+    occurrences = Counter(r["order_id"] for r in journal_records if isinstance(r.get("order_id"), str))
+    requests = Counter(r["client_order_id"] for r in journal_records
+                       if isinstance(r.get("client_order_id"), str))
+    groups = defaultdict(list)
+    for rec in journal_records:
+        if not rec.get("voided"):
+            groups[rec.get("ticker")].append(rec)
+    allocations = {
+        ticker: _allocate_position(records, index[ticker], occurrences, requests)
+        for ticker, records in groups.items()
+        if ticker in index
+    }
     out: List[Dict[str, Any]] = []
     newly = 0
     for rec in journal_records:
@@ -153,23 +202,40 @@ def reconcile_outcomes(
                     continue
             out.append(rec)  # already reconciled — idempotent skip
             continue
-        if rec.get("voided") or is_pending(rec):
-            # never filled, or not known to have reached the book: no outcome
+        if rec.get("voided") or is_pending(rec) or rec.get("action", "buy") != "buy":
+            # Only buys can earn a prediction outcome. Exits are not new forecasts.
             out.append(rec)
             continue
         settlement = index.get(rec.get("ticker"))
         if not settlement:
             out.append(rec)  # no matching settlement yet
             continue
-        outcome = _outcome_for_record(rec, settlement)
-        if outcome is None:
+        parts = allocations.get(rec.get("ticker"), {})
+        if not parts or rec.get("order_id") not in parts:
             out.append(rec)
             continue
         updated = dict(rec)
-        updated["outcome"] = outcome
+        updated["outcome"] = {
+            "won": rec["side"] == settlement["result"],
+            "pnl": parts[rec["order_id"]],
+            "pnl_source": "allocated_settlement" if len(parts) > 1 else "position_match",
+            "settled_time": settlement.get("settled_time"),
+        }
         out.append(updated)
         newly += 1
     return out, newly
+
+
+def unassigned_settlements(reconciled: list[dict], settlements: list[dict]) -> int:
+    """Count binary markets with a journal buy still awaiting attribution.
+
+    Settlement-only markets without an attempted journal entry are normal on
+    a shared account. These are excluded from this diagnostic.
+    """
+    settled = {s["ticker"] for s in settlements if s.get("result") in ("yes", "no")}
+    return len({r.get("ticker") for r in reconciled
+                if r.get("ticker") in settled and r.get("action") != "sell"
+                and not r.get("voided") and not r.get("outcome")})
 
 
 # ---------------------------------------------------------------------------
@@ -390,7 +456,7 @@ def flag_rules(
 # ---------------------------------------------------------------------------
 
 def load_learnings(path: str = DEFAULT_LEARNINGS_PATH) -> List[Dict[str, Any]]:
-    p = Path(path)
+    p = runtime_file(DEFAULT_LEARNINGS_PATH, path)
     if not p.exists():
         return []
     out: List[Dict[str, Any]] = []
@@ -427,7 +493,7 @@ def append_learnings(
         existing.add(key)
         new.append(c)
     if new:
-        p = Path(path)
+        p = runtime_file(DEFAULT_LEARNINGS_PATH, path)
         p.parent.mkdir(parents=True, exist_ok=True)
         with p.open("a") as f:
             for c in new:

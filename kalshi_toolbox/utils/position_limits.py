@@ -4,14 +4,13 @@ Position Limits Module
 Implements position limits:
 - Maximum 10 concurrent positions
 - Maximum 5% of portfolio per trade
-- Automatic position closure when over limits
+- Manual review when over limits
 - Pre-trade validation and enforcement
 
 Key Features:
 - Real-time position count monitoring
 - Portfolio percentage calculations
-- Automatic least-performing position closure
-- Integration with all trading strategies
+- Read-only position review
 """
 
 from typing import Optional, Dict, Any, List, Tuple
@@ -21,6 +20,8 @@ import math
 from datetime import datetime, timedelta
 
 from kalshi_toolbox.utils.database import DatabaseManager, Position
+from kalshi_toolbox.utils.balances import amount_cents, portfolio_dollars
+from kalshi_toolbox.utils.pagination import fetch_all_pages
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.config.settings import settings
@@ -73,6 +74,7 @@ class PositionLimitsManager:
         # Additional safety limits - MORE AGGRESSIVE FOR FULL PORTFOLIO USE
         self.emergency_position_limit = 20  # INCREASED: Higher emergency threshold (was 15)
         self.min_cash_reserve_pct = 0.5  # DECREASED: Only 0.5% cash reserves (was 1% - nearly full deployment)
+        self.max_portfolio_usage_pct = 97.0
         
     async def check_position_limits(
         self,
@@ -92,7 +94,7 @@ class PositionLimitsManager:
         try:
             # Fail closed on a size that cannot be a real order: NaN/inf would
             # pass every comparison below, and <= 0 is not a position.
-            if (not isinstance(proposed_position_size, (int, float))
+            if (type(proposed_position_size) not in (int, float)
                     or not math.isfinite(proposed_position_size)
                     or proposed_position_size <= 0):
                 return PositionLimitResult(
@@ -108,6 +110,9 @@ class PositionLimitsManager:
             # Get current portfolio state
             if portfolio_value is None:
                 portfolio_value = await self._get_portfolio_value()
+            if (type(portfolio_value) not in (int, float) or not math.isfinite(portfolio_value)
+                    or portfolio_value <= 0 or not 0 < self.max_portfolio_usage_pct <= 100):
+                raise ValueError("Invalid portfolio value or usage limit")
             
             current_positions = await self._get_position_count()
             current_usage = await self._calculate_portfolio_usage(portfolio_value)
@@ -134,11 +139,12 @@ class PositionLimitsManager:
                 reason = f"Position size ${proposed_position_size:.2f} exceeds limit ${max_position_size:.2f} ({self.max_position_size_pct}%)"
                 recommendations.append(f"Reduce position size to maximum ${max_position_size:.2f}")
             
-            # Check 3: Total portfolio usage - RELAXED FOR FULL PORTFOLIO USE
+            # Check 3: Total usage across the portfolio.
             projected_usage = current_usage + proposed_position_pct
-            if projected_usage > 100:  # INCREASED: Allow up to 100% portfolio usage (was 85% - user wants full portfolio use)
+            if projected_usage > self.max_portfolio_usage_pct:
                 can_trade = False
-                reason = f"Total portfolio usage would be {projected_usage:.1f}% (limit: 97%)"
+                reason = (f"Total portfolio usage would be {projected_usage:.1f}% "
+                          f"(limit: {self.max_portfolio_usage_pct:g}%)")
                 recommendations.append("Close existing positions to free up capital")
             
             # Check 4: Cash reserves
@@ -234,9 +240,12 @@ class PositionLimitsManager:
             balance_response = await self.kalshi_client.get_balance()
             if not isinstance(balance_response, dict):
                 raise ValueError("balance response is not an object")
-            cents = float(balance_response.get('balance'))
-            if not math.isfinite(cents) or cents <= 0:
-                raise ValueError(f"unusable balance {balance_response.get('balance')!r}")
+            try:
+                cents = amount_cents(balance_response, "balance")
+            except ValueError:
+                raise ValueError("unusable balance") from None
+            if cents <= 0:
+                raise ValueError("unusable balance")
 
             current_positions = await self._get_position_count()
             portfolio_value = await self._get_portfolio_value()
@@ -282,78 +291,20 @@ class PositionLimitsManager:
     POSITIONS_MAX_PAGES = 20
 
     async def _fetch_all_positions(self) -> List[Any]:
-        """Every ``market_positions`` row, following the cursor.
-
-        Raises on a failed or malformed page, a repeated cursor, or more than
-        POSITIONS_MAX_PAGES pages: a partial sum would understate exposure."""
-        rows: List[Any] = []
-        seen = set()
-        cursor = None
-        for _ in range(self.POSITIONS_MAX_PAGES):
-            resp = await self.kalshi_client.get_positions(
-                limit=self.POSITIONS_PAGE_LIMIT, cursor=cursor)
-            if (not isinstance(resp, dict) or 'market_positions' not in resp
-                    or not isinstance(resp['market_positions'] or [], list)):
-                raise RuntimeError("malformed market_positions page")
-            rows.extend(resp['market_positions'] or [])
-            cursor = resp.get('cursor')
-            if not cursor:
-                return rows
-            if cursor in seen:
-                raise RuntimeError("repeated cursor while paging market_positions")
-            seen.add(cursor)
-        raise RuntimeError(f"more than {self.POSITIONS_MAX_PAGES} pages of market_positions")
+        return await fetch_all_pages(
+            self.kalshi_client.get_positions, "market_positions",
+            page_size=self.POSITIONS_PAGE_LIMIT, max_pages=self.POSITIONS_MAX_PAGES,
+        )
 
     async def _get_portfolio_value(self) -> float:
-        """Calculate total portfolio value (cash + positions).
-
-        An unreadable balance falls back to $100 (the cash check then blocks).
-        An unreadable positions list RAISES: callers (check_position_limits,
-        get_position_limits_status) turn that into can_trade=False / ERROR."""
-        try:
-            balance_response = await self.kalshi_client.get_balance()
-            available_cash = balance_response.get('balance', 0) / 100
-        except Exception as e:
-            self.logger.error(f"Error calculating portfolio value: {e}")
-            return 100.0  # Conservative fallback
-
-        # v2: wrapped in 'market_positions', signed string 'position_fp',
-        # dollar 'market_exposure_dollars'. Not swallowed: fail closed.
-        total_position_value = 0.0
-        for position in await self._fetch_all_positions():
-            value = self._position_value(position)
-            if value is not None:
-                total_position_value += value
-
-        return available_cash + total_position_value
-
-    @staticmethod
-    def _position_value(row: Any) -> Optional[float]:
-        """Dollar value of one v2 position row, or None if the row is unusable.
-
-        Prefers the exchange's own ``market_exposure_dollars``; otherwise a
-        conservative $0.50/contract estimate from ``position_fp``."""
-        if not isinstance(row, dict):
-            return None
-        try:
-            fp = float(row.get('position_fp') or 0)
-        except (TypeError, ValueError):
-            return None
-        if not math.isfinite(fp) or abs(fp) < 0.0001:
-            return None
-        try:
-            exposure = float(row.get('market_exposure_dollars'))
-            if math.isfinite(exposure) and exposure > 0:
-                return exposure
-        except (TypeError, ValueError):
-            pass
-        return abs(fp) * 0.50
-
+        """Read all position pages and prefer the current exchange mark."""
+        response = await self.kalshi_client.get_balance()
+        return portfolio_dollars(response, await self._fetch_all_positions())
     async def _get_available_cash(self) -> float:
         """Get available cash balance."""
         try:
             balance_response = await self.kalshi_client.get_balance()
-            return balance_response.get('balance', 0) / 100
+            return amount_cents(balance_response, "balance") / 100
         except Exception as e:
             self.logger.error(f"Error getting available cash: {e}")
             return 0.0
@@ -487,4 +438,4 @@ async def get_max_position_size(
     """Get maximum allowed position size."""
     manager = PositionLimitsManager(db_manager, kalshi_client)
     portfolio_value = await manager._get_portfolio_value()
-    return portfolio_value * (manager.max_position_size_pct / 100) 
+    return portfolio_value * (manager.max_position_size_pct / 100)

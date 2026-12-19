@@ -1,14 +1,20 @@
-import asyncio
 import os
 import pytest
+
+from tests.exit_fixtures import sell_response
 from unittest.mock import patch, AsyncMock
-from datetime import datetime
+from datetime import datetime, timezone
 
 from kalshi_toolbox.jobs.track import run_tracking, should_exit_position
 from kalshi_toolbox.utils.database import DatabaseManager, Position
 import aiosqlite
 
 TEST_DB = "track_test.db"
+
+
+@pytest.fixture(autouse=True)
+def isolated_ledger(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
 
 # Mark all tests in this file as async
 pytestmark = pytest.mark.asyncio
@@ -57,7 +63,9 @@ async def test_run_tracking_closes_position(mock_kalshi_client):
     mock_api = mock_kalshi_client.return_value
     mock_api.get_market = AsyncMock(return_value={
         "market": {
-            "status": "closed",
+            "ticker": test_position.market_id,
+            "status": "finalized",
+            "settlement_ts": datetime.now(timezone.utc).isoformat(),
             "result": "YES"
         }
     })
@@ -166,10 +174,9 @@ async def test_non_resolution_exit_requires_successful_sell(
             os.remove(db_path)
 
 
-@patch('kalshi_toolbox.jobs.execute.place_sell_limit_order', new_callable=AsyncMock)
 @patch('kalshi_toolbox.jobs.track.KalshiClient')
 async def test_non_resolution_exit_closes_after_successful_sell(
-    mock_kalshi_client, mock_place_sell
+    mock_kalshi_client
 ):
     """
     Companion to the above: when the sell order *does* succeed, the
@@ -209,12 +216,10 @@ async def test_non_resolution_exit_closes_after_successful_sell(
     })
     mock_api.close = AsyncMock()
 
-    # A close needs the fill count, not mere acceptance: report a full fill.
-    async def filled_sell(position, order_out=None, **kw):
-        order_out.update({"order": {"order_id": "o1",
-                                    "fill_count_fp": f"{position.quantity:.2f}"}})
-        return True
-    mock_place_sell.side_effect = filled_sell
+    # Exercise the actual transaction against a fake order response.
+    mock_api._held_on_side = AsyncMock(return_value=5.0)
+    mock_api.get_orders = AsyncMock(return_value={"orders": [], "cursor": ""})
+    mock_api.place_order = AsyncMock(side_effect=lambda **kw: sell_response(kw))
 
     try:
         await run_tracking(db_manager=db_manager, live=True)
@@ -248,7 +253,7 @@ def _resolved_position(side: str) -> Position:
 async def test_resolution_result_yes_pays_yes_position_in_full():
     """Kalshi returns result 'yes' (lowercase); a YES position settles at 1.0."""
     should_exit, reason, exit_price = await should_exit_position(
-        _resolved_position("YES"), 0.0, 0.0, "closed", "yes"
+        _resolved_position("YES"), 0.0, 0.0, "finalized", "yes"
     )
     assert should_exit is True
     assert reason == "market_resolution"
@@ -258,7 +263,7 @@ async def test_resolution_result_yes_pays_yes_position_in_full():
 async def test_resolution_result_yes_settles_no_position_at_zero():
     """Kalshi returns result 'yes'; a NO position settles at 0.0."""
     should_exit, reason, exit_price = await should_exit_position(
-        _resolved_position("NO"), 0.0, 0.0, "closed", "yes"
+        _resolved_position("NO"), 0.0, 0.0, "finalized", "yes"
     )
     assert should_exit is True
     assert reason == "market_resolution"

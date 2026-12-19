@@ -23,6 +23,10 @@ pytest -q
 
 The suite needs no credentials. Tests marked `live` reach the real Kalshi API and some place orders; they stay skipped unless you set `RUN_LIVE_TESTS=1` and pass `-m live`. Don't run them on an account you can't afford to lose money in.
 
+## A first contribution
+
+Try the [fictional account exercise](docs/INVESTIGATION.md#contributor-exercise). It uses real reconciliation functions with invented receipts. Run `python -m pytest -q tests/test_investigation.py` to check the worked example. No keys or network access are needed.
+
 ## Rules for a pull request
 
 1. One change per pull request. Keep the diff small.

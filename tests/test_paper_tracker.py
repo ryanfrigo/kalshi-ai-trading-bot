@@ -6,12 +6,12 @@ with a recording fake client that only has ``get_market``. The paper-vs-live
 boundary itself is pinned in tests/test_paper_live_boundary.py and not repeated here;
 test_tracker_has_no_exchange_surface only checks tracker.py's own imports.
 
-Known gap pinned as strict xfail (file:line): fees are not netted (no order-level taker_fee_order helper exists in src to reuse).
+The historical pnl column stays gross. Net estimates are derived on read.
 """
 import asyncio
 import ast
-import math
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -74,20 +74,31 @@ def test_win_and_loss_pnl_are_complements_of_one():
     assert row(a)["pnl"] - row(b)["pnl"] == pytest.approx(1.0)
 
 
-@pytest.mark.xfail(strict=True, reason="kalshi_toolbox/paper/tracker.py:151 pnl ignores Kalshi trading fees: "
-                   "NO @0.60 win should net 0.40 - ceil(.07*.6*.4*100)/100 = 0.38, tracker books 0.40")
-def test_pnl_is_net_of_fees():
+def test_net_estimate_on_win_preserves_gross_pnl():
     i = sig("NO", 0.60)
     tracker.settle_signal(i, 0.0)
-    assert row(i)["pnl"] == pytest.approx(0.38)
+    assert row(i)["pnl"] == pytest.approx(0.40)
+    assert row(i)["estimated_net_pnl"] == pytest.approx(0.38)
 
 
-@pytest.mark.xfail(strict=True, reason="kalshi_toolbox/paper/tracker.py:151 pnl ignores fees: "
-                   "a LOSS also pays the entry fee, YES @0.50 loss should be -0.50 - 0.02 = -0.52")
 def test_loss_includes_entry_fee():
     i = sig("YES", 0.50)
     tracker.settle_signal(i, 0.0)
-    assert row(i)["pnl"] == pytest.approx(-0.52)
+    assert row(i)["pnl"] == pytest.approx(-0.50)
+    assert row(i)["estimated_net_pnl"] == pytest.approx(-0.52)
+
+
+def test_net_stats_charge_wins_losses_and_pushes_only():
+    a, b, c, d, e = (sig("YES", 0.50) for _ in range(5))
+    for i, price in [(a, 1), (b, 0), (c, .5)]:
+        tracker.settle_signal(i, price)
+    tracker.settle_signal(d, None, void=True)
+    assert row(e)["estimated_net_pnl"] is None
+    assert row(d)["estimated_fee"] == 0
+    assert row(c)["estimated_net_pnl"] == -0.02
+    stats = tracker.get_stats()
+    assert stats["estimated_fees"] == .06 and stats["estimated_net_pnl"] == -.06
+    assert stats["total_pnl"] == 0
 
 
 # ---------------------------------------------------------------- settlement edges
@@ -152,7 +163,7 @@ def test_resettle_does_not_overwrite_a_settled_signal():
     assert row(i) == first and first["outcome"] == "win"
 
 
-@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf"), None, "yes", -0.1, 1.1])
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf"), None, "yes", -0.1, 1.1, True, False])
 def test_bad_settlement_price_raises_and_leaves_signal_pending(bad):
     i = sig("NO")
     with pytest.raises(ValueError):
@@ -184,15 +195,19 @@ class FakeKalshi:
         m = FakeKalshi.markets.get(ticker)
         if isinstance(m, Exception):
             raise m
-        return m
+        if not isinstance(m, dict) or "market" in m:
+            return m
+        return {"market": {"ticker": ticker, "settlement_ts": datetime.now(timezone.utc).isoformat(), **m}}
+
+    async def close(self):
+        self.__class__.closed += 1
 
 
 @pytest.fixture
 def settle_run(monkeypatch):
     from kalshi_toolbox.paper import runner as paper_trader
-    import kalshi_toolbox.clients.kalshi_client as kc
-    monkeypatch.setattr(kc, "KalshiClient", FakeKalshi)
-    FakeKalshi.markets, FakeKalshi.calls = {}, []
+    monkeypatch.setattr(paper_trader, "PublicMarkets", FakeKalshi)
+    FakeKalshi.markets, FakeKalshi.calls, FakeKalshi.closed = {}, [], 0
 
     def run(markets):
         FakeKalshi.markets = markets
@@ -200,19 +215,19 @@ def settle_run(monkeypatch):
     return run
 
 
-@pytest.mark.parametrize("status", ["determined", "finalized", "Finalized"])
+@pytest.mark.parametrize("status", ["finalized", "Finalized"])
 @pytest.mark.parametrize("result,expected", [("yes", "loss"), ("no", "win"), ("YES", "loss"), ("No", "win")])
 def test_final_status_settles_no_signal(settle_run, status, result, expected):
     i = sig("NO", 0.85)
     assert settle_run({"MKT-A": {"status": status, "result": result}}) == 1
     assert row(i)["outcome"] == expected
     assert FakeKalshi.calls == ["MKT-A"]
+    assert FakeKalshi.closed == 1
 
 
-@pytest.mark.parametrize("status", ["active", "open", "initialized", "disputed", "amended", "closed", "settled", ""])
+@pytest.mark.parametrize("status", ["active", "open", "initialized", "determined", "disputed", "amended", "closed", "settled", ""])
 def test_non_final_status_stays_pending(settle_run, status):
-    """Only determined/finalized are final: closed just means trading stopped and
-    disputed can still flip, even with a result on the market."""
+    """An initial determination can still be disputed."""
     i = sig("NO")
     assert settle_run({"MKT-A": {"status": status, "result": "no"}}) == 0
     assert row(i)["outcome"] == "pending"
@@ -234,7 +249,7 @@ def test_missing_or_unknown_result_is_never_booked(settle_run, market):
     assert row(i)["outcome"] == "pending"
 
 
-@pytest.mark.parametrize("status", ["determined", "finalized"])
+@pytest.mark.parametrize("status", ["finalized"])
 @pytest.mark.parametrize("side,entry", [("NO", 0.85), ("YES", 0.30)])
 def test_void_result_books_a_refund(settle_run, status, side, entry):
     i = sig(side, entry)
@@ -270,6 +285,56 @@ def test_settled_signals_are_not_refetched(settle_run):
     assert settle_run({"MKT-A": {"status": "finalized", "result": "yes"}}) == 0
     assert FakeKalshi.calls == []
     assert row(i)["outcome"] == "win"
+
+
+def test_receipt_records_exchange_time_and_preserves_it_on_replay(db, settle_run):
+    i = sig("NO")
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE signals SET timestamp = ? WHERE id = ?", ("2020-01-01T00:00:00Z", i))
+    market = {"status": "finalized", "result": "yes", "settlement_ts": "2021-02-01T02:00:00+02:00"}
+    assert settle_run({"MKT-A": market}) == 1
+    assert row(i)["settled_at"] == "2021-02-01T00:00:00+00:00"
+    assert tracker.settle_signal(i, 0) is False
+    assert row(i)["settled_at"] == "2021-02-01T00:00:00+00:00"
+
+
+def test_appeal_changes_result_before_finalization(settle_run):
+    i = sig("YES", 0.40)
+    for status, outcome in [("determined", "yes"), ("disputed", "yes"), ("amended", "no")]:
+        assert settle_run({"MKT-A": {"status": status, "result": outcome}}) == 0
+        assert row(i)["outcome"] == "pending"
+    assert settle_run({"MKT-A": {"status": "finalized", "result": "no"}}) == 1
+    assert row(i)["outcome"] == "loss" and row(i)["pnl"] == -0.40
+    assert FakeKalshi.closed == 4
+
+
+@pytest.mark.parametrize("override", [
+    {"ticker": "OTHER"}, {"settlement_value_dollars": "0.0000"},
+    {"settlement_value_dollars": True}, {"notional_value_dollars": "20.00"},
+    {"settlement_ts": "wrong"}, {"settlement_ts": None},
+    {"settlement_ts": "2000-01-01T00:00:00Z"}, {"settlement_ts": "2999-01-01T00:00:00Z"},
+])
+def test_uncertain_receipts_stay_pending(settle_run, override):
+    i = sig("YES", 0.40)
+    assert settle_run({"MKT-A": {"status": "finalized", "result": "yes", **override}}) == 0
+    assert row(i)["outcome"] == "pending"
+    assert FakeKalshi.closed == 1
+
+
+def test_scalar_settlement_uses_fractional_payout_on_the_chosen_side(settle_run):
+    i = sig("NO", .60)
+    assert settle_run({"MKT-A": {"status": "finalized", "result": "scalar",
+                                 "settlement_value_dollars": "0.3000"}}) == 1
+    assert row(i)["pnl"] == pytest.approx(.10)
+    assert row(i)["settlement_price"] == pytest.approx(.30)
+
+
+def test_scalar_no_exact_push_cannot_turn_into_a_win_on_subtraction(settle_run):
+    i = sig("NO", .30)
+    assert settle_run({"MKT-A": {"status": "finalized", "result": "scalar",
+                                 "settlement_value_dollars": "0.7000"}}) == 1
+    assert row(i)["pnl"] == 0 and row(i)["outcome"] == "push"
+    assert tracker.get_stats()["wins"] == 0
 
 
 # ---------------------------------------------------------------- persistence / round-trip
@@ -328,7 +393,8 @@ def test_stats_empty_db():
 
 
 def test_stats_pending_only():
-    sig(); sig()
+    sig()
+    sig()
     s = tracker.get_stats()
     assert (s["total_signals"], s["pending"], s["settled"], s["total_pnl"]) == (2, 2, 0, 0.0)
 
@@ -385,9 +451,11 @@ def test_stats_ignore_null_pnl_rows():
     tracker.settle_signal(i, 0.0)
     conn = tracker.get_connection()
     conn.execute("UPDATE signals SET pnl = NULL WHERE id = ?", (i,))
-    conn.commit(); conn.close()
+    conn.commit()
+    conn.close()
     s = tracker.get_stats()
     assert s["settled"] == 1 and s["total_pnl"] == 0.0 and s["best_trade"] == 0.0
+    assert s["estimated_net_pnl"] is None
 
 
 # ---------------------------------------------------------------- scope: no exchange surface
@@ -399,5 +467,14 @@ def test_tracker_has_no_exchange_surface():
         if isinstance(n, ast.Import):
             mods |= {a.name.split(".")[0] for a in n.names}
         elif isinstance(n, ast.ImportFrom):
+            if n.module == "contextlib":
+                assert [a.name for a in n.names] == ["closing"]
+                continue
+            if n.module == "decimal":
+                assert {a.name for a in n.names} == {"Decimal", "InvalidOperation"}
+                continue
+            if n.module == "kalshi_toolbox.utils.fees":
+                assert [a.name for a in n.names] == ["taker_fee"]
+                continue
             mods.add((n.module or "").split(".")[0])
     assert mods <= {"sqlite3", "os", "math", "datetime", "typing", "dataclasses"}, mods

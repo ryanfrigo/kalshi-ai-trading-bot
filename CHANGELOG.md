@@ -2,6 +2,56 @@
 
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- `equity --file … --month YYYY-MM` checks a full UTC month. The optional `--previous-file` verifies prior cash and marks separately. [Private totals and corrections](docs/STRATEGY_REVIEW.md#check-the-month-boundary) remain local.
+- [Practice](docs/PRACTICE.md) replays the same decisions on generated markets with two fill assumptions. Use `practice --starter my_strategy.py --html` for an editable example and an offline report. Loading trusted Python strategy files now reads the latest source even after rapid edits.
+- `corpus-check` distinguishes unavailable prices from a quiet book, checks dates, quote units and event labels, and reports coverage gaps offline. Try `corpus-check --demo`. Backtests now skip conflicting daily files before passing their rows to the strategy.
+- `attribution --demo --html` creates [Whose profit is it?](docs/INVESTIGATION.md), an offline investigation of mixed orders and a missing partial fill. Private inputs are rejected before any file or account read. The terminal demo now uses the same fictional account.
+- `demo --html` and `backtest --html` generate offline reviews with a drawdown view, estimated cost sensitivity and paired forecast scores. The paper ledger now works offline and displays gross and estimated net results together.
+- `backtest --require-depth` limits simulated fills to displayed whole contracts. New captures preserve optional size and event fields. Reviews show closed P&L after separately removing the best event and UTC entry day when identifiable.
+- `quote` estimates a binary payoff. `checkup` reads an account and prints review flags only. The separate `kalshi-review-mcp` server exposes only those two tools.
+- `equity --demo` demonstrates offline reconciliation and time-weighted return from marked checkpoints. Local CSV files show status only unless the operator asks for totals.
+- `attribution --demo` illustrates order evidence on a shared account. Compare private JSONL records or explicitly request primary-account fills, with optional owner-confirmed order IDs and category-only output by default.
+- The directional IOC executor records a request ID in SQLite before submission. Partial fills use the confirmed quantity and average execution price. Unresolved requests are preserved for review.
+- The daily NO-side example separately saves an intent before submitting a limit order. An ambiguous result blocks further submissions on this path until reviewed. See [interrupted daily orders](docs/STRATEGY_REVIEW.md#interrupted-daily-orders).
+
+### Changed
+- [Settlement history](docs/STRATEGY_REVIEW.md#when-a-settlement-can-be-linked) requests the primary subaccount on every page. Verify older logs before upgrading. Changed timestamps stop reconciliation. Two-sided positions retain their P&L and leave the directional score and policy sample. Per-side totals now sum unrounded amounts.
+- Guarded journal entries with an `order_type` need terminal evidence before new settlement credit. Compare the preserved `requested_price` with the execution `price`. A different order limit, unsupported sale price or duplicate request requires review. Existing saved outcomes are unchanged.
+- Python `reconcile_fills` preserves records unless supplied `terminal_orders`. Missing fills do not prove a cancellation. Full fills now save terminal evidence for later comparisons. See [migration notes](docs/STRATEGY_REVIEW.md#fill-reconciliation-for-python-callers).
+- CLI and full MCP history now use the launch directory's `trading_system.db` like the default writer. Older reads used the installation directory. Check both locations privately. `history --check` omits all rows and metrics. CLI `--database` accepts an explicit local copy. A busy or malformed ledger withholds the summary. [Migration notes](docs/STRATEGY_REVIEW.md#find-the-local-trade-history).
+- Python replays now require a fresh work directory separate from account state. Simulated requests use a small staging file and a complete run history, avoiding repeated scans of the entire journal.
+- [Daily captures](docs/CORPUS.md) use public event pages without API keys. New files record the completion time and refuse missing fixed-point prices, incomplete pages and stale replies. Existing files stay in place.
+- Replay now reports Brier gain per trade and with equal weight per parent event. The interval keeps entire events and UTC entry days together, including indirect links. Older captures missing event IDs keep the raw scores. Their grouped comparison is withheld.
+- Guarded buys and individual closes sync a pending request before dispatch. An unresolved request blocks further guarded submissions sharing that journal. See [recovery and permission checks](docs/STRATEGY_REVIEW.md#interrupted-guarded-orders) before upgrading. Preview mode remains read-only.
+- An order creation makes one submission attempt, even on connection failure or throttling. Unclear replies require a consistent current and historical lookup. Check the original request before taking any further action. Ordinary GET requests retain their retry behavior.
+- The [standalone paper runner](docs/PAPER_SIGNALS.md) now requires an explicit ticker and decision source. Bare invocation prints help. Update old loop commands before use. The runner uses typed market and position objects, checks both dollar asks and displayed depth, rechecks the quote, and writes a separate paper analysis file. No exchange credentials are needed. Resolves the paper price fallback reported in [#186](https://github.com/ryanfrigo/kalshi-ai-trading-bot/issues/186#issuecomment-7662517443).
+- Guarded buys and closes now store a local `submission_route`. A replay identifies itself separately. New decision records default to `strategy="unspecified"` in place of a fixed model name. Explicit strategy names and historical rows are preserved.
+- The default journal, policy, settlements, learnings and account report follow the governor runtime directory. Check for older copies in other working directories before upgrading. See [operator notes](docs/STRATEGY_REVIEW.md).
+- Replays freeze chronological decisions. Invalid captures are reported as gaps. Fractional payouts affect simulated dollars and stay out of binary scoring.
+- The portfolio allocator sizes the selected side, respects fractional Kelly caps and uses the same ten-point gross ask check as immediate execution.
+- New journal outcomes require matching order evidence, side, size and total entry cost even for a single buy. Unexplained settlements stay in account-level evidence. `learnings` and `improve` flag unsettled attribution. Earlier saved outcomes stay unchanged. [Review the rules](docs/STRATEGY_REVIEW.md#when-a-settlement-can-be-linked) before upgrading.
+- The shared edge filter deducts estimated entry fees. The daily NO-side example budgets planned orders together with existing resting commitments. The AI position manager enforces its 97% utilization ceiling. Review these [changes in behavior](docs/STRATEGY_REVIEW.md#which-controls-apply) before upgrading.
+- A failed AI cycle no longer attempts an alternate trading strategy. The launcher keeps stricter user limits. Missing or invalid risk settings halt new orders. The order client requires a stable ID and an explicit price in whole cents.
+- Replays report coverage separately from statistical sample size. Missing endpoints, conflicting outcomes and unknown settlement dates receive explicit handling.
+- Incomplete event pagination and repeated tickers stop new captures. Local snapshots use a private temporary file and a lock when replacing a completed day.
+- Execution summaries distinguish plans from new entries. The legacy `TradingSystemResults.portfolio_expected_return` and `expected_annual_return` fields now return `None`. Maker profit estimates in dollars and directional forecasts over different horizons have no common return denominator.
+
+### Fixed
+- Paper and position tracking wait for a finalized, timestamped market payout. The paper runner unwraps the REST market response, handles fractional payouts and records the settlement time. Position closes and their logs now commit together. Historical rows stay unchanged.
+- Concurrent readers of a tracked exit can book each new fill only once. A stale snapshot cannot clear a replacement order. A failed log insert rolls back the position update.
+- Exit reconciliation keeps the original request when receipts disagree. Invalid order IDs, partition or direction mismatches, regressing counts, overfills and inconsistent prices block booking and replacement.
+- Journal recovery verifies one-to-one order claims, direction, market, quantity and finality. A confirmed zero-fill cancellation clears the pending flag. Malformed costs and conflicting partial fills stay unresolved.
+- A timed-out exit stays blocked when current and archived order lists are empty or disagree. The journal also preserves ambiguous submissions until a matching receipt arrives. See [account checks](docs/STRATEGY_REVIEW.md#account-checks).
+- Account-facing edge reports withhold a verdict when they detect unassigned settled buys or unverified forward outcomes. The local Markdown account report uses an owner-only temporary file and refuses to replace unrelated documents and symbolic links.
+- Account reads recognize fixed-point dollars and conflicting units. Cash sizing reserves an estimated fee. The agent rejects unsupported limits. Journal reconciliation checks for damaged or concurrently changed records and retains acknowledgement details on a logging error. Settlement summaries preserve fractional revenue and exclude nonbinary results from win rates.
+- Ambiguous LLM percentages, incomplete position and order reads, missing order identifiers, partial halt exits, declining policy evidence and unwritable AI budget files now trigger additional checks. The full MCP server and CLI can pass a method tag to the policy gate.
+- Structured prompts omit the account balance. Uncertain or weakly relevant news has less influence on the summary. The stop calculator retains explicit zero volatility and time inputs. New strategy logs request owner-only permissions.
+- `brief` preserves fractional positions, reads resting orders across pages and returns null for unavailable balances. The whole-contract close helper rounds down. A conflicting order identity needs reconciliation. Unreadable or impossible fill counts remain unknown.
+- The trading MCP server requires actual booleans for confirmation and policy override. Guarded orders refuse ambiguous dry-run flags and invalid cap fractions. Use the review-only server for human execution.
+
 ## [3.4.2] - 2026-12-12
 
 ### Changed

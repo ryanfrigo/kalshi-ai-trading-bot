@@ -16,6 +16,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from tests.exit_fixtures import sell_response
+
 from kalshi_toolbox.jobs.execute import (place_profit_taking_orders, place_sell_limit_order,
                               place_stop_loss_orders)
 from kalshi_toolbox.utils.database import DatabaseManager, Position
@@ -67,10 +69,7 @@ class FakeKalshi:
         self.held -= filled
         if not self.ioc and count > filled:
             self.resting.append(_rest_sell(kw["ticker"], kw["side"], count - filled))
-        resp = {"order": {"order_id": "o1", "fill_count_fp": f"{filled:.2f}"}}
-        if self.ioc:
-            resp["reduce_only_ioc"] = True
-        return resp
+        return sell_response(kw, filled, ioc=self.ioc)
 
 
 def _logged(capsys, caplog):
@@ -118,7 +117,7 @@ def test_partial_fill_logs_sold_part_and_shrinks(tmp_path, kind, ioc, capsys, ca
     assert len(logs) == 1 and logs[0].quantity == pytest.approx(4)
     assert logs[0].pnl == pytest.approx((logs[0].exit_price - 0.40) * 4)
     out = _logged(capsys, caplog)
-    assert "filled 4.0 of 10" in out  # warning-level: proves capture, so the next check bites
+    assert "Partial sale recorded" in out and "filled 4.0 of 10" not in out
     assert "Failed to place" not in out
 
 
@@ -245,15 +244,14 @@ def test_full_page_with_cursor_fails_closed(tmp_path):
     assert ok is False and client.sent == []
 
 
-def test_short_page_with_cursor_is_complete(tmp_path):
-    # cursor is a required field in the response; a page under the 100 default is the last
+def test_short_page_with_repeated_cursor_blocks_the_sell(tmp_path):
     client = FakeKalshi(fill=0)
 
-    async def last_page(ticker=None, status=None):
+    async def last_page(ticker=None, status=None, cursor=None):
         return {"orders": [], "cursor": "abc"}
     client.get_orders = last_page
     _sell(tmp_path, client)
-    assert client.sent == [10]
+    assert client.sent == []
 
 
 @pytest.mark.parametrize("ioc,reason", [(True, "partial IOC fill under risk halt"),

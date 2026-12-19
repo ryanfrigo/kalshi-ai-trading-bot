@@ -117,7 +117,9 @@ async def test_a_failed_market_read_deletes_nothing(world, market):
     assert _rows(world.db_path) == OLD_ONLY
 
 
-@pytest.mark.parametrize("row", [{"position_fp": "5.00"}, {"ticker": "X", "position_fp": "abc"},
+@pytest.mark.parametrize("row", [{"ticker": "X"}, _row("X", None), _row("X", ""),
+                                 _row("X", False), _row(" ", "1.00"),
+                                 {"position_fp": "5.00"}, {"ticker": "X", "position_fp": "abc"},
                                  {"ticker": "X", "position_fp": "inf"},
                                  {"ticker": "X", "position_fp": "-inf"},
                                  {"ticker": "X", "position_fp": "nan"}])

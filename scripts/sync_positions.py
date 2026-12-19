@@ -25,7 +25,7 @@ from typing import List, Dict
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
-from kalshi_toolbox.strategies.safe_compounder import _fetch_all_pages
+from kalshi_toolbox.utils.pagination import fetch_all_pages
 from kalshi_toolbox.utils.database import DatabaseManager, Position, TradeLog
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.utils.market_prices import get_market_prices, held_side_mid, signed_position
@@ -45,7 +45,7 @@ async def _read_all_positions(kalshi_client) -> List[Dict]:
         rows.extend(resp['market_positions'])
         return resp
 
-    await _fetch_all_pages(page, 'market_positions')
+    await fetch_all_pages(page, 'market_positions')
     return rows
 
 
@@ -75,13 +75,16 @@ async def sync_positions_to_database():
 
         for kalshi_pos in market_positions:
             ticker = kalshi_pos.get('ticker')
+            raw = kalshi_pos.get('position_fp')
+            if not isinstance(ticker, str) or not ticker.strip():
+                raise RuntimeError("position row has no ticker")
+            if raw is None or raw == "" or isinstance(raw, bool):
+                raise RuntimeError("position row has no usable position_fp")
             position_count = signed_position(kalshi_pos)
             if not math.isfinite(position_count):
                 raise RuntimeError(f"position row has an unreadable count: {kalshi_pos}")
             if position_count == 0:
                 continue
-            if not ticker:
-                raise RuntimeError(f"position row has no ticker: {kalshi_pos}")
 
             # Get market data for pricing
             market_data = await kalshi_client.get_market(ticker)

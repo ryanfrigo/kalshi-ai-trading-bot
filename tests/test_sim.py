@@ -43,6 +43,30 @@ def buy_yes(market):
 # SimExchange
 # ---------------------------------------------------------------------------
 
+async def test_fractional_tick_cannot_give_a_better_fill_or_mark():
+    ex = SimExchange()
+    ex.load_day(T0, [row(yes_bid=0.389, yes_ask=0.401)])
+    args = dict(ticker="M-1", side="yes", action="buy", count=10)
+    cheap = await ex.place_order(**args, yes_price=40)
+    assert cheap["order"]["fill_count_fp"] == "0.00"
+    await ex.place_order(**args, yes_price=41)
+    assert ex.positions["M-1"]["cost_cents"] == 410
+    assert ex.positions["M-1"]["mark_cents"] == 38
+    ex.load_day(T0, [row(yes_bid=1.09)])
+    assert ex.positions["M-1"]["mark_cents"] == 0
+
+
+def test_affordability_is_maximal_after_the_estimated_whole_order_fee():
+    from kalshi_toolbox.utils.fees import affordable_contracts, taker_fee
+
+    for price in range(1, 100):
+        for cash in (0, 1, 50, 100, 1999, 2000, 5000, 1000000):
+            count = affordable_contracts(cash, price)
+            def cost(n):
+                return price * n + round(100 * taker_fee(n, price / 100))
+            assert cost(count) <= cash < cost(count + 1)
+
+
 async def test_buy_fills_at_the_ask_and_pays_the_taker_fee():
     ex = SimExchange(cash=1000.0)
     ex.load_day(T0, [row()])
@@ -119,7 +143,7 @@ async def test_settlement_pays_the_held_side(side, yes_value, payout_cents):
     assert ex.cash_cents == cash_after_buy + payout_cents
     assert ex.positions == {}
     assert trade["pnl"] == pytest.approx((payout_cents - 100_000 + cash_after_buy) / 100)
-    assert trade["won"] is (payout_cents >= 500)
+    assert trade["won"] is (None if 0 < yes_value < 1 else payout_cents == 1000)
 
 
 async def test_sell_closes_at_the_bid_and_charges_a_second_fee():
@@ -170,6 +194,7 @@ async def test_replay_writes_its_state_under_the_workdir_only(tmp_path, monkeypa
     await replay([(T0, [row()])], buy_yes, {}, workdir=str(work))
     assert (work / "risk_governor_state.json").exists()
     assert len((work / "decision_journal.jsonl").read_text().splitlines()) == 1
+    assert json.loads((work / "decision_journal.jsonl").read_text())["submission_route"] == "simulation"
     assert not (tmp_path / "data").exists()
 
 
@@ -579,7 +604,7 @@ async def test_a_row_whose_close_time_has_passed_is_not_bought():
     stale = {**row(), "close": (T0 - timedelta(hours=1)).isoformat()}
     unreadable = {**row("M-2"), "close": ""}
     result = await replay([(T0, [stale, unreadable])], buy_yes, {})
-    assert [e["ticker"] for e in result.entries] == ["M-2"]
+    assert not result.entries
 
 
 async def test_entries_record_the_fill_price_not_the_limit():

@@ -4,7 +4,14 @@ cap_count caps an intended contract count so the order never exceeds the
 per-position equity cap or available cash — a hard backstop independent of
 whatever size the agent (or strategy) asks for.
 """
-from kalshi_toolbox.agent.toolbelt import _normalize_ticker, cap_count
+import asyncio
+import json
+
+import pytest
+
+from kalshi_toolbox.agent.toolbelt import (
+    _normalize_ticker, cap_count, close_position, place_guarded_order,
+)
 
 
 def test_cap_count_allows_within_limits():
@@ -41,12 +48,6 @@ def test_cap_count_custom_position_pct():
 # ---------------------------------------------------------------------------
 # Edge Policy gate — place_guarded_order consults the active policy
 # ---------------------------------------------------------------------------
-import asyncio
-import json
-
-import pytest
-
-from kalshi_toolbox.agent.toolbelt import place_guarded_order
 
 
 class _Decision:
@@ -311,12 +312,49 @@ def test_empty_exposure_still_allows_the_buy(tmp_path):
     assert res["ok"] is True and res["count"] == 88
 
 
+@pytest.mark.parametrize("cost, expected", [("79.20", 0), ("78.21", 1), ("70.00", 8)])
+def test_guard_never_discounts_held_cost_to_the_new_quote(tmp_path, cost, expected):
+    client = _ExposureClient(positions={None: {"market_positions": [
+        {"ticker": "KXT", "position_fp": "80", "market_exposure_dollars": cost}]}})
+    result = _buy(client, tmp_path)
+    assert result.get("count", 0) == expected
+    if not expected:
+        assert not result["ok"] and "capped to 0" in result["reason"]
+
+
+@pytest.mark.parametrize("extra", [
+    {"market_exposure_dollars": "bad"}, {"market_exposure_dollars": "81"},
+    {"market_exposure_dollars": "-1.00"}, {"market_exposure_dollars": True},
+])
+def test_broken_cost_basis_is_not_guessed(tmp_path, extra):
+    client = _ExposureClient(positions={None: {"market_positions": [
+        {"ticker": "KXT", "position_fp": "80", **extra}]}})
+    assert _buy(client, tmp_path)["reason"].startswith("exposure_unreadable")
+
+
+@pytest.mark.parametrize("fields", [{"book_side": "ask", "no_price_dollars": "0.99"},
+                                     {"outcome_side": "yes", "yes_price_dollars": "0.99"}, {}])
+def test_resting_commitment_uses_its_limit_or_face_value(tmp_path, fields):
+    client = _ExposureClient(orders={None: {"orders": [
+        {"ticker": "KXT", "remaining_count_fp": "80", **fields}]}})
+    assert "capped to 0" in _buy(client, tmp_path)["reason"]
+
+
+def test_falsey_invalid_cursor_blocks_order(tmp_path):
+    client = _ExposureClient(orders={None: {"orders": [], "cursor": 0}})
+    assert _buy(client, tmp_path)["reason"].startswith("exposure_unreadable")
+
+
 @pytest.mark.parametrize("kind,row", [
     ("positions", {"ticker": "KXT", "position_fp": "nan"}),
     ("positions", {"ticker": "KXT", "position_fp": "inf"}),
+    ("positions", {"ticker": "KXT", "position_fp": None, "position": 0}),
+    ("positions", {"ticker": "KXT", "position_fp": "0.001"}),
     ("orders", {"ticker": "KXT", "remaining_count_fp": "nan"}),
+    ("orders", {"ticker": "KXT", "remaining_count_fp": "-0.50"}),
+    ("orders", {"ticker": "KXT", "remaining_count_fp": "", "remaining_count": 0}),
 ])
-def test_non_finite_count_fails_closed(tmp_path, kind, row):
+def test_malformed_count_fails_closed(tmp_path, kind, row):
     if kind == "positions":
         client = _ExposureClient(positions={None: {"market_positions": [row]}})
     else:
@@ -367,10 +405,21 @@ def test_position_fp_wins_over_legacy_position(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# fill_count: v2 fill_count_fp, legacy fill_count fallback, including an order
-# recovered by client_order_id after an ambiguous POST
+# Acknowledgements and interrupted submissions. Exchange recovery is verified separately.
 # ---------------------------------------------------------------------------
-from kalshi_toolbox.agent.toolbelt import close_position
+
+
+@pytest.mark.parametrize("dry", [None, 0, "", "false", "true"])
+async def test_invalid_preview_flag_cannot_select_order_submission(dry):
+    # No client is present. Any attempt to use it would fail the test.
+    assert not (await place_guarded_order(None, "KXT", "yes", 1, dry=dry))["ok"]
+    assert not (await close_position(None, "KXT", dry=dry))["ok"]
+
+
+def test_limit_units_cannot_expand_the_cap_or_reduce_committed_cost():
+    assert cap_count(100, 1, 100, 100, max_position_pct=0.29)[0] == 29
+    assert cap_count(100, 1, 100, 100, committed_cents=-5)[0] == 0
+    assert cap_count(100, 1, 100, 100, max_position_pct=5)[0] == 0
 
 
 class _FillClient(_MarketClient):
@@ -386,26 +435,25 @@ class _FillClient(_MarketClient):
         return {"order": self.order, **self.order}
 
 
-_RECOVERED = {"order_id": "oid", "fill_count_fp": "3.00", "recovered_by_client_order_id": True}
-
-
 @pytest.mark.parametrize("order,expected", [
-    (_RECOVERED, 3.0),
-    ({"order_id": "oid", "fill_count_fp": "2.50", "fill_count": 9}, 2.5),
+    ({"order_id": "oid", "fill_count_fp": "3.00"}, 3.0),
+    ({"order_id": "oid", "fill_count_fp": "2.50", "fill_count": "2.50"}, 2.5),
     ({"order_id": "oid", "fill_count": 4}, 4.0),
     ({"order_id": "oid"}, None),
-    ({"order_id": "oid", "fill_count_fp": "junk"}, None),
 ])
-def test_fill_count_reads_fp_then_legacy(tmp_path, order, expected):
+def test_fill_count_reads_consistent_fp_and_legacy(tmp_path, order, expected):
     journal = str(tmp_path / "j.jsonl")
     buy = asyncio.run(place_guarded_order(
         _FillClient(order), ticker="KXX-1", side="no", count=5, price=0.60, est_prob=0.80,
         governor=_Governor(), dry=False, journal_path=journal,
         policy_path=str(tmp_path / "none.json")))
-    sell = asyncio.run(close_position(_FillClient(order), ticker="KXX-1", dry=False,
+    sell = asyncio.run(close_position(_FillClient({**order, "order_id": "sale"}), ticker="KXX-1", dry=False,
                                       journal_path=journal))
     assert buy["ok"] is True and buy["order_id"] == "oid" and buy["fill_count"] == expected
-    assert sell["ok"] is True and sell["order_id"] == "oid" and sell["fill_count"] == expected
+    assert sell["ok"] is True and sell["order_id"] == "sale" and sell["fill_count"] == expected
+    records = [json.loads(line) for line in (tmp_path / "j.jsonl").read_text().splitlines()]
+    assert [r["submission_route"] for r in records] == ["python", "python"]
+    assert all(r["strategy"] == "unspecified" for r in records)
 
 
 class _UnknownClient(_FillClient):
@@ -415,25 +463,47 @@ class _UnknownClient(_FillClient):
         raise KalshiOrderOutcomeUnknown("outcome unknown; not resent")
 
 
-def test_outcome_unknown_is_reported_not_raised(tmp_path):
+@pytest.mark.parametrize("client_class, order", [
+    (_UnknownClient, {}), (_FillClient, {}), (_FillClient, {"order_id": None}),
+    (_FillClient, {"order_id": " "}), (_FillClient, {"order_id": True}),
+    (_FillClient, {"order_id": "oid", "client_order_id": "mismatch"}),
+    (_FillClient, {"order_id": "oid", "ticker": "MISMATCH"}),
+    (_FillClient, {"order_id": "oid", "exchange_index": 1}),
+    (_FillClient, {"order_id": "not valid"}),
+    (_FillClient, {"order_id": "oid", "fill_count_fp": "3.00", "recovered_by_client_order_id": True}),
+    (_FillClient, {"order_id": "oid", "fill_count_fp": "junk"}),
+    (_FillClient, {"order_id": "oid", "fill_count_fp": "-1"}),
+    (_FillClient, {"order_id": "oid", "fill_count_fp": "5.01"}),
+    (_FillClient, {"order_id": "oid", "fill_count_fp": None, "fill_count": 4}),
+    (_FillClient, {"order_id": "oid", "fill_count_fp": "2.50", "fill_count": 9}),
+    (_FillClient, {"order_id": "oid", "side": "bid"}),
+    (_FillClient, {"order_id": "oid", "price": "0.0001"}),
+    (_FillClient, {"order_id": "oid", "fill_count": 1, "average_fill_price": "0.0001"}),
+    (_FillClient, {"order_id": "oid", "fill_count": "2.01", "remaining_count": "3.00"}),
+    (_FillClient, {"order_id": "oid", "fill_count": "2.01", "remaining_count": "-1"}),
+    (_FillClient, {"order_id": "oid", "initial_count_fp": "4.00"}),
+    (_FillClient, {"order_id": "oid", "outcome_side": "yes", "book_side": "bid"}),
+])
+def test_outcome_unknown_is_reported_not_raised(tmp_path, client_class, order):
     journal = tmp_path / "j.jsonl"
-    buyer, seller = _UnknownClient({}), _UnknownClient({})
+    buyer, seller = client_class(order), client_class(order)
     buy = asyncio.run(place_guarded_order(
         buyer, ticker="KXX-1", side="no", count=5, price=0.60, est_prob=0.80,
         governor=_Governor(), dry=False, journal_path=str(journal),
         policy_path=str(tmp_path / "none.json")))
     sell = asyncio.run(close_position(seller, ticker="KXX-1", dry=False,
-                                      journal_path=str(journal)))
+                                      journal_path=str(tmp_path / "sell.jsonl")))
     for res, client in ((buy, buyer), (sell, seller)):
         assert res["ok"] is False and res["reason"] == "outcome_unknown"
         assert len(client.placed) == 1  # sent once, never resent
         assert res["client_order_id"] == client.placed[0]["client_order_id"]
     assert sell["action"] == "sell"
     # journaled as pending, so the order is never invisible to the record
-    recs = [json.loads(line) for line in journal.read_text().splitlines()]
+    recs = [json.loads(p.read_text()) for p in (journal, tmp_path / "sell.jsonl")]
     assert len(recs) == 2
     for rec, res, action in zip(recs, (buy, sell), ("buy", "sell")):
         assert rec["status"] == "pending" and rec["order_outcome"] == "outcome_unknown"
+        assert rec["submission_route"] == "python" and rec["strategy"] == "unspecified"
         assert rec["client_order_id"] == res["client_order_id"]
         assert rec["action"] == action and rec["ticker"] == "KXX-1"
         assert rec["order_id"] is None and rec["outcome"] is None
@@ -441,40 +511,262 @@ def test_outcome_unknown_is_reported_not_raised(tmp_path):
     assert recs[1]["count"] == sell["count"] and recs[1]["price"] == sell["price_cents"] / 100
 
 
-def _raising_journal(monkeypatch):
-    import kalshi_toolbox.agent.journal as journal_mod
+def _raising_journal(monkeypatch, stage="finish"):
+    from kalshi_toolbox.agent.submissions import SubmissionJournal
 
     def boom(*_a, **_k):
         raise OSError("disk full")
-    monkeypatch.setattr(journal_mod, "append_decision", boom)
+    monkeypatch.setattr(SubmissionJournal, stage, boom)
 
 
-def test_outcome_unknown_buy_survives_journal_failure(tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize("side", ["buy", "sell"])
+def test_acknowledgment_survives_a_failed_journal_write(side, tmp_path, monkeypatch):
     _raising_journal(monkeypatch)
-    client = _UnknownClient({})
-    with caplog.at_level("WARNING"):
-        res = asyncio.run(place_guarded_order(
-            client, ticker="KXX-1", side="no", count=5, price=0.60, est_prob=0.80,
-            governor=_Governor(), dry=False, journal_path=str(tmp_path / "j.jsonl"),
-            policy_path=str(tmp_path / "none.json")))
-    assert res["ok"] is False and res["reason"] == "outcome_unknown"
-    assert res["client_order_id"] == client.placed[0]["client_order_id"]
-    assert res["journal_error"] == "disk full"
-    assert res["journaled"] is False
-    assert res["client_order_id"] in caplog.text
+    client = _FillClient({"order_id": "accepted", "fill_count_fp": "1.00"})
+    common = dict(ticker="KXX-1", dry=False, journal_path=str(tmp_path / "j.jsonl"))
+    if side == "buy":
+        result = asyncio.run(place_guarded_order(
+            client, side="no", count=5, price=0.60, est_prob=0.80, governor=_Governor(),
+            policy_path=str(tmp_path / "none.json"), **common))
+    else:
+        result = asyncio.run(close_position(client, **common))
+    assert len(client.placed) == 1
+    assert result["ok"] and result["order_id"] == "accepted" and result["fill_count"] == 1
+    assert result["client_order_id"] == client.placed[0]["client_order_id"]
+    assert not result["journaled"] and "do not resend" in result["warning"]
 
 
-def test_outcome_unknown_sell_survives_journal_failure(tmp_path, monkeypatch, caplog):
-    _raising_journal(monkeypatch)
+async def _submit(action, client, tmp_path, **kwargs):
+    common = dict(ticker="KXX-1", dry=False, journal_path=str(tmp_path / "j.jsonl"))
+    if action == "buy":
+        return await place_guarded_order(
+            client, side="no", count=5, price=0.60, est_prob=0.80, governor=_Governor(),
+            expiration_ts=2_000_000_000, policy_path=str(tmp_path / "none.json"), **common, **kwargs)
+    return await close_position(client, **common, **kwargs)
+
+
+@pytest.mark.parametrize("action", ["buy", "sell"])
+async def test_cannot_write_intent_means_no_dispatch(action, tmp_path, monkeypatch, caplog):
+    _raising_journal(monkeypatch, "reserve")
     client = _UnknownClient({})
-    with caplog.at_level("WARNING"):
-        res = asyncio.run(close_position(client, ticker="KXX-1", dry=False,
-                                         journal_path=str(tmp_path / "j.jsonl")))
-    assert res["ok"] is False and res["reason"] == "outcome_unknown"
-    assert res["client_order_id"] == client.placed[0]["client_order_id"]
-    assert res["journal_error"] == "disk full"
-    assert res["journaled"] is False
-    assert res["client_order_id"] in caplog.text
+    result = await _submit(action, client, tmp_path)
+    assert result["reason"] == "journal_unavailable" and not result["journaled"]
+    assert not client.placed
+    assert "disk full" not in str(result) + caplog.text
+
+
+@pytest.mark.parametrize("action", ["buy", "sell"])
+async def test_crash_after_dispatch_leaves_one_intent_and_blocks_both_routes(action, tmp_path):
+    from kalshi_toolbox.agent.journal import load_journal
+
+    class Interrupted(_FillClient):
+        async def place_order(self, **kw):
+            self.placed.append(kw)
+            # The cooperating lock must have been released and the data durable by now.
+            self.before = load_journal(str(tmp_path / "j.jsonl"), strict=True)
+            raise asyncio.CancelledError
+
+    client = Interrupted({})
+    with pytest.raises(asyncio.CancelledError):
+        await _submit(action, client, tmp_path)
+    records = load_journal(str(tmp_path / "j.jsonl"), strict=True)
+    assert client.before == records and len(records) == 1
+    row = records[0]
+    assert row["order_id"] is None and row["status"] == "pending"
+    kw = client.placed[0]
+    assert all(row[k] == kw[k] for k in ("client_order_id", "ticker", "action", "side", "count"))
+    assert row["order_type"] == "limit" and row["price"] * 100 == kw[kw["side"] + "_price"]
+    assert row.get("expiration_ts") == kw.get("expiration_ts")
+    for attempt in ("sell", "buy"):
+        again = await _submit(attempt, client, tmp_path, submission_route="simulation")
+        assert not again["ok"] and again["reason"] == "pending_order"
+    assert client.placed == [kw]
+
+
+@pytest.mark.parametrize("action", ["buy", "sell"])
+@pytest.mark.parametrize("exception", [TimeoutError, RuntimeError])
+async def test_ambiguous_exception_is_private_and_durable(action, exception, tmp_path, caplog):
+    class Unclear(_FillClient):
+        async def place_order(self, **kw):
+            self.placed.append(kw)
+            raise exception("private server details")
+
+    client = Unclear({})
+    result = await _submit(action, client, tmp_path)
+    assert not result["ok"] and result["reason"] == "outcome_unknown" and result["journaled"]
+    assert result["client_order_id"] == client.placed[0]["client_order_id"]
+    assert "private server details" not in str(result) + caplog.text
+    assert result["client_order_id"] not in caplog.text
+    assert json.loads((tmp_path / "j.jsonl").read_text())["status"] == "pending"
+
+
+@pytest.mark.parametrize("action", ["buy", "sell"])
+@pytest.mark.parametrize("status", [400, 408, 409, 503, None])
+async def test_only_positive_rejections_release_the_hold(action, status, tmp_path):
+    from kalshi_toolbox.clients.kalshi_client import KalshiAPIError, KalshiOrderBlocked
+    from kalshi_toolbox.agent.attribution import review_sources
+
+    class Refused(_FillClient):
+        async def place_order(self, **kw):
+            self.placed.append(kw)
+            if status is None:
+                raise KalshiOrderBlocked("private client detail")
+            raise KalshiAPIError("private request", status_code=status)
+
+    if status is None:
+        with pytest.raises(KalshiOrderBlocked, match="^ORDER_BLOCKED$"):
+            await _submit(action, Refused({}), tmp_path)
+    else:
+        result = await _submit(action, Refused({}), tmp_path)
+        assert not result["ok"] and result["journaled"]
+        assert "private" not in str(result)
+    row = json.loads((tmp_path / "j.jsonl").read_text())
+    assert "private" not in str(row)
+    retry = _FillClient({"order_id": "unrelated"})
+    later = await _submit("buy", retry, tmp_path)
+    if status in (400, None):
+        assert row["status"] == "rejected" and row["voided"] is True
+        if status is not None:
+            assert result["reason"] == "order_rejected"
+        assert later["ok"]
+        assert "journal_gap" not in review_sources([], [row], [])["issues"]
+    else:
+        assert row["status"] == "pending" and result["reason"] == "outcome_unknown"
+        assert later["reason"] == "pending_order" and not retry.placed
+
+
+@pytest.mark.parametrize("pause", ["market", "dispatch"])
+async def test_parallel_workers_do_not_spend_the_same_snapshot_twice(tmp_path, pause):
+    ready, release = asyncio.Event(), asyncio.Event()
+
+    class Slow(_FillClient):
+        async def get_market(self, ticker):
+            if pause == "market":
+                ready.set()
+                await release.wait()
+            return await super().get_market(ticker)
+
+        async def place_order(self, **kw):
+            self.placed.append(kw)
+            if pause == "dispatch":
+                ready.set()
+                await release.wait()
+            return {"order_id": "slow"}
+
+    slow, fast = Slow({}), _FillClient({"order_id": "fast"})
+    task = asyncio.create_task(_submit("sell", slow, tmp_path))
+    try:
+        await asyncio.wait_for(ready.wait(), 2)
+        now = await _submit("buy", fast, tmp_path)
+    finally:
+        release.set()
+    earlier = await task
+    winner, loser = (now, earlier) if pause == "market" else (earlier, now)
+    assert winner["ok"] and not loser["ok"]
+    assert loser["reason"] in {"pending_order", "journal_changed"}
+    assert len(slow.placed) + len(fast.placed) == 1
+    assert json.loads((tmp_path / "j.jsonl").read_text())["order_id"] == winner["order_id"]
+
+
+async def test_duplicate_exchange_order_id_cannot_be_claimed_twice(tmp_path):
+    first = await _submit("buy", _FillClient({"order_id": "same"}), tmp_path)
+    second = await _submit("sell", _FillClient({"order_id": "same"}), tmp_path)
+    assert first["ok"] and not second["ok"] and second["reason"] == "outcome_unknown"
+    rows = [json.loads(line) for line in (tmp_path / "j.jsonl").read_text().splitlines()]
+    assert [row["order_id"] for row in rows] == ["same", None]
+    assert rows[1]["status"] == "pending"
+
+
+async def test_duplicate_request_is_refused_before_dispatch(tmp_path, monkeypatch):
+    import uuid
+
+    monkeypatch.setattr(uuid, "uuid4", lambda: "same-request")
+    client = _FillClient({"order_id": "first"})
+    assert (await _submit("sell", client, tmp_path))["ok"]
+    second = await _submit("buy", client, tmp_path)
+    assert not second["ok"] and len(client.placed) == 1
+
+
+async def test_restart_matches_an_archived_partial_by_exact_id(tmp_path):
+    from kalshi_toolbox.agent.journal import load_journal, write_journal
+    from kalshi_toolbox.agent.pending import resolve_pending
+
+    path = str(tmp_path / "j.jsonl")
+    result = await _submit("buy", _UnknownClient({}), tmp_path)
+    original = load_journal(path, strict=True)
+
+    class Receipts:
+        async def get_orders(self, **kw):
+            return {"orders": [], "cursor": ""}
+
+        async def get_historical_orders(self, **kw):
+            return {"orders": [{
+                "order_id": "late", "client_order_id": result["client_order_id"],
+                "ticker": "KXX-1", "book_side": "ask", "status": "canceled",
+                "fill_count_fp": "1.25", "initial_count_fp": "5.00", "remaining_count_fp": "0.00",
+                "no_price_dollars": "0.60", "yes_price_dollars": "0.40",
+                "expiration_time": "2033-05-18T03:33:20Z", "taker_fill_cost_dollars": "0.6250",
+                "maker_fill_cost_dollars": "0.0000",
+            }], "cursor": ""}
+
+    updated, changes = await resolve_pending(original, Receipts())
+    assert len(changes) == 1
+    assert updated[0]["order_id"] == "late" and updated[0]["count"] == 1.25
+    assert updated[0]["original_count"] == 5 and updated[0]["price"] == 0.5
+    write_journal(updated, path, expected=original)
+    assert (await _submit("buy", _FillClient({"order_id": "new"}), tmp_path))["ok"]
+    assert [row["order_id"] for row in load_journal(path)] == ["late", "new"]
+
+
+async def test_leave_concurrent_unrelated_append_intact(tmp_path):
+    from kalshi_toolbox.agent.journal import append_decision, load_journal, make_decision_record
+
+    path = str(tmp_path / "j.jsonl")
+    extra = make_decision_record("OTHER", "no", 1, 0.4, order_id="other")
+
+    class Concurrent(_FillClient):
+        async def place_order(self, **kw):
+            append_decision(extra, path)
+            return await super().place_order(**kw)
+
+    result = await _submit("sell", Concurrent({"order_id": "first"}), tmp_path)
+    assert result["ok"] and result["journaled"]
+    first, last = load_journal(path, strict=True)
+    assert first["order_id"] == "first" and last == extra
+
+
+async def test_no_dispatch_when_history_would_expose_a_private_intent(tmp_path):
+    import os
+
+    if os.name != "posix":
+        pytest.skip("POSIX permission bits")
+    path = tmp_path / "j.jsonl"
+    path.touch()
+    path.chmod(0o644)
+    client = _FillClient({"order_id": "first"})
+    result = await _submit("buy", client, tmp_path)
+    assert not result["ok"] and result["reason"] == "journal_not_private"
+    assert not client.placed and not path.read_text()
+
+
+async def test_invalid_order_fails_before_durable_intent(tmp_path):
+    client = _FillClient({"order_id": "first"})
+    result = await _submit("buy", client, tmp_path, type_="other")
+    assert not result["ok"] and not client.placed and not (tmp_path / "j.jsonl").exists()
+
+
+@pytest.mark.parametrize("data", [
+    '{"status":"pending","ticker":"ONE"}', '{"status":"broken"',
+    '{"client_order_id":"ambiguous","order_id":null}',
+    '{"order_id":"first","order_id":"second"}', '{}', '[]',
+])
+async def test_broken_history_does_not_allow_another_dispatch(data, tmp_path):
+    path = tmp_path / "j.jsonl"
+    path.write_text(data)
+    path.chmod(0o600)
+    client = _FillClient({"order_id": "later"})
+    res = await _submit("buy", client, tmp_path)
+    assert not res["ok"] and not client.placed and path.read_text() == data
 
 
 @pytest.mark.parametrize("content", ['{"blocks": [{"dimens', '[1, 2]', '"text"', ''])
@@ -620,3 +912,16 @@ def test_a_non_string_ticker_never_reaches_a_request_path():
     for bad in (None, 7, ["KXA"], b"KXA"):
         assert _normalize_ticker(bad) is None
     assert _normalize_ticker(" kxa-1 ") == "KXA-1"
+
+
+def test_method_gate_cannot_disappear_after_chdir(tmp_path, monkeypatch):
+    from kalshi_toolbox.agent.policy import save_policy
+
+    monkeypatch.setenv("KALSHI_RUNTIME_DIR", str(tmp_path / "private"))
+    save_policy({"blocks": [{"dimension": "method", "label": "baseline"}]})
+    monkeypatch.chdir(tmp_path)
+    result = asyncio.run(place_guarded_order(
+        _NoMarketClient(), ticker="DEMO", side="yes", count=1, price=0.5,
+        method="baseline", governor=_Governor()))
+    assert result["reason"] == "blocked_by_policy"
+    assert not (tmp_path / "data").exists()

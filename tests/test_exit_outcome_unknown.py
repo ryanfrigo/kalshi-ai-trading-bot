@@ -4,11 +4,11 @@ place_order raises KalshiOrderOutcomeUnknown when the POST may have landed but
 the order could not be found. The exit's client_order_id is then stored as a
 pending marker in exit_order_id, so new exits and settlement stay blocked
 exactly as for an unread exit order. Each pass looks it up by client_order_id:
-found -> its order_id is stored and reconciled as usual; absent after a full
-lookup -> cleared; lookup failure -> kept. Kalshi is faked; the DB is temp SQLite.
+found -> its order_id is stored and reconciled as usual. An absent result or
+failed lookup keeps the hold. Kalshi is faked and the DB is temp SQLite.
 """
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 import aiosqlite
@@ -36,7 +36,8 @@ class Exchange:
         return 10.0
 
     async def get_market(self, ticker):
-        return {"market": {"status": "finalized", "result": "yes"}}
+        return {"market": {"ticker": ticker, "status": "finalized", "result": "yes",
+                           "settlement_ts": datetime.now(timezone.utc).isoformat()}}
 
     async def close(self):
         pass
@@ -64,11 +65,13 @@ class Exchange:
 
 
 def _found(coid, oid="real-1", **extra):
-    return {"order_id": oid, "client_order_id": coid, "ticker": "UX-1", **extra}
+    return {"order_id": oid, "client_order_id": coid, "ticker": "UX-1",
+            "outcome_side": "no", "book_side": "ask", **extra}
 
 
 def _get_order(fill, status, oid="real-1"):
     return {"order": {"order_id": oid, "ticker": "UX-1", "status": status,
+                      "outcome_side": "no", "book_side": "ask", "client_order_id": "c-1",
                       "fill_count_fp": f"{fill:.2f}", "yes_price_dollars": "0.6000"}}
 
 
@@ -136,7 +139,7 @@ def _reconcile(tmp_path, ex, coid="c-1"):
 
 
 def test_found_exit_stores_order_id_and_books_its_fills(tmp_path):
-    ex = Exchange(pages=[{"orders": [_found("other")], "cursor": "1"},
+    ex = Exchange(pages=[{"orders": [_found("other", oid="other-order")], "cursor": "1"},
                          {"orders": [_found("c-1")], "cursor": ""}])
     ex.get_order = AsyncMock(return_value=_get_order(10, "executed"))
     result, row, logs = _reconcile(tmp_path, ex)
@@ -157,6 +160,53 @@ def test_found_resting_exit_is_tracked_by_its_order_id(tmp_path):
     assert logs == []
 
 
+def test_missing_journal_claim_does_not_hide_conflicting_exchange_identity(tmp_path):
+    ex = Exchange(pages=[{"orders": [_found("other")], "cursor": "1"},
+                         {"orders": [_found("c-1")], "cursor": ""}])
+    ex.get_order = AsyncMock(return_value=_get_order(10, "executed"))
+    result, row, logs = _reconcile(tmp_path, ex)
+    assert result == "unchanged" and not logs
+    assert row[2] == PENDING_EXIT_PREFIX + "c-1"
+    ex.get_order.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("listing", "receipt"), [
+    ({"ticker": "another"}, {}),
+    ({"subaccount_number": 2}, {}),
+    ({"outcome_side": "yes"}, {}),
+    ({"fill_count_fp": "7.00"}, {"fill_count_fp": "6.00"}),
+    ({"status": "executed", "fill_count_fp": "10.00"}, {"status": "canceled"}),
+    ({"status": "resting", "initial_count_fp": "2.00"}, {"fill_count_fp": "7.00"}),
+    ({"initial_count_fp": "10.00"}, {"initial_count_fp": "11.00"}),
+    ({"fill_count_fp": "0.00", "remaining_count_fp": "5.00"}, {}),
+    ({"status": "executed", "fill_count_fp": "10.00", "remaining_count_fp": "5.00"}, {}),
+    ({"status": "unknown"}, {}),
+    ({"no_price_dollars": "0.90"}, {}),
+    ({}, {"client_order_id": "unrelated"}),
+    ({}, {"order_id": "wrong-order"}),
+    ({}, {"ticker": "unrelated"}),
+    ({}, {"fill_count_fp": "11.00"}),
+    ({}, {"fill_count_fp": None}),
+])
+def test_ambiguous_detail_keeps_original_request_until_both_reads_agree(tmp_path, listing, receipt):
+    ex = Exchange(pages=[{"orders": [_found("c-1", **listing)], "cursor": ""}])
+    reply = _get_order(10, "executed")
+    reply["order"].update(receipt)
+    ex.get_order = AsyncMock(return_value=reply)
+    result, row, logs = _reconcile(tmp_path, ex)
+    assert result == "unchanged"
+    assert row == ("open", 10, PENDING_EXIT_PREFIX + "c-1", None, 1)
+    assert not logs
+
+
+def test_network_error_after_lookup_does_not_discard_the_pending_request(tmp_path):
+    ex = Exchange(pages=[{"orders": [_found("c-1")], "cursor": ""}])
+    ex.get_order = AsyncMock(side_effect=RuntimeError("offline"))
+    result, row, logs = _reconcile(tmp_path, ex)
+    assert result == "unchanged" and not logs
+    assert row == ("open", 10, PENDING_EXIT_PREFIX + "c-1", None, 1)
+
+
 def test_exit_found_only_in_historical_orders_is_tracked(tmp_path):
     ex = Exchange(history=[{"orders": [_found("c-1")], "cursor": ""}])
     ex.get_order = AsyncMock(return_value=_get_order(4, "canceled"))
@@ -166,7 +216,7 @@ def test_exit_found_only_in_historical_orders_is_tracked(tmp_path):
     assert len(logs) == 1 and logs[0].quantity == 4
 
 
-def test_exit_absent_after_full_lookup_clears_pending_and_allows_a_new_exit(tmp_path):
+def test_exit_absent_after_full_lookup_remains_pending_and_blocks_a_new_exit(tmp_path):
     ex = Exchange(pages=[{"orders": [_found("other")], "cursor": "1"},
                          {"orders": [], "cursor": ""}],
                   history=[{"orders": [], "cursor": "1"}, {"orders": [], "cursor": ""}])
@@ -180,10 +230,10 @@ def test_exit_absent_after_full_lookup_clears_pending_and_allows_a_new_exit(tmp_
         await place_sell_limit_order(pos, 0.60, db, ex, live=True)
         return result, row, await db.get_all_trade_logs()
     result, row, logs = asyncio.run(go())
-    assert result == "cleared"
-    assert row[:4] == ("open", 10, None, None)
+    assert ex.sent == []
+    assert result == "unchanged"
+    assert row == ("open", 10, PENDING_EXIT_PREFIX + "c-1", None, 1)
     assert logs == []
-    assert len(ex.sent) == 1  # the new exit went out
     assert ex.history_reads == [("UX-1", None), ("UX-1", "1")]
 
 
@@ -263,8 +313,8 @@ def test_resolving_the_marker_resets_read_failures(tmp_path):
     assert after_fail == ("open", 10, "real-1", 0.0, 1)
 
 
-def test_read_failure_right_after_resolving_counts_from_zero(tmp_path):
-    # resolved, then the real order's first read (same pass) fails: 1 failure, not 3
+def test_lookup_alone_cannot_reset_read_failures(tmp_path):
+    # The detail read failed, so the original request still needs evidence.
     ex = Exchange(pages=[{"orders": [_found("c-1")], "cursor": ""}])
     ex.get_order = AsyncMock(side_effect=RuntimeError("HTTP 503"))
 
@@ -275,4 +325,4 @@ def test_read_failure_right_after_resolving_counts_from_zero(tmp_path):
         return result, await _row(db), await db.get_all_trade_logs()
     result, row, logs = asyncio.run(go())
     assert result == "unchanged" and logs == []
-    assert row == ("open", 10, "real-1", 0.0, 1)
+    assert row == ("open", 10, PENDING_EXIT_PREFIX + "c-1", None, 3)

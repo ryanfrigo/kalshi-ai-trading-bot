@@ -53,6 +53,7 @@ def demo_days(seed: int = 6, n_days: int = 30, n_markets: int = 80
             yes_bid, yes_ask = round(mid - 0.01, 2), round(mid + 0.01, 2)
             rows.append({
                 "ts": now.isoformat(), "ticker": m["ticker"], "cat": m["cat"],
+                "event_ticker": m["ticker"],  # Distinct generated outcome per market.
                 "yes_bid": yes_bid, "yes_ask": yes_ask,
                 "no_bid": round(1 - yes_ask, 2), "no_ask": round(1 - yes_bid, 2),
                 "last": mid, "vol24": float(m["volume"] // 10), "vol": float(m["volume"]),

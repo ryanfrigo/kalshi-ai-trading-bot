@@ -1,0 +1,103 @@
+"""Write ahead for guarded orders sharing one local decision journal.
+
+No network calls, no retries and no lock held while waiting for the exchange.
+This only detects competing writers using this journal. It cannot reserve funds
+across different ledgers, processes that ignore the lock, or a manual account.
+"""
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from kalshi_toolbox.agent.journal import DEFAULT_JOURNAL_PATH, is_pending, is_rejection
+from kalshi_toolbox.risk.risk_governor import runtime_file
+from kalshi_toolbox.utils.order_evidence import identifier, requested_direction
+from kalshi_toolbox.utils.records import (
+    RecordError, append_locked, read_records, replace_records, same_records, writer_lock,
+)
+
+
+class SubmissionHold(RecordError):
+    """Fixed refusal code, safe to surface without the underlying private data."""
+
+
+def _check_permissions(path: Path) -> None:
+    if os.name == "posix" and path.exists():
+        info = path.lstat()
+        if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise SubmissionHold("journal_not_private")
+
+
+def _ids(rows: list[dict], key: str) -> set[str]:
+    values = [identifier(row[key]) for row in rows if row.get(key) is not None]
+    if len(set(values)) != len(values):
+        raise SubmissionHold("journal_conflict")
+    return set(values)
+
+
+@dataclass(frozen=True)
+class SubmissionJournal:
+    path: Path
+    before: list[dict]
+
+    @classmethod
+    def snapshot(cls, custom_path: str | None) -> "SubmissionJournal":
+        """Take a strict baseline before any asynchronous balance or position read."""
+        path = runtime_file(DEFAULT_JOURNAL_PATH, custom_path).absolute()
+        _check_permissions(path)
+        rows = read_records(path)
+        for row in rows:
+            if is_pending(row) or row.get("order_outcome") == "outcome_unknown":
+                raise SubmissionHold("pending_order")
+            identifier(row.get("ticker"))
+            requested_direction(row)
+            if is_rejection(row):
+                continue
+            if row.get("status") == "rejected" or row.get("order_outcome") == "rejected":
+                raise SubmissionHold("journal_conflict")
+            if not row.get("order_id"):
+                raise SubmissionHold("journal_conflict")
+        _ids(rows, "client_order_id")
+        _ids(rows, "order_id")
+        return cls(path, rows)
+
+    def reserve(self, pending: dict, *, policy_check: Callable[[], bool] | None = None) -> None:
+        """Sync the exact intent before allowing one attempt. A crash leaves a hold."""
+        coid = identifier(pending["client_order_id"])
+        if not is_pending(pending) or coid in _ids(self.before, "client_order_id"):
+            raise SubmissionHold("journal_conflict")
+        with writer_lock(self.path):
+            _check_permissions(self.path)
+            if not same_records(read_records(self.path), self.before):
+                raise SubmissionHold("journal_changed")
+            if policy_check is not None and not policy_check():
+                raise SubmissionHold("policy_changed")
+            append_locked(self.path, [pending])
+
+    def finish(self, pending: dict, order_id: str | None, *, reduce_only_ioc: bool = False) -> None:
+        """Bind an acknowledgement, or mark a definitive rejection without a fill."""
+        _check_permissions(self.path)
+        rows = read_records(self.path)
+        coid = pending["client_order_id"]
+        matches = [i for i, row in enumerate(rows) if row.get("client_order_id") == coid]
+        if len(matches) != 1 or not same_records([rows[matches[0]]], [pending]):
+            raise SubmissionHold("journal_conflict")
+        _ids(rows, "client_order_id")
+        orders = _ids(rows, "order_id")
+        if order_id is None:
+            updated = dict(pending, status="rejected", order_outcome="rejected", voided=True,
+                           voided_reason="order rejected")
+        else:
+            if identifier(order_id) in orders:
+                raise SubmissionHold("journal_conflict")
+            updated = {k: v for k, v in pending.items() if k not in ("status", "order_outcome")}
+            updated["order_id"] = order_id
+            if reduce_only_ioc:
+                if (reduce_only_ioc is not True or pending.get("action") != "sell"
+                        or "expiration_ts" in pending):
+                    raise SubmissionHold("journal_conflict")
+                updated["reduce_only_ioc"] = True
+        after = rows.copy()
+        after[matches[0]] = updated
+        replace_records(self.path, after, expected=rows)

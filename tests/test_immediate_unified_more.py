@@ -29,6 +29,7 @@ from tests.test_strategies_unified_immediate import (  # noqa: F401  (fixtures)
     FakeKalshi,
     alloc,
     db,
+    fake_order_mode,
     legacy_market,
     make_opp,
     make_system,
@@ -147,16 +148,24 @@ def test_allocation_refuses_no_at_or_above_own_estimate(db):
     assert result["failed_executions"] == 1
 
 
-def test_allocation_buys_no_below_own_estimate(db):
+@pytest.mark.parametrize("book,market,predicted", [
+    ((0.20, 0.30, 0.60, 0.65), 0.60, 0.30),  # five points on NO
+    ((0.40, 0.59, 0.41, 0.60), 0.40, 0.60),  # one point on YES
+    ((0.41, 0.44, 0.56, 0.59), 0.60, 0.41),  # 1 - .41 rounds above .59
+])
+def test_allocation_refuses_small_or_float_only_edges(db, book, market, predicted):
     with Captured() as cap:
-        allocate(db, FakeKalshi(v2_market(0.20, 0.30, 0.60, 0.65)), make_opp(0.60, 0.30))
-    assert (cap.position.side, cap.position.entry_price) == ("NO", 0.65)
+        allocate(db, FakeKalshi(v2_market(*book)), make_opp(market, predicted))
+    cap.execute.assert_not_awaited()
 
 
-def test_allocation_buys_yes_one_cent_below_own_estimate(db):
-    with Captured() as cap:
-        allocate(db, FakeKalshi(v2_market(0.40, 0.59, 0.41, 0.60)), make_opp(0.40, 0.60))
-    assert (cap.position.side, cap.position.entry_price) == ("YES", 0.59)
+@pytest.mark.parametrize("side,prob,ask", [("NO", 0.41, 0.49), ("YES", 0.60, 0.50)])
+def test_both_portfolio_paths_accept_exactly_ten_points(side, prob, ask):
+    from kalshi_toolbox.strategies.portfolio.immediate import clears_live_edge
+
+    assert clears_live_edge(prob, side, ask)
+    assert not clears_live_edge(prob, side, ask + 0.0001)
+    assert not clears_live_edge(float("nan"), side, ask)
 
 
 def test_allocation_refuses_a_nan_estimate(db):
@@ -177,11 +186,11 @@ def test_allocation_refuses_a_market_that_is_not_open(db, status):
 
 
 @pytest.mark.parametrize("status", ["active", "open"])
-def test_allocation_trades_an_open_market(db, status):
+def test_allocation_trades_an_open_market(db, fake_order_mode, status):
     with Captured() as cap:
         result = allocate(db, FakeKalshi(v2_market(0.40, 0.41, 0.59, 0.60, status=status)), make_opp(0.40, 0.60))
     assert result["successful_executions"] == 1
-    assert result["total_capital_used"] == pytest.approx(10.0)
+    assert result["total_capital_used"] == pytest.approx(24 * 0.41)
     assert cap.position.quantity == 24
 
 
@@ -236,17 +245,17 @@ def test_allocation_allotment_below_one_contract_trades_nothing(db):
     assert cap.execute.await_count == 0
 
 
-def test_allocation_row_that_cannot_be_added_is_not_executed(db):
+def test_allocation_row_that_cannot_be_added_is_not_executed(db, fake_order_mode):
     db.add_position = AsyncMock(return_value=None)
     with Captured() as cap:
         allocate(db, FakeKalshi(v2_market(0.40, 0.50, 0.50, 0.60)), make_opp(0.40, 0.70))
     assert cap.execute.await_count == 0
 
 
-def test_allocation_counts_a_failed_execution(db):
+def test_allocation_counts_a_failed_execution(db, fake_order_mode):
     with Captured(execute_result=False):
         result = allocate(db, FakeKalshi(v2_market(0.40, 0.50, 0.50, 0.60)), make_opp(0.40, 0.70))
-    assert result == {"positions_created": 0, "total_capital_used": 0.0,
+    assert result == {"positions_created": 0, "previews_recorded": 0, "total_capital_used": 0.0,
                       "successful_executions": 0, "failed_executions": 1}
 
 
@@ -270,7 +279,7 @@ class EventKalshi(FakeKalshi):
 
     async def get_positions(self, ticker=None, **kw):
         if ticker is None:
-            return {"event_positions": self.events}
+            return {"event_positions": self.events, "market_positions": []}
         return await super().get_positions(ticker=ticker, **kw)
 
 
@@ -283,19 +292,45 @@ def test_immediate_sizes_from_cash_plus_positions(db):
     assert cap.position.quantity == 146  # 3% of $2,000 at $0.41
 
 
-def test_junk_exposure_row_falls_back_to_the_capital_it_was_given(db):
+def test_junk_exposure_row_refuses_to_size_from_a_fallback(db):
     kalshi = EventKalshi(legacy_market(40, 60), [{"event_exposure_dollars": "junk"}])
     with Captured() as cap:
         immediate(db, kalshi, capital=500)
-    assert cap.position.quantity == 36  # 3% of $500 at $0.41
+    cap.execute.assert_not_awaited()
 
 
-def test_unreadable_balance_falls_back_to_the_capital_it_was_given(db):
+def test_unreadable_balance_refuses_to_size_from_a_fallback(db):
     kalshi = FakeKalshi(legacy_market(40, 60))
     kalshi.get_balance = AsyncMock(side_effect=RuntimeError("503"))
     with Captured() as cap:
         immediate(db, kalshi, capital=500)
-    assert cap.position.quantity == 36
+    cap.execute.assert_not_awaited()
+
+
+@pytest.mark.parametrize("balance", [
+    {"balance": 120_000},
+    {"balance": 120_000, "portfolio_value": -1},
+    {"balance": 120_000, "portfolio_value": 0, "balance_dollars": "100.00"},
+    {"balance": 0, "portfolio_value": 120_000},
+])
+def test_immediate_rejects_invalid_or_unfunded_balance(db, balance):
+    kalshi = FakeKalshi(legacy_market(40, 60))
+    kalshi.get_balance = AsyncMock(return_value=balance)
+    with Captured() as cap:
+        immediate(db, kalshi, capital=10_000)
+    cap.execute.assert_not_awaited()
+
+
+def test_immediate_checks_all_pages_of_event_exposure(db):
+    kalshi = FakeKalshi(legacy_market(40, 60))
+    kalshi.get_positions = AsyncMock(side_effect=[
+        {"market_positions": [], "event_positions": [], "cursor": "next"},
+        {"market_positions": [], "event_positions": [{"event_exposure_dollars": "bad"}]},
+    ])
+    with Captured() as cap:
+        immediate(db, kalshi, capital=10_000)
+    cap.execute.assert_not_awaited()
+    assert kalshi.get_positions.await_args.kwargs["cursor"] == "next"
 
 
 def test_immediate_shrinks_to_the_first_size_the_limits_allow(db):
@@ -346,14 +381,14 @@ def test_immediate_cap_below_one_contract_trades_nothing(db):
     assert cap.execute.await_count == 0
 
 
-def test_immediate_row_that_cannot_be_added_is_not_executed(db):
+def test_immediate_row_that_cannot_be_added_is_not_executed(db, fake_order_mode):
     db.add_position = AsyncMock(return_value=None)
     with Captured() as cap:
         immediate(db, FakeKalshi(legacy_market(40, 60)))
     assert cap.execute.await_count == 0
 
 
-def test_failed_immediate_execution_leaves_the_row_open(db):
+def test_failed_immediate_execution_leaves_the_row_open(db, fake_order_mode):
     with Captured(execute_result=False) as cap:
         immediate(db, FakeKalshi(legacy_market(40, 60)))
     assert cap.execute.await_count == 1
@@ -415,6 +450,8 @@ def test_prediction_reads_json_inside_prose():
     '{"probability": 1.5, "confidence": 0.6}',
     '{"probability": 0.7, "confidence": -0.1}',
     '{"probability": "0.7", "confidence": 0.6}',
+    '{"probability": 0.7, "probability": 0.9, "confidence": 0.6}',
+    '{"probability": 0.7, "confidence": 0.6} {"probability": 0.8, "confidence": 0.7}',
     '{"confidence": 0.6}',
 ])
 def test_prediction_refuses_a_missing_or_invalid_answer(text):
@@ -483,9 +520,11 @@ def test_discovery_no_opportunity_keeps_negative_edge():
     assert o.time_to_expiry == 30.0  # no expiry on the market
 
 
-def test_discovery_floors_a_past_expiry():
-    opps, _ = discover([mkt(expiration_ts=1)], FakeKalshi(v2_market(0.39, 0.41, 0.59, 0.61)))
-    assert opps[0].time_to_expiry == 0.1
+@pytest.mark.parametrize("expiry", [0, 1, float("nan"), float("inf")])
+def test_discovery_rejects_invalid_or_past_expiry_before_paying_for_ai(expiry):
+    opps, fast = discover([mkt(expiration_ts=expiry)], FakeKalshi(v2_market(0.39, 0.41, 0.59, 0.61)))
+    assert opps == []
+    fast.assert_not_awaited()
 
 
 def test_discovery_error_on_one_market_does_not_stop_the_next():
@@ -687,9 +726,18 @@ def test_directional_error_is_empty(db):
         assert run(s._execute_directional_trading_strategy(["m"])) == "EMPTY"
 
 
+def test_failed_optimizer_restores_the_preexisting_capital(db):
+    s, _ = directional_system(db)
+    s.portfolio_optimizer.optimize_portfolio = AsyncMock(side_effect=RuntimeError("aborted"))
+    with patch(f"{UTS}.create_market_opportunities_from_markets", AsyncMock(return_value=["opp"])):
+        assert run(s._execute_directional_trading_strategy(["m"])) == "EMPTY"
+    assert s.portfolio_optimizer.total_capital == 999.0
+    s._execute_portfolio_allocations.assert_not_called()
+
+
 # ------------------------------------------------- unified: reporting
 
-def test_compile_weights_and_counts(db):
+def test_plan_keeps_profit_dollars_separate_from_returns(db):
     s = make_system(db, FakeKalshi(None))
     s.total_capital = 100.0
     a = alloc()
@@ -699,8 +747,10 @@ def test_compile_weights_and_counts(db):
                                    {"arbitrage_trades": 1, "arbitrage_exposure": 10.0, "arbitrage_profit": 0.0})
     assert r.total_capital_used == 50.0
     assert r.capital_efficiency == pytest.approx(0.5)
-    assert r.portfolio_expected_return == pytest.approx(0.2 * 0.4 + 0.6 * 0.2)
-    assert r.expected_annual_return == pytest.approx(r.portfolio_expected_return * 365 / 30)
+    assert r.market_making_expected_profit == 0.4
+    assert r.directional_expected_return == 0.2
+    assert r.portfolio_expected_return is None
+    assert r.expected_annual_return is None
     assert r.total_positions == 2 + 1 + 1
 
 

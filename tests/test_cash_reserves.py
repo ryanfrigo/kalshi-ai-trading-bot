@@ -114,10 +114,17 @@ async def test_balance_is_read_as_cents():
 
 
 @pytest.mark.asyncio
-async def test_balance_dollars_field_is_not_used():
-    # Kalshi's balance endpoint is cents; a *_dollars key must not be mistaken for it.
+async def test_conflicting_dollar_and_cent_fields_do_not_authorize_spending():
     m = mgr(FakeClient(balance={"balance": 500, "balance_dollars": "999.00"}))
-    assert await m._get_available_cash() == pytest.approx(5.0)
+    assert await m._get_available_cash() == 0
+    assert not (await m.check_cash_reserves(1.0)).can_trade
+
+
+async def test_cash_value_uses_official_mark_instead_of_cost_basis():
+    m = mgr(FakeClient(balance={"balance_dollars": "5.0099", "portfolio_value_dollars": "2.950009"},
+                       positions={"market_positions": [{"position_fp": "10", "market_exposure_dollars": "7.10"}]}))
+    assert await m._get_portfolio_value() == pytest.approx(7.95)
+    assert await m._get_available_cash() == 5
 
 
 # ------------------------------------------------------------- fail closed
@@ -448,7 +455,7 @@ async def test_big_book_small_cash_trips_emergency_tier():
 # ------------------------------------------------- NaN / negative trade value
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf, -500.0, -0.01, 0.0, "abc", [1]])
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf, -500.0, -0.01, 0.0, "abc", [1], True])
 async def test_invalid_trade_value_is_refused(bad):
     c = FakeClient(balance=1_000_000)
     r = await mgr(c).check_cash_reserves(bad, portfolio_value=10_000.0)

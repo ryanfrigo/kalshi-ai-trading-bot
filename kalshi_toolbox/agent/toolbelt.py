@@ -13,10 +13,23 @@ import logging
 import math
 import re
 import uuid
-from pathlib import Path
+from decimal import Decimal
+from functools import partial
 from typing import Any, Dict, Optional, Tuple
 
-from kalshi_toolbox.clients.kalshi_client import KalshiOrderOutcomeUnknown
+from kalshi_toolbox.agent.journal import SUBMISSION_ROUTES, make_decision_record, mark_outcome_unknown
+from kalshi_toolbox.agent.submissions import SubmissionHold, SubmissionJournal
+from kalshi_toolbox.clients.kalshi_client import (
+    KalshiOrderBlocked, build_order_v2_payload, order_definitely_rejected,
+)
+from kalshi_toolbox.utils.direct_receipts import verify_acknowledgement
+from kalshi_toolbox.risk.risk_governor import runtime_file
+from kalshi_toolbox.utils.balances import (
+    amount_cents, balance_cents, fixed_amount, fixed_count, signed_count,
+)
+from kalshi_toolbox.utils.fees import affordable_contracts
+from kalshi_toolbox.utils.records import RecordError
+from kalshi_toolbox.utils.pagination import PageLimitReached, fetch_all_pages, iter_pages
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +47,17 @@ def _normalize_ticker(ticker) -> Optional[str]:
     return t if _TICKER_RE.fullmatch(t) else None
 
 
+def _limit_cents(price) -> int | None:
+    """Never silently move an explicit buy or sell limit to a different tick."""
+    if isinstance(price, bool) or not isinstance(price, (int, float, Decimal)):
+        return None
+    raw = Decimal(str(price))
+    if not raw.is_finite() or not 0 < raw < 1:
+        return None
+    cents = raw * 100
+    return int(cents) if cents == int(cents) else None
+
+
 def cap_count(
     count: int,
     price_cents: int,
@@ -49,20 +73,27 @@ def cap_count(
 
     Returns (allowed_count, reason). reason is "" when nothing was capped.
     """
-    n = int(count)
+    if type(count) is not int or count <= 0:
+        return 0, "invalid count"
+    n = count
     reasons = []
-    if price_cents <= 0:
+    if type(price_cents) is not int or not 1 <= price_cents <= 99:
         return 0, "invalid price"
 
-    max_by_pos = max(0, int(equity_cents * max_position_pct) - committed_cents) // price_cents
+    if (type(max_position_pct) not in (int, float) or not 0 < max_position_pct <= 1
+            or type(equity_cents) is not int or equity_cents < 0
+            or type(committed_cents) is not int or committed_cents < 0):
+        return 0, "invalid position cap or exposure"
+    cap = int(equity_cents * Decimal(str(max_position_pct)))
+    max_by_pos = max(0, cap - committed_cents) // price_cents
     if n > max_by_pos:
         n = max_by_pos
         reasons.append(f"position cap {max_position_pct:.0%}")
 
-    max_by_cash = cash_cents // price_cents
+    max_by_cash = affordable_contracts(cash_cents, price_cents)
     if n > max_by_cash:
         n = max_by_cash
-        reasons.append("cash")
+        reasons.append("cash including estimated fee")
 
     return max(0, n), "; ".join(reasons)
 
@@ -70,62 +101,113 @@ def cap_count(
 _EXPOSURE_MAX_PAGES = 20
 
 
-def _contracts(row: Dict[str, Any], fp_key: str, legacy_key: str) -> float:
-    """Contract count of ``row``: the v2 ``*_fp`` field, else the legacy int field.
-    Raises ValueError if neither is present and finite, so the caller fails closed."""
-    for key in (fp_key, legacy_key):
-        v = row.get(key)
-        if v is None or v == "" or isinstance(v, bool):
-            continue
-        try:
-            n = float(v)
-        except (TypeError, ValueError):
-            raise ValueError(f"unparseable {key}={v!r}")
-        if not math.isfinite(n):
-            raise ValueError(f"non-finite {key}={v!r}")
-        return abs(n)
-    raise ValueError(f"no {fp_key}/{legacy_key} on row for {row.get('ticker')}")
+def _contracts(row: Dict[str, Any], fp_key: str, legacy_key: str) -> Decimal:
+    """Trust the legacy count only if the fixed-point field was absent."""
+    raw = str(row.get(fp_key, row.get(legacy_key)))
+    if fp_key == "position_fp":
+        return abs(signed_count(raw))
+    return fixed_count(raw)
 
 
-def _fill_count(order: Dict[str, Any]) -> Optional[float]:
-    """fill_count_fp, else legacy fill_count; None if unreadable. Never raises:
-    the order is already placed, so the result must still carry its order_id."""
+def _journal_refusal(error: Exception) -> dict:
+    code = str(error) if isinstance(error, SubmissionHold) else "journal_unavailable"
+    return {"ok": False, "reason": code, "journaled": False}
+
+
+def _acknowledged_order(resp: dict, request: dict) -> tuple[str, float | None]:
+    """An exact direct acknowledgement can identify an order without proving a fill."""
+    reduced = resp.get("reduce_only_ioc") is True and request["action"] == "sell"
+    evidence = verify_acknowledgement(resp, build_order_v2_payload(**request, reduce_only=reduced))
+    return evidence.order_id, float(evidence.filled) if evidence.filled is not None else None
+
+
+async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
+                            decision: dict, result: dict, *, policy_check=None) -> dict:
+    """Persist intent before one dispatch. Cancellation deliberately leaves it pending."""
+    coid = request["client_order_id"]
     try:
-        return _contracts(order, "fill_count_fp", "fill_count")
-    except ValueError:
-        return None
+        build_order_v2_payload(**request)  # Pure validation before recording a possible submission.
+    except (ValueError, TypeError, OverflowError):
+        return {"ok": False, "reason": "invalid_order", "journaled": False}
+    pending = mark_outcome_unknown(decision, coid)
+    pending["order_type"] = request["type_"]
+    if "expiration_ts" in request:
+        pending["expiration_ts"] = request["expiration_ts"]
+    try:
+        journal.reserve(pending, policy_check=policy_check)
+    except Exception as exc:
+        return _journal_refusal(exc)
 
+    unknown = dict(result, ok=False, reason="outcome_unknown", client_order_id=coid, journaled=True)
+    try:
+        response = await client.place_order(**request)
+    except Exception as exc:
+        if not order_definitely_rejected(exc):
+            return unknown
+        try:
+            journal.finish(pending, None)
+        except Exception:
+            return unknown
+        if isinstance(exc, KalshiOrderBlocked):
+            # Keep the typed risk veto without exposing a private halt note or balance.
+            codes = ("RISK_HALT: MANUAL_HALT", "RISK_HALT", "RISK_GATE_UNAVAILABLE", "POSITION_CAP")
+            code = next((c for c in codes if str(exc).startswith(c)), "ORDER_BLOCKED")
+            raise KalshiOrderBlocked(code) from None
+        return dict(unknown, reason="order_rejected")
 
-async def _sum_pages(fetch, list_key: str, ticker: str, fp_key: str, legacy_key: str) -> float:
-    """Sum contracts on ``ticker`` across every page of ``fetch``. Raises on a bad
-    list shape, a malformed row, an unreadable count, or more than
-    _EXPOSURE_MAX_PAGES pages."""
-    total, cursor = 0.0, None
-    for _ in range(_EXPOSURE_MAX_PAGES):
-        resp = await (fetch(ticker=ticker, cursor=cursor) if cursor else fetch(ticker=ticker))
-        rows = resp.get(list_key) if isinstance(resp, dict) else None
-        if not isinstance(rows, list):
-            raise ValueError(f"{list_key} missing or not a list")
-        for r in rows:
-            if not isinstance(r, dict) or not isinstance(r.get("ticker"), str) or not r["ticker"]:
-                raise ValueError(f"malformed row in {list_key}")
-        total += sum(_contracts(r, fp_key, legacy_key)
-                     for r in rows if r.get("ticker") == ticker)
-        cursor = resp.get("cursor")
-        if not cursor:
-            return total
-    raise ValueError(f"more than {_EXPOSURE_MAX_PAGES} pages of {list_key}")
+    try:
+        oid, filled = _acknowledged_order(response, request)
+    except Exception:
+        return unknown
+    try:
+        journal.finish(pending, oid, reduce_only_ioc=response.get("reduce_only_ioc") is True)
+    except SubmissionHold:
+        return unknown
+    except Exception:
+        logger.warning("Could not confirm the local acknowledgement. Reconcile before any retry.")
+        return dict(
+            result, order_id=oid, fill_count=filled, journaled=False, client_order_id=coid,
+            warning="Order acknowledged. Journal update failed. Check the exchange and do not resend.",
+        )
+    return dict(result, order_id=oid, fill_count=filled, journaled=True)
 
 
 async def _committed_cents(kalshi_client, ticker: str, price_cents: int) -> int:
-    """Cost already tied up in ``ticker`` (held + resting), valued at ``price_cents``.
-    Raises if either read fails or is unreadable, so the caller can fail closed."""
-    held = await _sum_pages(kalshi_client.get_positions, "market_positions", ticker,
-                            "position_fp", "position")
-    resting = await _sum_pages(
-        lambda **kw: kalshi_client.get_orders(status="resting", **kw),
-        "orders", ticker, "remaining_count_fp", "remaining_count")
-    return int(round((held + resting) * price_cents))
+    """A cheaper new order must never discount existing commitments.
+
+    Use the larger of the proposed price and the actual basis or resting
+    limit. Count the full contract face when the cost is unavailable.
+    Include both sides and never net a resting exit against a holding.
+    """
+    from kalshi_toolbox.jobs.execute import _order_outcome
+
+    options = dict(ticker=ticker, page_size=None, max_pages=_EXPOSURE_MAX_PAGES)
+    held = await fetch_all_pages(kalshi_client.get_positions, "market_positions", **options)
+    resting = await fetch_all_pages(kalshi_client.get_orders, "orders", status="resting", **options)
+    total = Decimal(0)
+    for is_order, rows in [(False, held), (True, resting)]:
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("ticker"), str) or not row["ticker"].strip():
+                raise ValueError("unidentified exposure")
+            if row["ticker"] != ticker:
+                continue
+            if is_order:
+                size = _contracts(row, "remaining_count_fp", "remaining_count")
+                if not size:
+                    raise ValueError("zero resting quantity")
+                outcome = _order_outcome(row)
+                field = f"{outcome}_price_dollars"
+                limit = Decimal(str(row[field])) if field in row else Decimal(1)
+                if not limit.is_finite() or not 0 < limit <= 1:
+                    raise ValueError("invalid resting price")
+                cost = size * limit
+            else:
+                size = _contracts(row, "position_fp", "position")
+                cost = Decimal(str(row.get("market_exposure_dollars", size)))
+                if not cost.is_finite() or not 0 <= cost <= size:
+                    raise ValueError("invalid held cost basis")
+            total += max(cost * 100, size * price_cents)
+    return math.ceil(total)
 
 
 async def account_brief(kalshi_client, governor=None) -> Dict[str, Any]:
@@ -133,87 +215,107 @@ async def account_brief(kalshi_client, governor=None) -> Dict[str, Any]:
     resting orders. Read-only. ``read_errors`` names reads this noticed failed, came back
     malformed or were cut short. It holds tickers, so don't publish it as is. An empty
     list isn't proof of completeness: it only means none of these checks tripped."""
-    from kalshi_toolbox.risk.risk_governor import RiskGovernor, equity_cents_from_balance
+    from kalshi_toolbox.risk.risk_governor import RiskGovernor
 
     gov = governor or RiskGovernor(kalshi_client=kalshi_client)
 
-    bal = await kalshi_client.get_balance()
-    cash = int(bal.get("balance", 0) or 0)
-    pv = int(bal.get("portfolio_value", 0) or 0)
-    # One balance reply for both, so read_errors describes what the governor computed from.
-    decision = await gov.check(current_equity_cents=equity_cents_from_balance(bal))
-
     read_errors = []
-    if bal.get("balance") is None or bal.get("portfolio_value") is None:
-        read_errors.append("balance")
-    positions = []
-    cursor = None
-    for _ in range(30):
-        params = {"limit": 200}
-        if cursor:
-            params["cursor"] = cursor
-        resp = await kalshi_client._make_authenticated_request(
-            "GET", "/trade-api/v2/portfolio/positions", params=params)
-        rows = resp.get("market_positions")
-        if not isinstance(rows, list):
-            read_errors.append("positions: no list")
-            rows = []
-        for mp in rows:
-            if not isinstance(mp, dict):
-                read_errors.append("positions: bad row")
-                continue
-            try:
-                if isinstance(mp["position_fp"], bool):
-                    raise ValueError(mp["position_fp"])
-                fp = float(mp["position_fp"])
-                if not math.isfinite(fp):
-                    raise ValueError(fp)
-            except (KeyError, TypeError, ValueError, OverflowError):
-                read_errors.append(f"position {mp.get('ticker')}")
-                continue
-            if abs(fp) > 0.0001:
-                positions.append({
-                    "ticker": mp.get("ticker"),
-                    "side": "YES" if fp > 0 else "NO",
-                    "count": int(round(abs(fp))),
-                    "exposure": float(mp.get("market_exposure_dollars", 0) or 0),
-                    "traded": float(mp.get("total_traded_dollars", 0) or 0),
-                })
-        cursor = resp.get("cursor")
-        if not cursor:
-            break
-    else:
-        read_errors.append("positions: page cap")
-
     try:
-        resp = await kalshi_client.get_orders(status="resting")
-        orders = resp.get("orders")
-        if not isinstance(orders, list):
-            raise ValueError("no orders list")
-        if resp.get("cursor"):
-            read_errors.append("resting_orders: first page only")
+        cash, pv = balance_cents(await kalshi_client.get_balance())
     except Exception:
-        orders = []
+        cash = pv = 0
+        read_errors.append("balance")
+    # The governor interprets zero as unavailable and preserves its baseline.
+    # Retain null in the human-facing result when the balance read failed.
+    decision = await gov.check(current_equity_cents=cash + pv)
+
+    async def position_page(**params):
+        response = await kalshi_client.get_positions(**params)
+        if not isinstance(response, dict):
+            raise ValueError
+        if not isinstance(response.get("market_positions"), list):
+            read_errors.append("positions: no list")
+            return {**response, "market_positions": []}
+        return response
+
+    def position_money(row, key):
+        try:
+            return float(fixed_amount(str(row[key])))
+        except (KeyError, ValueError):
+            read_errors.append("position: unreadable dollar field")
+            return None
+
+    positions, tickers = [], set()
+    try:
+        async for rows in iter_pages(position_page, "market_positions", max_pages=30):
+            for mp in rows:
+                if not isinstance(mp, dict):
+                    read_errors.append("positions: bad row")
+                    continue
+                ticker = mp.get("ticker")
+                if not isinstance(ticker, str) or not ticker.strip() or ticker in tickers:
+                    read_errors.append("positions: missing or duplicate ticker")
+                    continue
+                tickers.add(ticker)
+                try:
+                    fp = signed_count(str(mp["position_fp"]))
+                except (KeyError, ValueError):
+                    read_errors.append(f"position {ticker}")
+                    continue
+                if fp:
+                    positions.append({
+                        "ticker": ticker,
+                        "side": "YES" if fp > 0 else "NO",
+                        "count": int(abs(fp)) if fp == int(fp) else float(abs(fp)),
+                        "exposure": position_money(mp, "market_exposure_dollars"),
+                        "traded": position_money(mp, "total_traded_dollars"),
+                    })
+    except PageLimitReached:
+        read_errors.append("positions: page cap")
+    except Exception:
+        read_errors.append("positions: incomplete read")
+
+    resting, order_ids = [], set()
+    try:
+        async for rows in iter_pages(kalshi_client.get_orders, "orders", status="resting"):
+            for order in rows:
+                if not isinstance(order, dict):
+                    read_errors.append("resting_orders: bad row")
+                    continue
+                identity = order.get("order_id")
+                if not isinstance(identity, str) or not identity.strip() or identity in order_ids:
+                    read_errors.append("resting_orders: missing or duplicate ID")
+                    continue
+                order_ids.add(identity)
+                remaining = order.get("remaining_count_fp")
+                try:
+                    if not fixed_count(remaining):
+                        raise ValueError
+                except ValueError:
+                    remaining = None
+                    read_errors.append("resting_orders: unreadable count")
+                ticker = order.get("ticker")
+                if not isinstance(ticker, str) or not ticker.strip():
+                    ticker = None
+                    read_errors.append("resting_orders: missing ticker")
+                resting.append({
+                    "ticker": ticker,
+                    "outcome_side": order.get("outcome_side"),
+                    "no_price": order.get("no_price_dollars"),
+                    "remaining": remaining,
+                    "order_id": identity,
+                })
+    except Exception:
         read_errors.append("resting_orders")
-    if not all(isinstance(o, dict) for o in orders):
-        read_errors.append("resting_orders: bad row")
-        orders = [o for o in orders if isinstance(o, dict)]
-    resting = [{
-        "ticker": o.get("ticker"),
-        "outcome_side": o.get("outcome_side"),
-        "no_price": o.get("no_price_dollars"),
-        "remaining": o.get("remaining_count_fp"),
-        "order_id": o.get("order_id"),
-    } for o in orders]
 
     return {
         "governor": decision.to_dict(),
-        "cash": cash / 100.0,
-        "portfolio": pv / 100.0,
-        "equity": (cash + pv) / 100.0,
+        "cash": cash / 100.0 if "balance" not in read_errors else None,
+        "portfolio": pv / 100.0 if "balance" not in read_errors else None,
+        "equity": (cash + pv) / 100.0 if "balance" not in read_errors else None,
         "positions": positions,
         "resting_orders": resting,
-        "read_errors": read_errors,
+        "read_errors": list(dict.fromkeys(read_errors)),
     }
 
 
@@ -234,14 +336,17 @@ async def place_guarded_order(
     policy_path: Optional[str] = None,
     override_policy: bool = False,
     expiration_ts: Optional[int] = None,
+    method: Optional[str] = None,
+    *,
+    submission_route: str = "python",
 ) -> Dict[str, Any]:
     """Place ONE order through the full guard stack, journaling the prediction.
 
     Guards (abort on first failure): governor not halted -> Edge Policy gate
     (block a category/method your settled record proves loses; haircut an
     overconfident est_prob) -> market active & tradeable -> price in 1..99c ->
-    size capped to position+cash limits >= 1. A live order appends a
-    decision-journal record; a dry run does not.
+    size capped to position+cash limits >= 1. A submission first persists a
+    pending decision. A dry run leaves the journal untouched.
 
     The Edge Policy gate closes the self-improvement loop: it consults the active
     policy (``data/runtime/edge_policy.json``, kept fresh by ``cli improve``).
@@ -259,19 +364,24 @@ async def place_guarded_order(
     """
     from kalshi_toolbox.risk.risk_governor import RiskGovernor
     from kalshi_toolbox.utils.market_prices import get_market_prices, is_tradeable_market
-    from kalshi_toolbox.agent.journal import (make_decision_record, append_decision,
-                                   mark_outcome_unknown, DEFAULT_JOURNAL_PATH)
-    from kalshi_toolbox.agent.policy import (load_policy, apply_policy, policy_is_well_formed,
+    from kalshi_toolbox.agent.policy import (load_policy, apply_policy, policy_matches,
                                   DEFAULT_POLICY_PATH)
     from kalshi_toolbox.agent.settle import series_category
 
     from kalshi_toolbox.config.settings import settings
 
+    if submission_route not in SUBMISSION_ROUTES:
+        return {"ok": False, "reason": "invalid submission route"}
+    if type(dry) is not bool or type(override_policy) is not bool:
+        return {"ok": False, "reason": "dry and override_policy must be booleans"}
     # The caller may only tighten the configured per-position cap, never widen it.
-    cap_pct = settings.trading.max_position_size_pct / 100.0
-    max_position_pct = float(max_position_pct)
-    if not max_position_pct <= cap_pct:  # also catches NaN
-        max_position_pct = cap_pct
+    configured = settings.trading.max_position_size_pct
+    if type(configured) not in (float, int) or not 0 < configured <= 100:
+        return {"ok": False, "reason": "invalid configured position cap"}
+    cap_pct = configured / 100.0
+    if type(max_position_pct) not in (float, int) or not 0 < max_position_pct <= 1:
+        return {"ok": False, "reason": "invalid position cap fraction"}
+    max_position_pct = min(max_position_pct, cap_pct)
 
     clean = _normalize_ticker(ticker)
     if clean is None:
@@ -280,27 +390,39 @@ async def place_guarded_order(
     side = side.lower() if isinstance(side, str) else ""
     if side not in ("yes", "no"):
         return {"ok": False, "reason": "side must be 'yes' or 'no'"}
-    gov = governor or RiskGovernor(kalshi_client=kalshi_client)
-    decision = await gov.check()
-    if decision.halted:
-        return {"ok": False, "reason": "governor_halted", "governor": decision.to_dict()}
-
+    if type(count) is not int or count <= 0:
+        return {"ok": False, "reason": "count must be a positive whole number"}
+    if est_prob is not None and (type(est_prob) not in (float, int) or not 0 <= est_prob <= 1):
+        return {"ok": False, "reason": "est_prob must be a probability from 0 to 1"}
+    if not dry:
+        try:
+            journal = SubmissionJournal.snapshot(journal_path)
+        except Exception as exc:
+            return _journal_refusal(exc)
     # Edge Policy gate — the settled record constrains the next decision.
     policy_note: Optional[Dict[str, Any]] = None
     haircut_applied = False
-    resolved_policy_path = policy_path or DEFAULT_POLICY_PATH
-    policy = load_policy(resolved_policy_path)
-    if (not policy_is_well_formed(policy) if policy is not None
-            else Path(resolved_policy_path).exists()):
+    resolved_policy_path = str(runtime_file(DEFAULT_POLICY_PATH, policy_path).absolute())
+    policy_check = None
+    try:
+        policy = load_policy(resolved_policy_path, strict=True)
+        policy_check = partial(policy_matches, resolved_policy_path, policy)
+    except RecordError:
         if not override_policy:
             return {"ok": False, "reason": "policy_unreadable",
                     "policy_path": resolved_policy_path}
         policy_note = {"overridden_unreadable_policy": resolved_policy_path}
         policy = None
+
+    gov = governor or RiskGovernor(kalshi_client=kalshi_client)
+    decision = await gov.check()
+    if decision.halted:
+        return {"ok": False, "reason": "governor_halted", "governor": decision.to_dict()}
+
     if policy:
         verdict = apply_policy(policy, {
             "ticker": ticker, "side": side,
-            "category": category or series_category(ticker), "est_prob": est_prob,
+            "category": category or series_category(ticker), "est_prob": est_prob, "method": method,
         })
         if verdict["verdict"] == "BLOCK":
             if not override_policy:
@@ -320,16 +442,19 @@ async def place_guarded_order(
 
     yb, ya, nb, na = get_market_prices(m)
     chosen = price if price is not None else (na if side == "no" else ya)
-    price_cents = int(round(chosen * 100))
-    if not (1 <= price_cents <= 99):
-        return {"ok": False, "reason": f"price {price_cents}c out of range 1..99"}
+    price_cents = _limit_cents(chosen)
+    if price_cents is None:
+        return {"ok": False, "reason": "price out of range 1..99 whole cents"}
 
     bal = await kalshi_client.get_balance()
-    cash = int(bal.get("balance", 0) or 0)
+    try:
+        cash = amount_cents(bal, "balance")
+    except ValueError:
+        return {"ok": False, "reason": "cash_unreadable"}
     try:
         committed = await _committed_cents(kalshi_client, ticker, price_cents)
-    except Exception as e:
-        return {"ok": False, "reason": f"exposure_unreadable ({e})"}
+    except Exception:
+        return {"ok": False, "reason": "exposure_unreadable"}
     n, cap_reason = cap_count(count, price_cents, decision.current_equity_cents,
                               cash, max_position_pct, committed)
     if n < 1:
@@ -346,65 +471,42 @@ async def place_guarded_order(
                 "policy_note": policy_note, "edge_after_haircut": edge,
                 "price_cents": price_cents}
 
-    coid = str(uuid.uuid4())
-
-    if dry:
-        result: Dict[str, Any] = {
-            "ok": True, "dry": True, "ticker": ticker, "side": side, "count": n,
-            "price_cents": price_cents, "edge": edge, "cap_reason": cap_reason,
-            "order_id": None,
-        }
-    else:
-        kwargs = {"ticker": ticker, "client_order_id": coid, "side": side,
-                  "action": "buy", "count": n, "type_": type_}
-        kwargs["no_price" if side == "no" else "yes_price"] = price_cents
-        if expiration_ts is not None:
-            kwargs["expiration_ts"] = expiration_ts  # resting quotes must not go stale
-        try:
-            resp = await kalshi_client.place_order(**kwargs)
-        except KalshiOrderOutcomeUnknown:
-            # The order may be live: journal it as pending, report it, never resend.
-            unknown = {"ok": False, "reason": "outcome_unknown", "ticker": ticker,
-                       "side": side, "count": n, "client_order_id": coid, "journaled": True}
-            try:
-                append_decision(mark_outcome_unknown(make_decision_record(
-                    ticker=ticker, side=side, count=n, price=price_cents / 100.0,
-                    est_prob=est_prob, edge=edge, rationale=rationale, category=category,
-                    strategy="claude", order_id=None, policy_note=policy_note,
-                ), coid), journal_path or DEFAULT_JOURNAL_PATH)
-            except Exception as e:  # never lose the client_order_id to a journal error
-                logger.warning("outcome_unknown buy %s not journaled: %s", coid, e)
-                unknown.update(journaled=False, journal_error=str(e))
-            return unknown
-        order = resp.get("order", resp) if isinstance(resp, dict) else {}
-        result = {
-            "ok": True, "dry": False, "ticker": ticker, "side": side, "count": n,
-            "price_cents": price_cents, "edge": edge, "cap_reason": cap_reason,
-            "order_id": order.get("order_id"), "fill_count": _fill_count(order),
-        }
-
-    if not dry:
-        append_decision(make_decision_record(
-            ticker=ticker, side=side, count=n, price=price_cents / 100.0,
-            est_prob=est_prob, edge=edge, rationale=rationale, category=category,
-            strategy="claude", order_id=result.get("order_id"),
-            policy_note=policy_note,
-        ), journal_path or DEFAULT_JOURNAL_PATH)
+    result = {
+        "ok": True, "dry": dry, "ticker": ticker, "side": side, "count": n,
+        "price_cents": price_cents, "edge": edge, "cap_reason": cap_reason,
+        "order_id": None, "journaled": False,
+    }
     if policy_note:
         result["policy_note"] = policy_note
-    result["journaled"] = not dry
-    return result
+    if dry:
+        if policy_check is not None and not policy_check():
+            return {"ok": False, "reason": "policy_changed", "journaled": False}
+        return result
+
+    kwargs = {"ticker": ticker, "client_order_id": str(uuid.uuid4()), "side": side,
+              "action": "buy", "count": n, "type_": type_}
+    kwargs["no_price" if side == "no" else "yes_price"] = price_cents
+    if expiration_ts is not None:
+        kwargs["expiration_ts"] = expiration_ts
+    record = make_decision_record(
+        ticker=ticker, side=side, count=n, price=price_cents / 100.0, est_prob=est_prob,
+        edge=edge, rationale=rationale, category=category, submission_route=submission_route,
+        method=method, policy_note=policy_note,
+    )
+    return await _submit_journaled(
+        kalshi_client, journal, kwargs, record, result, policy_check=policy_check
+    )
 
 
 def resolve_sell(position_fp, requested_count: Optional[int] = None):
     """Resolve a close request to (side, count). Sells the side actually held
     (YES if position_fp>0 else NO) and never more than is held. Returns
     (None, 0) for a flat position."""
-    fp = float(position_fp)
-    if abs(fp) < 0.5:
+    fp = signed_count(str(position_fp))
+    if not fp:
         return None, 0
     side = "yes" if fp > 0 else "no"
-    held = int(round(abs(fp)))
+    held = int(abs(fp))  # Whole-contract helper. Never round a fractional holding up.
     count = held if requested_count is None else min(int(requested_count), held)
     return side, max(0, count)
 
@@ -417,6 +519,8 @@ async def close_position(
     rationale: str = "close position",
     dry: bool = True,
     journal_path: Optional[str] = None,
+    *,
+    submission_route: str = "python",
 ) -> Dict[str, Any]:
     """Sell (close) an existing position with a marketable limit at the bid.
 
@@ -427,19 +531,36 @@ async def close_position(
     reduce-only IOC sell up to held on DAILY_LOSS / DRAWDOWN.
     """
     from kalshi_toolbox.utils.market_prices import get_market_prices
-    from kalshi_toolbox.agent.journal import (make_decision_record, append_decision,
-                                   mark_outcome_unknown, DEFAULT_JOURNAL_PATH)
 
+    if submission_route not in SUBMISSION_ROUTES:
+        return {"ok": False, "reason": "invalid submission route"}
+    if type(dry) is not bool:
+        return {"ok": False, "reason": "dry must be a boolean"}
     clean = _normalize_ticker(ticker)
     if clean is None:
         return {"ok": False, "reason": f"invalid ticker {ticker!r}", "ticker": ticker}
     ticker = clean
-    pos = await kalshi_client.get_positions(ticker=ticker)
-    mine = [p for p in pos.get("market_positions", []) if p.get("ticker") == ticker]
-    fp = float(mine[0].get("position_fp", "0")) if mine else 0.0
+    if count is not None and (type(count) is not int or count <= 0):
+        return {"ok": False, "reason": "count must be a positive whole number", "ticker": ticker}
+    if not dry:
+        try:
+            journal = SubmissionJournal.snapshot(journal_path)
+        except Exception as exc:
+            return _journal_refusal(exc)
+    try:
+        rows = await fetch_all_pages(kalshi_client.get_positions, "market_positions",
+                                     ticker=ticker, page_size=None)
+        mine = [p for p in rows if p["ticker"] == ticker]
+        if len(mine) > 1 or (mine and isinstance(mine[0]["position_fp"], bool)):
+            raise ValueError
+        fp = signed_count(str(mine[0]["position_fp"])) if mine else Decimal(0)
+    except Exception:
+        return {"ok": False, "reason": "position_unreadable", "ticker": ticker}
     side, n = resolve_sell(fp, count)
-    if not side or n < 1:
+    if not side:
         return {"ok": False, "reason": "no position to close", "ticker": ticker}
+    if n < 1:
+        return {"ok": False, "reason": "fractional holding only", "ticker": ticker}
 
     # Net our resting orders against the holding (same rules as the exit jobs),
     # so a repeated close cannot sell past the position. Unreadable -> sell nothing.
@@ -456,47 +577,22 @@ async def close_position(
     yb, ya, nb, na = get_market_prices(m)
     bid = yb if side == "yes" else nb
     sell_price = price if price is not None else bid
-    price_cents = int(round(sell_price * 100))
-    if price_cents < 1:
-        return {"ok": False, "reason": f"no bid to sell into ({side} bid {bid:.2f})",
+    price_cents = _limit_cents(sell_price)
+    if price_cents is None:
+        reason = "no bid to sell into" if price is None and not bid else "price out of range 1..99 whole cents"
+        return {"ok": False, "reason": reason,
                 "ticker": ticker, "side": side, "count": n}
-    price_cents = min(99, price_cents)
 
-    coid = str(uuid.uuid4())
+    result = {"ok": True, "dry": dry, "ticker": ticker, "side": side, "action": "sell",
+              "count": n, "price_cents": price_cents, "order_id": None, "journaled": False}
     if dry:
-        result: Dict[str, Any] = {"ok": True, "dry": True, "ticker": ticker,
-                                  "side": side, "action": "sell", "count": n,
-                                  "price_cents": price_cents, "order_id": None}
-    else:
-        kwargs = {"ticker": ticker, "client_order_id": coid, "side": side,
-                  "action": "sell", "count": n, "type_": "limit"}
-        kwargs["yes_price" if side == "yes" else "no_price"] = price_cents
-        try:
-            resp = await kalshi_client.place_order(**kwargs)
-        except KalshiOrderOutcomeUnknown:
-            # The sell may be live: journal it as pending, report it, never resend.
-            unknown = {"ok": False, "reason": "outcome_unknown", "ticker": ticker,
-                       "side": side, "action": "sell", "count": n, "client_order_id": coid,
-                       "price_cents": price_cents, "journaled": True}
-            try:
-                append_decision(mark_outcome_unknown(make_decision_record(
-                    ticker=ticker, side=side, count=n, price=price_cents / 100.0,
-                    rationale=rationale, strategy="claude", order_id=None, action="sell",
-                ), coid), journal_path or DEFAULT_JOURNAL_PATH)
-            except Exception as e:  # never lose the client_order_id to a journal error
-                logger.warning("outcome_unknown sell %s not journaled: %s", coid, e)
-                unknown.update(journaled=False, journal_error=str(e))
-            return unknown
-        order = resp.get("order", resp) if isinstance(resp, dict) else {}
-        result = {"ok": True, "dry": False, "ticker": ticker, "side": side,
-                  "action": "sell", "count": n, "price_cents": price_cents,
-                  "order_id": order.get("order_id"), "fill_count": _fill_count(order)}
+        return result
 
-    if not dry:
-        append_decision(make_decision_record(
-            ticker=ticker, side=side, count=n, price=price_cents / 100.0,
-            rationale=rationale, strategy="claude", order_id=result.get("order_id"),
-            action="sell",
-        ), journal_path or DEFAULT_JOURNAL_PATH)
-    result["journaled"] = not dry
-    return result
+    kwargs = {"ticker": ticker, "client_order_id": str(uuid.uuid4()), "side": side,
+              "action": "sell", "count": n, "type_": "limit"}
+    kwargs["yes_price" if side == "yes" else "no_price"] = price_cents
+    record = make_decision_record(
+        ticker=ticker, side=side, count=n, price=price_cents / 100.0, action="sell",
+        rationale=rationale, submission_route=submission_route,
+    )
+    return await _submit_journaled(kalshi_client, journal, kwargs, record, result)

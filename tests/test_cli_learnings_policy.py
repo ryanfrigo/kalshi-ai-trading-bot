@@ -188,7 +188,8 @@ def test_learnings_human_dry_says_so_and_has_no_appended_line(run):
 
 
 def test_learnings_human_prints_na_for_missing_edge_and_price(run):
-    rec = _buy("KXA-1")
+    # Historic saved outcomes with incomplete metadata remain readable.
+    rec = _buy("KXA-1", outcome={"won": True, "pnl": 1.0})
     rec.update(edge=None, price=None, est_prob=None)
     write_journal([rec])
     out = run(FakeKalshi([_raw("KXA-1")]))
@@ -199,6 +200,16 @@ def test_learnings_human_shows_a_method_table_when_a_record_has_one(run):
     write_journal([_buy("KXA-1", method="fade")])
     out = run(FakeKalshi([_raw("KXA-1")]))
     assert "by method:" in out and "fade" in out
+
+
+def test_learnings_flags_extra_contracts_without_attributing_them_or_showing_markets(run):
+    write_journal([_buy("KXA-1")])
+    rows = [_raw("KXA-1", no="20", revenue=2000, cost="18")]
+    result = run(FakeKalshi(rows), as_json=True)
+    assert result["reconciled"] == 0 and result["unassigned_settlements"] == 1
+    assert result["calibration"] == [] and load_journal()[0]["outcome"] is None
+    text = run(FakeKalshi(rows), dry=True)
+    assert "unassigned buys" in text and "KXA-1" not in text
 
 
 # --- _render_policy
@@ -328,13 +339,9 @@ def test_policy_is_quiet_when_the_saved_gate_matches(tmp_path, monkeypatch, caps
     assert "differs" not in out and "No active gate" not in out
 
 
-# --- Open: one position counted once per journal record. Fixing it moves the Edge Policy's
-# blocks, so it changes what the bot trades, and that's the owner's call.
-
-_DOUBLE = "every record on a ticker takes the whole settlement's P&L, so one position counts once per record"
+# --- Attribute each settlement once across repeated buys.
 
 
-@pytest.mark.xfail(strict=True, reason=_DOUBLE)
 def test_two_buys_of_one_position_book_its_pnl_once():
     settlement = settlement_pnl(_raw("KXA-1", result="yes", no="15", cost="13.5", revenue=0))
     records, _ = reconcile_outcomes([_buy("KXA-1", oid="a"), _buy("KXA-1", count=5, oid="b")], [settlement])
@@ -355,14 +362,12 @@ def _winner_journal(n=4):
     return [_buy(f"KXB-{i}", category="KXB") for i in range(n)]
 
 
-@pytest.mark.xfail(strict=True, reason=_DOUBLE + ": a net winner gets a hard block")
 def test_a_category_that_made_money_isnt_blocked():
     loser = _raw("KXB-L", result="yes", no="30", cost="3", revenue=0)  # -$3.00, so the category is +$1.00
     journal = _winner_journal() + [_buy("KXB-L", category="KXB", oid=f"L{i}", price=0.1) for i in range(3)]
     assert _derive(journal, _winners() + [loser])["blocks"] == []
 
 
-@pytest.mark.xfail(strict=True, reason=_DOUBLE + ": a net loser escapes its block")
 def test_a_category_that_lost_money_is_blocked():
     winner = _raw("KXC-W", no="30", cost="27", revenue=3000)  # +$3.00
     losers = [_raw(f"KXC-{i}", result="yes", revenue=0, cost="1.25") for i in range(4)]  # -$5.00 in all
@@ -372,9 +377,50 @@ def test_a_category_that_lost_money_is_blocked():
     assert [b["label"] for b in blocks] == ["KXC"]
 
 
-@pytest.mark.xfail(strict=True, reason="a sell record takes the settlement's outcome like a buy")
-def test_a_sell_record_doesnt_take_the_settlement_outcome():
+def test_sale_requires_cash_flow_reconciliation_before_attributing_the_remaining_position():
     settlement = settlement_pnl(_raw("KXA-1", result="yes", no="5", cost="4.5", revenue=0))
     records, newly = reconcile_outcomes(
         [_buy("KXA-1", oid="a"), _buy("KXA-1", count=5, oid="s", action="sell")], [settlement])
-    assert newly == 1 and records[1]["outcome"] is None
+    assert newly == 0 and all(r["outcome"] is None for r in records)
+    settled = [r for r in build_settled_records(records, [settlement]) if r["outcome"]]
+    assert len(settled) == 1 and settled[0]["source"] == "settlement"
+    assert settled[0]["outcome"]["pnl"] == -4.5
+
+
+def test_different_entry_costs_and_rounding_reconcile_to_exact_total():
+    s = settlement_pnl(_raw("KXA-1", no="3", cost="1.70", revenue=300, fee="0.04"))
+    buys = [_buy("KXA-1", oid="a", count=1, price=0.3), _buy("KXA-1", oid="b", count=2, price=0.7)]
+    records, newly = reconcile_outcomes(buys, [s])
+    assert newly == 2
+    assert [r["outcome"]["pnl"] for r in records] == [0.6867, 0.5733]
+    assert all(r["outcome"]["pnl_source"] == "allocated_settlement" for r in records)
+    assert edge_breakdown(records)["by_category"]["KXA"]["pnl"] == s["pnl"]
+    assert reconcile_outcomes(records, [s]) == (records, 0)
+    assert all(b["outcome"] is None for b in buys)
+
+
+@pytest.mark.parametrize("bad", [{"order_id": "a"}, {"count": 0}, {"count": 4}, {"price": .8},
+                                  {"order_id": None}, {"side": "yes"}, {"count": "NaN"}])
+def test_uncertain_attribution_keeps_the_settlement_once_without_strategy_claims(bad):
+    s = settlement_pnl(_raw("KXA-1", no="15", cost="13.5", revenue=1500))
+    journal = [_buy("KXA-1", oid="a"), {**_buy("KXA-1", count=5, oid="b"), **bad}]
+    rows, n = reconcile_outcomes(journal, [s])
+    assert n == 0 and rows == journal
+    settled = [r for r in build_settled_records(journal, [s, s]) if r["outcome"]]
+    assert len(settled) == 1 and settled[0]["est_prob"] is None
+    assert settled[0]["outcome"]["pnl"] == s["pnl"]
+
+
+def test_do_not_reapply_or_rewrite_an_existing_position_outcome():
+    s = settlement_pnl(_raw("KXA-1", no="15", cost="13.5", revenue=1500))
+    first = _buy("KXA-1", oid="a", outcome={"won": True, "pnl": 1.5})
+    second = _buy("KXA-1", count=5, oid="b")
+    rows, n = reconcile_outcomes([first, second], [s])
+    assert n == 0 and rows[0]["outcome"]["pnl"] == 1.5
+    assert rows[1]["outcome"] is None
+
+
+def test_nonbinary_result_is_never_a_losing_prediction():
+    s = settlement_pnl(_raw("KXA-1", result="scalar", revenue=500))
+    journal = [_buy("KXA-1")]
+    assert build_settled_records(journal, [s]) == journal

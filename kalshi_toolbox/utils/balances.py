@@ -1,0 +1,112 @@
+"""Read the exchange balance in whole cents without guessing units.
+
+https://docs.kalshi.com/api-reference/portfolio/get-balance
+"""
+
+import math
+import re
+from decimal import Decimal
+
+_DOLLARS = re.compile(r"[0-9]{1,17}(?:\.[0-9]{1,6})?")
+_COUNT = re.compile(r"[0-9]{1,17}(?:\.[0-9]{1,2})?")
+
+
+def fixed_amount(raw: object) -> Decimal:
+    """An exchange dollar response, which can contain up to six decimal places."""
+    if not isinstance(raw, str) or not _DOLLARS.fullmatch(raw):
+        raise ValueError("invalid fixed-point amount")
+    return Decimal(raw)
+
+
+def fixed_count(raw: object) -> Decimal:
+    """A nonnegative fixed-point number of contracts, in hundredths or larger."""
+    if not isinstance(raw, str) or not _COUNT.fullmatch(raw):
+        raise ValueError("invalid fixed-point contract count")
+    return Decimal(raw)
+
+
+def signed_count(raw: object) -> Decimal:
+    """A position count. Negative quantities represent NO holdings."""
+    if isinstance(raw, str) and raw.startswith("-"):
+        return -fixed_count(raw[1:])
+    return fixed_count(raw)
+
+
+def amount_cents(response: dict, field: str) -> int:
+    """Use nonnegative fixed-point dollars, falling back to integer cents.
+
+    Risk decisions never spend a fractional cent. If both representations
+    exist they must agree at whole-cent precision. Do not echo private values.
+    """
+    if not isinstance(response, dict) or field not in ("balance", "portfolio_value"):
+        raise ValueError("invalid balance response")
+    cents = response.get(field)
+    if field in response and (type(cents) is not int or cents < 0):
+        raise ValueError(f"invalid {field} in cents")
+    key = field + "_dollars"
+    if key in response:
+        parsed = int(100 * fixed_amount(response[key]))
+        if cents is not None and cents != parsed:
+            raise ValueError(f"conflicting {field} units")
+        return parsed
+    if cents is None:
+        raise ValueError(f"missing {field}")
+    return cents
+
+
+def balance_cents(response: dict) -> tuple[int, int]:
+    """Require both cash and the position mark for equity calculations."""
+    return amount_cents(response, "balance"), amount_cents(response, "portfolio_value")
+
+
+def legacy_position_estimate(row: object) -> float:
+    """Compatibility estimate for older account snapshots with no portfolio mark.
+
+    Exposure is a cost and the midpoint fallback is hypothetical. Neither is
+    used for the governor, live entry claims, checkup, or performance reporting.
+    """
+    if not isinstance(row, dict):
+        return 0.0
+    try:
+        count = abs(float(row["position_fp"]))
+    except (TypeError, ValueError, KeyError, OverflowError):
+        return 0.0
+    if not math.isfinite(count) or not count:
+        return 0.0
+    try:
+        cost = float(row["market_exposure_dollars"])
+        if math.isfinite(cost) and 0 < cost <= count:
+            return cost
+    except (TypeError, ValueError, KeyError, OverflowError):
+        pass
+    return count * 0.5
+
+
+def portfolio_dollars(response: dict, rows: list) -> float:
+    """Use the exchange mark when available. Never add exposure to the mark."""
+    cash = amount_cents(response, "balance")
+    if "portfolio_value" in response or "portfolio_value_dollars" in response:
+        return (cash + amount_cents(response, "portfolio_value")) / 100
+    return cash / 100 + math.fsum(legacy_position_estimate(row) for row in rows)
+
+
+async def checked_portfolio_cents(client) -> tuple[int, int]:
+    """Verify the portfolio feed used alongside the AI allocator's balance.
+
+    Event exposure is a cross-check on input quality only. Do not substitute
+    exposure for the mark, add it twice, or send identifiable rows to logs.
+    """
+    from kalshi_toolbox.utils.pagination import fetch_all_pages
+
+    cash, mark = balance_cents(await client.get_balance())
+
+    async def events(**kw):
+        page = await client.get_positions(**kw)
+        if not isinstance(page, dict) or not isinstance(page.get("market_positions"), list):
+            raise ValueError("invalid positions")
+        # Some responses contain market rows only.
+        return {"event_positions": page.get("event_positions", []), "cursor": page.get("cursor")}
+
+    for row in await fetch_all_pages(events, "event_positions"):
+        fixed_amount(row["event_exposure_dollars"])
+    return cash, mark

@@ -1,19 +1,22 @@
 """An in-memory exchange with the parts of the KalshiClient surface the guard stack uses.
 
 Model, stated plainly:
-  * One snapshot per market per step. A buy fills in full at that snapshot's ask
-    if the limit price reaches it, and otherwise does not fill at all. Nothing rests.
+  * One snapshot per market per step. A buy can fill only at that snapshot's ask
+    if the limit price reaches it. Nothing rests.
   * Every fill pays the taker fee.
-  * There is no depth: the book is assumed to hold any size at the best price.
+  * Default fills assume sufficient size. require_depth limits fills to the
+    remaining displayed whole contracts on that level in the snapshot.
   * A position is held until its market settles or it is sold at the bid.
 """
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import ROUND_CEILING, ROUND_FLOOR
 from typing import Any, Dict, Iterable, List, Optional
 
 from kalshi_toolbox.clients.kalshi_client import KalshiAPIError
-from kalshi_toolbox.utils.fees import taker_fee
+from kalshi_toolbox.utils.balances import fixed_amount, fixed_count
+from kalshi_toolbox.utils.fees import affordable_contracts, taker_fee
 
 POSITIONS_PATH = "/trade-api/v2/portfolio/positions"
 
@@ -24,28 +27,57 @@ def parse_ts(value) -> datetime:
         dt = value
     else:
         dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-def _cents(price: Optional[float]) -> Optional[int]:
-    """A price in dollars as whole cents, or None unless it is strictly between 0 and 1."""
-    if price is None:
+def _cents(price: Optional[float], *, ask: bool = False) -> Optional[int]:
+    """Cross or mark at a conservative whole cent. Never improve the recorded book."""
+    try:
+        p = fixed_amount(str(price))
+    except ValueError:
         return None
-    c = int(round(float(price) * 100))
+    if not 0 < p < 1:
+        return None
+    c = int((p * 100).to_integral_value(rounding=ROUND_CEILING if ask else ROUND_FLOOR))
     return c if 1 <= c <= 99 else None
 
 
 def _mark(row: Dict[str, Any], side: str) -> int:
     """What a held contract is worth now, in cents: the bid, and 0 when there is none."""
     try:
-        cents = int(round(float(row.get(f"{side}_bid") or 0) * 100))
-    except (TypeError, ValueError):
+        bid = fixed_amount(str(row.get(f"{side}_bid")))
+    except ValueError:
         return 0
-    return max(0, min(100, cents))
+    return int(100 * bid) if bid <= 1 else 0
+
+
+def _available_size(row: dict, bid_side: str) -> int | None:
+    """A YES bid is the same liquidity as the complementary NO ask and vice versa.
+
+    https://docs.kalshi.com/getting_started/orderbook_responses
+    """
+    ask_side = "no" if bid_side == "yes" else "yes"
+    size_key = "yes_bid_size_fp" if bid_side == "yes" else "yes_ask_size_fp"
+    try:
+        bid = fixed_amount(str(row[f"{bid_side}_bid"]))
+        ask = fixed_amount(str(row[f"{ask_side}_ask"]))
+        other_ask = row.get(f"{bid_side}_ask")
+        if not 0 < bid < 1 or bid + ask != 1:
+            return None
+        if other_ask and fixed_amount(str(other_ask)) < bid:
+            return None
+        return int(fixed_count(row[size_key]))
+    except (KeyError, ValueError):
+        return None
 
 
 class SimExchange:
-    def __init__(self, cash: float = 1000.0):
+    def __init__(self, cash: float = 1000.0, *, require_depth: bool = False):
+        if type(require_depth) is not bool:
+            raise ValueError("require_depth must be a boolean")
+        self.require_depth = require_depth
+        self._remaining: dict[tuple[str, str], int | None] = {}
+        self.depth_checked = self.depth_limited = self.depth_missing = 0
         self.cash_cents = int(round(cash * 100))
         self.now: Optional[datetime] = None
         self.markets: Dict[str, Dict[str, Any]] = {}
@@ -64,6 +96,7 @@ class SimExchange:
         """
         self.now = parse_ts(now)
         self.markets = {r["ticker"]: r for r in rows if r.get("ticker")}
+        self._remaining.clear()
         for ticker, pos in self.positions.items():
             row = self.markets.get(ticker)
             if row is not None:
@@ -85,7 +118,8 @@ class SimExchange:
             payout = int(round(pos["count"] * per_contract * 100))
             self.cash_cents += payout
             trade = self._closed_trade(ticker, pos, payout, "settled", outcome["settled_ts"])
-            trade["won"] = per_contract >= 0.5
+            # A scalar payout earns dollars but has no binary win label.
+            trade["won"] = bool(per_contract) if per_contract in (0, 1) else None
             done.append(trade)
         return done
 
@@ -98,6 +132,7 @@ class SimExchange:
             "pnl": (proceeds_cents - pos["cost_cents"] - pos["fee_cents"]) / 100.0,
             "opened": pos["opened"], "closed": str(when), "how": how,
             "category": pos["category"],
+            "event_ticker": pos.get("event_ticker"),
         }
         self.closed.append(trade)
         return trade
@@ -122,6 +157,13 @@ class SimExchange:
 
     async def get_orderbook(self, ticker: str, depth: int = 10) -> Dict[str, Any]:
         row = (await self.get_market(ticker))["market"]
+        if self.require_depth:
+            levels = {}
+            for name in ("yes", "no"):
+                remaining = self._level(ticker, name)
+                price = row[name + "_bid_dollars"]
+                levels[name + "_dollars"] = [[str(price), f"{remaining}.00"]] if remaining else []
+            return {"orderbook_fp": levels}
         side = lambda bid: [[f"{bid:.2f}", "1000000.00"]] if 0 < bid < 1 else []  # noqa: E731
         return {"orderbook_fp": {"yes_dollars": side(row["yes_bid_dollars"]),
                                  "no_dollars": side(row["no_bid_dollars"])}}
@@ -153,23 +195,45 @@ class SimExchange:
         filled = self._buy(ticker, row, side, int(count), type_, limit) if action == "buy" \
             else self._sell(ticker, row, side, int(count), type_, limit)
         self._orders += 1
+        # Replay consumes visible depth once and never maintains a resting
+        # order. A partial fill cancels the remainder on this snapshot.
         return {"order": {"order_id": f"SIM-{self._orders}",
-                          "status": "executed" if filled else "canceled",
-                          "fill_count_fp": f"{filled:.2f}"}}
+                          "status": "executed" if filled == count and filled else "canceled",
+                          "remaining_count_fp": "0.00", "fill_count_fp": f"{filled:.2f}"}}
+
+    def _level(self, ticker: str, bid_side: str) -> int | None:
+        key = ticker, bid_side
+        if key not in self._remaining:
+            self._remaining[key] = _available_size(self.markets[ticker], bid_side)
+        return self._remaining[key]
+
+    def _consume(self, ticker: str, bid_side: str, count: int) -> int:
+        if not self.require_depth or count < 1:
+            return count
+        self.depth_checked += 1
+        available = self._level(ticker, bid_side)
+        if available is None:
+            self.depth_missing += 1
+            return 0
+        if available < count:
+            self.depth_limited += 1
+        filled = min(count, available)
+        self._remaining[ticker, bid_side] = available - filled
+        return filled
 
     def _buy(self, ticker, row, side, count, type_, limit) -> int:
-        ask = _cents(row.get(f"{side}_ask"))
+        ask = _cents(row.get(f"{side}_ask"), ask=True)
         held = self.positions.get(ticker)
         if ask is None or count < 1 or (held and held["side"] != side):
             return 0
-        if type_ != "market" and (limit is None or limit < ask):
+        if (limit is None and type_ != "market") or (limit is not None and limit < ask):
             return 0
 
         def fee_for(n: int) -> int:
             return int(round(taker_fee(n, ask / 100.0) * 100))
 
-        while count > 0 and count * ask + fee_for(count) > self.cash_cents:
-            count -= 1
+        count = min(count, affordable_contracts(self.cash_cents, ask))
+        count = self._consume(ticker, "no" if side == "yes" else "yes", count)
         if count < 1:
             return 0
         fee = fee_for(count)
@@ -184,6 +248,7 @@ class SimExchange:
                 "side": side, "count": count, "cost_cents": count * ask, "fee_cents": fee,
                 "mark_cents": _mark(row, side),
                 "opened": self.now.isoformat() if self.now else "", "category": row.get("cat", ""),
+                "event_ticker": row.get("event_ticker"),
             }
         return count
 
@@ -192,9 +257,9 @@ class SimExchange:
         bid = _cents(row.get(f"{side}_bid"))
         if not held or held["side"] != side or bid is None:
             return 0
-        if type_ != "market" and (limit is None or limit > bid):
+        if (limit is None and type_ != "market") or (limit is not None and limit > bid):
             return 0
-        count = min(count, held["count"])
+        count = self._consume(ticker, side, min(count, held["count"]))
         if count < 1:
             return 0
         fee = int(round(taker_fee(count, bid / 100.0) * 100))

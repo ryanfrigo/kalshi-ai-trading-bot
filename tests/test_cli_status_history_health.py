@@ -125,7 +125,7 @@ def test_status_shows_nothing_when_a_later_page_fails(monkeypatch, capsys):
     assert "Active Positions" not in out  # a partial count would read as the whole book
 
 
-@pytest.mark.parametrize("reply", [{}, {"event_positions": "x"}, [], None])
+@pytest.mark.parametrize("reply", [{}, {"event_positions": "x"}, {"event_positions": None}, [], None])
 def test_status_refuses_an_unreadable_positions_reply(monkeypatch, capsys, reply):
     _paged_client(monkeypatch, {None: reply})
     with pytest.raises(SystemExit) as e:
@@ -136,8 +136,8 @@ def test_status_refuses_an_unreadable_positions_reply(monkeypatch, capsys, reply
     assert "Active Positions" not in out
 
 
-def test_status_treats_a_null_list_as_no_positions(monkeypatch, capsys):
-    _paged_client(monkeypatch, {None: {"event_positions": None}})
+def test_status_treats_an_empty_list_as_no_positions(monkeypatch, capsys):
+    _paged_client(monkeypatch, {None: {"event_positions": []}})
     cli.cmd_status(NS())
     assert "Active Positions:            0" in capsys.readouterr().out
 
@@ -150,7 +150,7 @@ TRADE_LOGS = """CREATE TABLE trade_logs (id INTEGER PRIMARY KEY, market_id TEXT,
 
 
 def _db(tmp_path, monkeypatch, trades=(), blocked=None):
-    monkeypatch.setattr(cli, "__file__", str(tmp_path / "kalshi_toolbox" / "cli.py"))
+    monkeypatch.chdir(tmp_path)
     con = sqlite3.connect(tmp_path / "trading_system.db")
     con.execute(TRADE_LOGS)
     for i, (market, pnl, strategy) in enumerate(trades):
@@ -172,7 +172,7 @@ def _history(limit=50):
 
 
 def test_history_without_a_database_says_so(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "__file__", str(tmp_path / "kalshi_toolbox" / "cli.py"))
+    monkeypatch.chdir(tmp_path)
     _history()
     assert "No trading database found." in capsys.readouterr().out
     assert not (tmp_path / "trading_system.db").exists()
@@ -226,7 +226,7 @@ def test_history_counts_blocked_trades_when_the_table_exists(tmp_path, monkeypat
 
 
 def test_history_read_failure_exits_1(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "__file__", str(tmp_path / "kalshi_toolbox" / "cli.py"))
+    monkeypatch.chdir(tmp_path)
     (tmp_path / "trading_system.db").write_text("this is not a database, not even close")
     with pytest.raises(SystemExit) as e:
         _history()

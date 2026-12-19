@@ -76,25 +76,19 @@ def best_book(ob):
 
 
 async def fetch_events(client, max_pages=160):
-    """All open events with nested markets (the real tradeable universe)."""
-    out, cursor, page = [], None, 0
-    while page < max_pages:
-        params = {"status": "open", "limit": 100, "with_nested_markets": "true"}
+    """All event pages or a visible error. Never silently truncate a daily capture."""
+    from kalshi_toolbox.utils.pagination import fetch_all_pages
+
+    async def page(*, limit, cursor):
+        params = {"status": "open", "limit": limit, "with_nested_markets": "true"}
         if cursor:
             params["cursor"] = cursor
-        resp = await client._make_authenticated_request(
+            await asyncio.sleep(0.05)
+        return await client._make_authenticated_request(
             "GET", "/trade-api/v2/events", params=params
         )
-        evs = resp.get("events", [])
-        if not evs:
-            break
-        out.extend(evs)
-        cursor = resp.get("cursor")
-        if not cursor:
-            break
-        page += 1
-        await asyncio.sleep(0.05)
-    return out
+
+    return await fetch_all_pages(page, "events", page_size=100, max_pages=max_pages)
 
 
 def scan(events, now):

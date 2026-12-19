@@ -1,0 +1,352 @@
+<!doctype html>
+<!-- kalshi-toolbox:offline-review-v1:__MODE__ -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Strategy review · Kalshi AI Trading Bot</title>
+<style>
+:root{--ink:#17241e;--muted:#52635a;--paper:#f4f5ef;--line:#cfd5ca;--green:#00664a;--mint:#9ff7b1;--rust:#ab3523;--mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{background:var(--paper);margin:0;color:var(--ink);font:15px/1.48 "Avenir Next","Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main,header,footer{width:min(1170px,92%);margin:auto}
+header,footer,.row,.head,.actions,.switch,.logo,.legend{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{padding:21px 0;border-bottom:1px solid var(--ink)}
+.logo{font-size:17px;font-weight:650;letter-spacing:-.6px}
+.logo svg{width:32px;height:32px}
+.actions{gap:19px}
+button,input,summary{cursor:pointer}
+button{border:0;font:inherit;color:inherit;background:transparent}
+button:focus-visible,summary:focus-visible,input:focus-visible{outline:3px solid #cb6f11;outline-offset:4px}
+#print{font-size:13px;display:flex;align-items:center;gap:7px;font-weight:600}
+.label,.eyebrow,.badge,footer{font:600 11px/1.4 var(--mono);text-transform:uppercase;letter-spacing:1.1px}
+.badge{display:flex;align-items:center;gap:8px;color:var(--green);font-weight:600}
+.badge:before{content:"";display:block;width:9px;height:9px;box-shadow:inset 0 0 0 2px currentColor;transform:rotate(45deg)}
+.head{margin:31px 0 23px;align-items:flex-end}
+h1,h2,p,dl,dd{margin:0}
+h1{font:normal clamp(40px,4.5vw,61px)/1 Georgia,serif;letter-spacing:-2.8px}
+h2{font-size:19px;letter-spacing:-.55px;line-height:1.25}
+.eyebrow{color:var(--muted);margin-top:12px}
+#comparison{display:grid;grid-template-columns:1fr auto auto;gap:clamp(18px,4vw,55px);align-items:center;padding:19px 24px;background:#e1ebdd;color:#143c2a;border-radius:10px;margin-bottom:20px}
+#comparison h2{margin-bottom:5px}
+#comparison .number{display:block;font-size:20px;text-align:left;margin-top:3px}
+#comparison .note{color:#345844}
+@media(max-width:860px){#comparison{grid-template-columns:1fr 1fr;gap:12px;padding:15px 17px}#comparison div:first-child{grid-column:span 2}#comparison .number{font-size:17px}}
+@media print{#comparison{grid-template-columns:1fr auto auto;gap:15px;padding:8px 13px;margin:0 0 9px}#comparison div:first-child{grid-column:auto}#comparison h2{font-size:14px}#comparison .number{font-size:14px}}
+.switch{padding:4px;background:#e4e8df;gap:2px;border-radius:7px}
+.switch button{padding:9px 18px;font-size:14px;font-weight:600;border-radius:5px;transition:background .16s}
+.switch button[aria-pressed=true]{background:#fff;box-shadow:0 1px 3px #17241e21}
+.grid{display:grid;grid-template-columns:1.78fr 1fr;gap:20px}
+.panel{border:1px solid var(--line);border-radius:12px;background:#fff;padding:24px 27px;min-width:0}
+.chart{background:#102b25;color:#fff;border-color:#102b25;--trace:var(--mint);padding-bottom:15px}
+.chart.down{--trace:#ff9877}
+.chart .label{color:#b3ccc2}
+.chart .switch{background:#0b211d;color:#b3ccc2}
+.chart button{padding:6px 13px;font-size:12px}
+.chart button[aria-pressed=true]{color:#fff;background:#315148}
+.big{font-size:clamp(36px,4.2vw,53px);font-weight:500;letter-spacing:-2px;line-height:1.23}
+#movement{font:600 15px var(--mono);color:var(--trace);padding-left:12px;display:inline-block}
+.figure{position:relative;margin-top:14px}
+#plot{display:block;width:100%;height:224px;overflow:visible}
+#scrub{width:100%;position:absolute;inset:0;height:100%;opacity:0;cursor:crosshair;margin:0}
+.figure:focus-within{outline:2px solid var(--mint)}
+.chartfoot{color:#c2d3cb;font:12px var(--mono);min-height:27px}
+#cursorLabel{color:var(--trace)}
+.ledger{display:flex;flex-direction:column}
+.ledger dl{margin:16px 0 8px}
+.ledger .row{border-top:1px solid #e4e8df;padding:10px 0;justify-content:space-between}
+dt{color:var(--muted);font-size:14px}
+dd,.number,#rate{font:600 15px var(--mono);letter-spacing:-.5px}
+#pnl{font-size:26px;letter-spacing:-1.3px}
+.positive{color:var(--green)}.negative{color:var(--rust)}
+.note{color:var(--muted);font-size:13px;line-height:1.5}
+.ledger .note{margin-top:auto}
+#coverage{margin:15px 0 0;color:#7d3c08;border-left:3px solid #dd8b28;background:#fff3df;padding:11px 16px}
+.lower{margin-top:20px}
+.exclusions{display:grid;grid-template-columns:1.65fr 1fr 1fr;align-items:center;gap:22px;margin:22px 0;padding:3px 0}
+.exclusions h2{margin-bottom:6px}
+.exclusions .case{border-left:1px solid #c5cdc1;padding-left:22px}
+.exclusions .number{display:block;font-size:22px;text-align:left;margin:6px 0 3px}
+@media(max-width:860px){.exclusions{grid-template-columns:1fr 1fr;gap:17px}.exclusions div:first-child{grid-column:span 2}.exclusions .case{padding-left:12px}}
+@media(max-width:480px){.exclusions{grid-template-columns:1fr}.exclusions div:first-child{grid-column:span 1}}
+.bars{margin:18px 0}
+.bars .row{display:grid;grid-template-columns:90px 1fr 66px;gap:13px;margin-top:11px;font-size:14px}
+.bar{background:#edf0eb;height:10px;border-radius:2px;overflow:hidden}
+.bar span{display:block;background:var(--green);height:100%;transition:width .3s}
+#bookBar{background:#839389}
+.number{text-align:right}
+.gains{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:12px 0;border-block:1px solid var(--line)}
+.gains strong{font:600 16px var(--mono);display:block;margin-top:3px;color:var(--ink)}
+#interval{padding:12px 0 6px;font-weight:600;letter-spacing:-.1px}
+#stressValue{font-size:36px;letter-spacing:-1.4px;margin:8px 0}
+input[type=range]{accent-color:var(--green);width:100%;margin:12px 0;min-height:20px}
+#rate{color:var(--green)}
+details{margin:22px 0 34px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:18px 0}
+summary{font-weight:600}
+details .note{max-width:90ch;margin-top:12px}
+footer{padding-bottom:30px;color:var(--muted);font-size:10px}
+@media(max-width:860px){.grid{grid-template-columns:1fr}.head{flex-wrap:wrap;gap:20px}.panel{padding:22px}.ledger dl{display:grid;grid-template-columns:1fr 1fr;gap:0 24px}.ledger .row:first-child{grid-column:span 2}}
+@media(max-width:570px){header{padding:16px 0}.logo{font-size:14px;gap:6px}.logo svg{width:24px;height:24px}.badge{font-size:9px;letter-spacing:.35px;gap:5px}#print{display:none}.panel{padding:17px}.grid{gap:14px}.ledger dl{display:block}.head{margin:25px 0 18px}.switch{width:100%}.switch button{flex:1;padding:10px 5px}.chart .switch{width:auto}.chart button{padding:7px}.chartfoot{font-size:10px}.bars .row{grid-template-columns:77px 1fr 56px;gap:9px}.bars .number{font-size:13px}#plot{height:184px}#movement{font-size:12px;padding-left:5px}.lower{margin-top:14px}.eyebrow{font-size:10px}.row{gap:8px}h1{letter-spacing:-1.8px}footer{flex-wrap:wrap}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+@media print{header{padding:10px 0}.exclusions{grid-template-columns:1.5fr 1fr 1fr;margin:13px 0;gap:15px}.exclusions div:first-child{grid-column:auto}.bars{margin:13px 0}.gains{padding:8px 0}details:not([open]){display:none}details[open]{break-inside:avoid}footer{padding:12px 0;border-top:1px solid var(--line);margin-top:12px}body{background:white;-webkit-print-color-adjust:exact;print-color-adjust:exact}#print,input,.switch button[aria-pressed=false]{display:none}main,header,footer{width:100%}.grid{grid-template-columns:1.65fr 1fr;gap:12px}.panel{padding:15px;break-inside:avoid}.ledger dl{display:block}.ledger .row{padding:7px 0}#plot{height:170px}.note{font-size:11px}details{margin:12px 0}h1{font-size:36px}.head{margin:15px 0}}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">
+    <svg viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="6" fill="#103b2d"/><path d="M8 25V16M16 25V11M24 25V6" stroke="#9ff7b1" stroke-width="4"/></svg>
+    Kalshi AI Trading Bot
+  </div>
+  <div class="actions"><span class="badge" id="origin">Offline simulation</span>
+    <button id="print"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M5 7V2h10v5M5 14H2V7h16v7h-3M5 11h10v7H5Z"/></svg>Print</button>
+  </div>
+</header>
+<main>
+  <div class="head">
+    <div><h1>Strategy review</h1><p class="eyebrow" id="source"></p></div>
+    <div id="strategies" class="switch" role="group" aria-label="Demo strategy">
+      <button aria-pressed="true">Signal model</button><button aria-pressed="false">Reckless bot</button>
+    </div>
+  </div>
+  <noscript>Enable local JavaScript to view this offline simulation. No account is connected.</noscript>
+  <section id="comparison" hidden aria-label="Effect of limiting order size">
+    <div><h2>What changed with less liquidity?</h2>
+      <p class="note" id="sizeEffect"></p></div>
+    <div><p class="note">Settled contracts</p><span class="number" id="contractsChange"></span></div>
+    <div><p class="note">Closed P&amp;L change</p><span class="number" id="closedChange"></span></div>
+  </section>
+  <div class="grid">
+    <section class="panel chart" aria-label="Equity history">
+      <div class="row"><span class="label" id="measure">Ending equity</span>
+        <div class="switch" id="metric" role="group" aria-label="Chart measure">
+          <button aria-pressed="true">Equity</button><button aria-pressed="false">Drawdown</button>
+        </div>
+      </div>
+      <div><span class="big" id="end"></span><span id="movement"></span></div>
+      <div class="figure">
+        <svg id="plot" role="img" aria-label="Simulated equity by snapshot"></svg>
+        <input id="scrub" type="range" min="0" value="0" aria-label="Inspect a snapshot">
+      </div>
+      <div class="row chartfoot"><span id="start"></span><span id="cursorLabel"></span></div>
+    </section>
+    <section class="panel ledger">
+      <h2>Trading summary</h2>
+      <dl>
+        <div class="row"><dt>Closed P&amp;L</dt><dd id="pnl"></dd></div>
+        <div class="row"><dt>Estimated fees</dt><dd id="fees"></dd></div>
+        <div class="row"><dt>Max drawdown</dt><dd id="drawdown"></dd></div>
+        <div class="row"><dt>Settled / filled</dt><dd id="settled"></dd></div>
+        <div class="row"><dt>Win rate</dt><dd id="win"></dd></div>
+        <div class="row"><dt>Days halted</dt><dd id="halted"></dd></div>
+      </dl>
+      <p class="note" id="ledgerNote"></p>
+    </section>
+  </div>
+  <p id="coverage" hidden></p>
+  <div class="grid lower">
+    <section class="panel">
+      <div class="row"><h2>Forecast accuracy</h2><span class="label">Brier score</span></div>
+      <div class="bars">
+        <div class="row">Model<div class="bar"><span id="modelBar"></span></div><span id="model" class="number"></span></div>
+        <div class="row">Entry price<div class="bar"><span id="bookBar"></span></div><span id="book" class="number"></span></div>
+      </div>
+      <div class="gains note">
+        <div>Gain per trade<strong id="tradeGain"></strong></div>
+        <div>Gain per event<strong id="eventGain"></strong></div>
+      </div>
+      <p id="interval"></p>
+      <p class="note" id="judgment"></p>
+    </section>
+    <section class="panel">
+      <div class="row"><h2>Cost sensitivity</h2><output id="rate" for="friction"></output></div>
+      <div class="big" id="stressValue" aria-live="polite"></div>
+      <label class="note" for="friction">Extra cost per settled contract</label>
+      <input type="range" id="friction" min="0" max="5" step="0.5" value="1">
+      <p class="note" id="stressNote"></p>
+    </section>
+  </div>
+  <section class="exclusions" aria-label="Closed profit sensitivity">
+    <div><h2>How much did one result matter?</h2>
+      <p class="note">Each test removes one group from closed P&amp;L at the original costs. All other trades stay fixed.</p></div>
+    <div class="case"><p>Without the best event</p><span class="number" id="withoutEvent"></span><p class="note" id="eventCount"></p></div>
+    <div class="case"><p>Without the best entry day</p><span class="number" id="withoutDay"></span><p class="note" id="dayCount"></p></div>
+  </section>
+  <p id="depthNote" class="note"></p>
+  <details id="method"><summary>How to read this simulation</summary>
+    <p id="design" class="note"></p>
+    <p class="note">The curve shows one point per snapshot, spaced evenly. The final point pays out all known settlements, including those after the final snapshot. Open positions keep their last bid mark, with zero for a missing bid on an observed row. Closed P&amp;L excludes them. Drawdown measures the decline from the highest equity observed so far.</p>
+    <p class="note">The simulator uses the snapshot ask, no queue, no resting orders and an estimated general taker fee rounded up to whole cents per order. A displayed level can disappear before execution. Marks do not test exit size. The extra-cost slider holds trades fixed. AI, data and operating expenses are excluded.</p>
+    <p class="note">The exclusions group closed trades by recorded event and by UTC entry date. They remove the largest net contribution even if all groups lost money. Event calculations require an identifier for every closed trade. Different events can still be related.</p>
+    <p class="note" id="stats"></p>
+  </details>
+</main>
+<footer><span>Local report &nbsp; / &nbsp; No connection required</span><span>Simulated results only</span></footer>
+<script id="data" type="application/json">__REVIEW_DATA__</script>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const data = JSON.parse(el("data").textContent), demo = data.seed !== null, practice = !!data.practice;
+const usd = v => Math.abs(v).toLocaleString("en-US",{style:"currency",currency:"USD"});
+const sign = v => v > 0 ? "+" : v < 0 ? "−" : "";
+const signed = v => sign(v) + usd(v);
+const pct = v => v.toFixed(1)+"%";
+const num = v => v.toLocaleString("en-US");
+const plural = (v,unit) => num(v)+" "+unit+(v===1?"":"s");
+function money(id,v) {
+  el(id).textContent = signed(v);
+  el(id).classList.toggle("positive",v>0);
+  el(id).classList.toggle("negative",v<0);
+}
+let run = data.runs[0], draw = false, index = 0;
+el("strategies").hidden = !demo;
+el("origin").textContent = demo ? "Synthetic demo" : "Private backtest";
+if(practice){
+  const [full,limited]=data.runs;
+  document.title="Fill comparison · Fictional practice";
+  document.querySelector("h1").textContent="Fill comparison";
+  el("origin").textContent="Fictional practice";
+  el("strategies").setAttribute("aria-label","Fill assumption");
+  el("strategies").querySelectorAll("button").forEach((b,i)=>b.textContent=i?"Displayed size":"Ample size");
+  el("comparison").hidden=false;
+  el("contractsChange").textContent=num(full.settled_contracts)+" → "+num(limited.settled_contracts);
+  money("closedChange",(Math.round(limited.closed_pnl*100)-Math.round(full.closed_pnl*100))/100);
+  el("sizeEffect").textContent=!full.fills&&!limited.fills ?
+    "No simulated fills in either run. Check what your strategy asked to buy." :
+    "The same decisions ran twice. Displayed size limited "+plural(limited.depth_limited,"order")+". "+
+    (full.closed_pnl<0&&limited.closed_pnl<0 ? "Both runs lost money." : "Changes in cash can affect later fills.");
+}
+el("stats").textContent = "Lower Brier scores mean smaller squared probability errors. Gain equals the price score minus the model score on the same binary settlements. Gain per event gives each parent event equal weight. Scalar payouts only affect money metrics. The 95% interval for gain per trade uses "+num(data.resamples)+" bootstrap draws. Trades sharing an event or UTC entry day stay together, including indirect links. The interval requires complete event IDs, "+data.minPairs+" pairs and "+data.minGroups+" groups. Groups can still share risks. No test here establishes live profitability.";
+el("print").onclick = () => window.print();
+function toggle(id,action) {
+  const buttons = el(id).querySelectorAll("button");
+  buttons.forEach((button,i)=>button.onclick=()=>{
+    buttons.forEach(b=>b.setAttribute("aria-pressed",String(b===button)));
+    action(i);
+    render();
+  });
+}
+toggle("strategies",i=>{run=data.runs[i];index=run.curve.length-1});
+toggle("metric",i=>draw=i===1);
+function stress(){
+  const cost = Number(el("friction").value);
+  el("rate").textContent = cost+"¢";
+  el("friction").setAttribute("aria-valuetext",cost+" cents extra per contract");
+  money("stressValue",(Math.round(run.closed_pnl*100)-cost*run.settled_contracts)/100);
+  el("stressNote").textContent = "Closed P&L after "+usd(cost*run.settled_contracts/100)+" in added costs across "+num(run.settled_contracts)+" contracts. Fills stay fixed.";
+}
+el("friction").oninput=stress;
+function plot(){
+  const svg=el("plot"), w=svg.clientWidth, h=svg.clientHeight;
+  if(!w||!h) return;
+  let peak=0;
+  const values=run.curve.map(v=>{peak=Math.max(peak,v);return draw?100*(v/peak-1):v});
+  const last=values.length-1;
+  const low=values.reduce((a,b)=>Math.min(a,b)), high=values.reduce((a,b)=>Math.max(a,b));
+  const pad=Math.max((high-low)*.1,draw ? .05 : .01);
+  const rail=draw ? 62 : Math.max(78,usd(high).length*7+14);
+  const top=high+pad, bottom=low-pad, left=0, right=Math.max(1,w-rail), base=h-27;
+  const x=i=>left+(right-left)*i/last, y=v=>6+(top-v)/(top-bottom)*(base-6);
+  const points=values.map((v,i)=>x(i)+","+y(v)).join(" ");
+  const label=v=>draw?pct(v):usd(v), text=(a,b,s,anchor="start")=>
+    '<text x="'+a+'" y="'+b+'" text-anchor="'+anchor+'" fill="#b3ccc2" font-family="monospace" font-size="11">'+s+'</text>';
+  let lines="";
+  for(let i=0;i<5;i++){
+    const n=low+(high-low)*i/4;
+    if (i&&high===low) break;
+    lines+='<path d="M0 '+y(n)+'H'+right+'" stroke="#36544b" stroke-dasharray="3 4"/>'+text(w,y(n)+4,label(n),"end");
+  }
+  for(let i=0;i<=4;i++){
+    const j=Math.round(i*last/4);
+    if(i&&j===Math.round((i-1)*last/4)) continue;
+    lines+=text(x(j),h-4,j===0?"Start":j===last?"Final":"#"+j,j===0?"start":j===last?"end":"middle");
+  }
+  const title=index===0?"Start":index===last?"Final":"Snapshot "+index;
+  el("cursorLabel").textContent=title+" · "+label(values[index]);
+  el("scrub").setAttribute("aria-valuetext",el("cursorLabel").textContent);
+  el("scrub").style.width=right+"px";
+  svg.setAttribute("aria-label",(draw?"Drawdown":"Equity")+" by snapshot. "+el("cursorLabel").textContent);
+  svg.innerHTML='<defs><linearGradient id="ink" x2="0" y2="1"><stop stop-color="var(--trace)" stop-opacity=".21"/><stop offset="1" stop-color="var(--trace)" stop-opacity="0"/></linearGradient></defs>'+lines+
+    '<polygon points="0,'+base+' '+points+' '+right+','+base+'" fill="url(#ink)"/>'+
+    '<polyline fill="none" stroke="var(--trace)" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" points="'+points+'"/>'+
+    '<path d="M'+x(index)+' 0V'+base+'" stroke="#b4cfc6" opacity=".7"/>'+
+    '<circle cx="'+x(index)+'" cy="'+y(values[index])+'" r="5" fill="var(--trace)" stroke="#102b25" stroke-width="2"/>';
+}
+el("scrub").oninput=()=>{index=Number(el("scrub").value);plot()};
+el("scrub").onpointermove=e=>{
+  if(e.pointerType!=="mouse")return;
+  const r=e.target.getBoundingClientRect();
+  index=Math.max(0,Math.min(run.curve.length-1,Math.round((e.clientX-r.left)/r.width*(run.curve.length-1))));
+  e.target.value=index;
+  plot();
+};
+function render(){
+  const s=run, first=s.curve[0], last=s.curve.at(-1), change=100*(last/first-1);
+  el("source").textContent=(demo?"Generated markets  /  Seed "+data.seed:"Captured markets  /  Simulated fills")+"  /  "+s.days+" snapshots";
+  el("measure").textContent=draw?"Maximum drawdown":"Ending equity";
+  el("end").textContent=draw?pct(s.max_drawdown_pct):usd(last);
+  el("movement").textContent=draw?"from peak":sign(change)+pct(Math.abs(change));
+  el("start").textContent="Start "+usd(first);
+  document.querySelector(".chart").classList.toggle("down",draw || change<0);
+  el("scrub").max=s.curve.length-1;
+  el("scrub").value=index;
+  money("pnl",s.closed_pnl);
+  el("fees").textContent=usd(s.fees);
+  el("drawdown").textContent=pct(s.max_drawdown_pct);
+  el("settled").textContent=num(s.settled)+" / "+num(s.fills);
+  el("win").textContent=s.win_rate===null?"—":pct(s.win_rate*100);
+  el("halted").textContent=s.halted_days+" / "+s.days;
+  el("ledgerNote").textContent=s.open ? s.open+" open positions cost "+usd(s.open_cost)+". Their marks affect equity." : "No open positions remain. Closed P&L includes estimated trading fees.";
+  const gaps=[];
+  if(s.unreadable_snapshots)gaps.push(s.unreadable_snapshots+" unreadable snapshots");
+  if(s.missing_days)gaps.push(s.missing_days+" days without captures inside the window");
+  if(s.invalid_outcomes)gaps.push(s.invalid_outcomes+" invalid records in the outcome cache");
+  if(s.depth_missing)gaps.push(s.depth_missing+" orders without usable quote sizes");
+  if(s.unlinked_pairs)gaps.push(plural(s.unlinked_pairs,"forecast")+" missing event IDs");
+  if(s.binary_settled>s.paired_n)gaps.push((s.binary_settled-s.paired_n)+" missing forecasts");
+  if(s.open)gaps.push(s.open+" unresolved positions");
+  if(!s.fills)gaps.push("no filled orders");
+  el("coverage").hidden=!gaps.length;
+  el("coverage").textContent="Incomplete evidence · "+gaps.join(" · ");
+  el("depthNote").textContent=s.requireDepth ?
+    "Displayed size required · "+num(s.depth_checked)+" orders checked · "+num(s.depth_limited)+" size-limited · "+num(s.depth_missing)+" missing or inconsistent." :
+    "Fills assume sufficient size at the quoted ask. No queue or execution delay is simulated.";
+  for (const unit of ["Day","Event"]) {
+    const key=unit.toLowerCase(), value=s["pnl_ex_best_"+key], count=s["closed_"+key+"s"];
+    const target="without"+unit;
+    if(value===null){el(target).className="number";el(target).textContent="—"}
+    else money(target,value);
+    el(key+"Count").textContent=count===null?"Event data incomplete":count<2?"Needs at least two "+key+"s":
+      "1 of "+num(count)+(key==="day"?" UTC entry days":" events")+" removed";
+  }
+  for(const name of ["model","book"]){
+    const score=s["brier_"+name];
+    el(name).textContent=score===null?"—":score.toFixed(4);
+    el(name+"Bar").style.width=(100*(score||0)/Math.max(s.brier_model,s.brier_book,.0001))+"%";
+  }
+  const gain=v=>v===null?"—":sign(v)+Math.abs(v).toFixed(5);
+  el("tradeGain").textContent=gain(s.brier_gain);
+  el("eventGain").textContent=gain(s.brier_gain_per_event);
+  el("interval").textContent = s.interval ?
+    "95% interval per trade ["+s.interval.map(v=>v.toFixed(5)).join(", ")+"]" :
+    s.unlinked_pairs ? "Event links missing" : "Too little evidence for an interval";
+  let finding=s.interval ? (s.interval[0]<=0&&s.interval[1]>=0?"The interval includes zero. The difference is inconclusive.":s.interval[0]>0?"The model scored better on this sample.":"The entry price scored better on this sample.") :
+    s.unlinked_pairs ? "Event weighting and the interval are unavailable." :
+    "An interval needs "+data.minPairs+" pairs in "+data.minGroups+" groups.";
+  if(s.interval && s.brier_gain===0) finding="The two scores tie at the displayed precision.";
+  if (gaps.length && s.interval) finding="The interval only describes available pairs. Resolve the coverage gaps before drawing conclusions.";
+  if(s.brier_gain*s.brier_gain_per_event<0)finding="The stronger forecast changes with event weighting. "+finding;
+  const groups=s.paired_groups ? " "+plural(s.paired_events,"event")+" in "+plural(s.paired_groups,"group")+" linked by event or day. The largest has "+plural(s.largest_group_n,"pair")+"." : "";
+  el("judgment").textContent="Positive gain favors the model. "+plural(s.paired_n,"pair")+" across "+plural(s.entry_days,"UTC entry day")+"."+groups+" "+finding;
+  el("design").textContent=practice?
+    "Prices, sizes and settlements are fictional. The strategy received one observation per market and day, without the generator’s forecast. Both runs replayed the same decisions. The comparison subtracts the ample-size result from the displayed-size result. Keep results from your own code private." :
+    demo?"Generated outcomes only. The signal model receives a noisy estimate of the hidden probability. The reckless bot buys YES regardless of price. The selected seed illustrates risk controls.":"Local replay only. The strategy receives captured snapshots and the simulator applies risk limits. Inspect remaining positions and gaps before interpreting the result. Keep this report private.";
+  stress();plot();
+}
+index=run.curve.length-1;
+new ResizeObserver(plot).observe(el("plot"));
+render();
+</script>
+</body>
+</html>

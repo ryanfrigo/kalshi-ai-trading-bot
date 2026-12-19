@@ -11,16 +11,12 @@ Fixes:
   - kalshi_toolbox/jobs/execute.py: guards that skip non-tradeable / out-of-range prices
   - kalshi_toolbox/jobs/ingest.py: uses is_tradeable_market() instead of inline check
 """
-import asyncio
-import os
-import pytest
 from datetime import datetime
 from unittest.mock import AsyncMock, Mock
 
-from kalshi_toolbox.utils.market_prices import is_tradeable_market, get_market_prices
+from kalshi_toolbox.utils.market_prices import is_tradeable_market
 from kalshi_toolbox.utils.database import Position
 
-pytestmark = pytest.mark.asyncio
 
 
 # ---------------------------------------------------------------------------
@@ -106,7 +102,7 @@ def _make_position(market_id: str = "TEST-MARKET", side: str = "YES") -> Positio
     return Position(
         market_id=market_id,
         side=side,
-        entry_price=0.50,
+        entry_price=0.52,
         quantity=5,
         timestamp=datetime.now(),
         rationale="Issue #42 test",
@@ -122,8 +118,11 @@ def _mock_clients(market_prices: dict):
     db_mock.update_position_to_live = AsyncMock(return_value=None)
 
     kalshi_mock = Mock()
-    kalshi_mock.get_market = AsyncMock(return_value={"market": market_prices})
-    kalshi_mock.place_order = AsyncMock(return_value={"order": {"order_id": "ord-test-42"}})
+    kalshi_mock.get_market = AsyncMock(return_value={"market": {"status": "active", **market_prices}})
+    kalshi_mock.place_order = AsyncMock(return_value={"order": {
+        "order_id": "ord-test-42", "fill_count": "5.00", "remaining_count": "0.00",
+        "average_fill_price": "0.52",
+    }})
     # Ample balance so the pre-order balance guard passes by default.
     kalshi_mock.get_balance = AsyncMock(return_value={"balance": 1_000_000})
     return db_mock, kalshi_mock

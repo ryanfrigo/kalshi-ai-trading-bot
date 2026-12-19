@@ -140,15 +140,13 @@ class TestSimpleKelly:
         opp = make_opportunity(predicted_probability=0.45, market_probability=0.50, edge=-0.05)
         assert _calculate_simple_kelly(opp) == pytest.approx(0.1)
 
-    def test_degenerate_price_yes_falls_back_to_5_percent(self):
-        # market_probability = 0 with YES branch -> division by zero -> legacy 0.05
+    def test_degenerate_price_yes_is_rejected(self):
         opp = make_opportunity(predicted_probability=0.7, market_probability=0.0, edge=0.7)
-        assert _calculate_simple_kelly(opp) == pytest.approx(0.05)
+        assert _calculate_simple_kelly(opp) == 0.0
 
-    def test_degenerate_price_no_falls_back_to_5_percent(self):
-        # market_probability = 1 with NO branch -> division by zero -> legacy 0.05
+    def test_degenerate_price_no_is_rejected(self):
         opp = make_opportunity(predicted_probability=0.9, market_probability=1.0, edge=-0.1)
-        assert _calculate_simple_kelly(opp) == pytest.approx(0.05)
+        assert _calculate_simple_kelly(opp) == 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -180,31 +178,28 @@ class TestKellyFractionsKCE:
         assert opp.fractional_kelly == pytest.approx(0.06)
         assert opp.risk_adjusted_fraction == pytest.approx(0.06)
 
-    def test_win_prob_at_most_half_gives_zero(self):
-        # edge > 0 but win_prob <= 0.5 -> gate fails -> 0
+    def test_favorable_odds_below_half_use_the_actual_price(self):
         opt = make_optimizer()
         opp = make_opportunity(predicted_probability=0.45, market_probability=0.40, edge=0.05)
         result = opt._calculate_kelly_fractions([opp])
-        assert result["TEST-MKT"] == 0.0
-        assert opp.kelly_fraction == 0.0
+        assert result["TEST-MKT"] == pytest.approx((0.05 / 0.60) * 0.8 * 0.25)
+        assert opp.kelly_fraction == pytest.approx(0.05 / 0.60)
 
-    def test_no_edge_gives_zero(self):
+    def test_negative_yes_edge_sizes_the_no_side(self):
         opt = make_optimizer()
         opp = make_opportunity(predicted_probability=0.65, market_probability=0.70, edge=-0.05)
         result = opt._calculate_kelly_fractions([opp])
-        assert result["TEST-MKT"] == 0.0
+        assert result["TEST-MKT"] == pytest.approx((0.05 / 0.70) * 0.8 * 0.25)
 
-    def test_degenerate_market_price_uses_even_odds(self):
-        # market_probability = 0 -> odds fallback 1.0
-        # standard = (1*0.7 - 0.3)/1 = 0.4; conf 1.0; decay 1.0 (60d capped); * 0.25 = 0.1
+    def test_degenerate_market_price_gives_zero(self):
         opt = make_optimizer()
         opp = make_opportunity(
             predicted_probability=0.7, market_probability=0.0, edge=0.7,
             confidence=1.0, time_to_expiry=60.0,
         )
         result = opt._calculate_kelly_fractions([opp])
-        assert result["TEST-MKT"] == pytest.approx(0.1)
-        assert opp.kelly_fraction == pytest.approx(0.4)
+        assert result["TEST-MKT"] == 0.0
+        assert opp.kelly_fraction == 0.0
 
     def test_time_decay_scales_linearly(self):
         # 3 days -> decay 0.1; standard 0.30 * 0.1 = 0.03; conf 1.0; * 0.25 = 0.0075

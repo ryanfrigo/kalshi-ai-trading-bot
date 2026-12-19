@@ -1,51 +1,84 @@
-"""Settlement tracking — measures REALIZED edge from Kalshi's authoritative
-/portfolio/settlements records. Appends settled outcomes to a git-ignored local
-log and summarizes win-rate / P&L. This closes the learning loop: it's how we
-find out whether the near-certain-NO edge is real on Kalshi.
+"""Track recent primary-account settlements in a private log.
+
+Recorded payouts are one component of account results. They cannot establish
+the operator, verify a trade's origin or establish a strategy's performance.
 """
 from __future__ import annotations
 
-import json
-from pathlib import Path
+from decimal import Decimal
 from typing import Any, Dict, List, Optional
+
+from kalshi_toolbox.risk.risk_governor import runtime_file
+from kalshi_toolbox.utils.balances import fixed_amount, fixed_count
+from kalshi_toolbox.utils.order_evidence import identifier, require_primary
+from kalshi_toolbox.utils.records import RecordError, append_locked, read_records, same_records, writer_lock
 
 DEFAULT_SETTLEMENTS_PATH = "data/runtime/settlements.jsonl"
 
 
-def _f(rec: Dict[str, Any], k: str) -> float:
+def verify_settlement_scope(row: dict) -> None:
+    """Journal matching is supported only for the default exchange and primary account."""
+    if not isinstance(row, dict):
+        raise RecordError("Invalid settlement row")
     try:
-        return float(rec.get(k) or 0)
-    except (TypeError, ValueError):
-        return 0.0
+        require_primary(row)
+    except ValueError:
+        raise RecordError("Unverified settlement account or exchange partition") from None
+
+
+def _amount(rec: dict, key: str) -> Decimal:
+    try:
+        parse = fixed_count if key in ("yes_count_fp", "no_count_fp") else fixed_amount
+        return parse(str(rec.get(key)))
+    except ValueError:
+        raise RecordError(f"Missing or invalid settlement field {key}") from None
+
+
+def _revenue(rec: dict) -> Decimal:
+    """Use the exact payout. The deprecated integer value drops fractional cents."""
+    cents = rec.get("revenue")
+    if "revenue" in rec and (type(cents) is not int or cents < 0):
+        raise RecordError("Invalid settlement revenue")
+    if "revenue_dollars" in rec:
+        dollars = _amount(rec, "revenue_dollars")
+        if cents is not None and int(dollars * 100) != cents:
+            raise RecordError("Conflicting settlement revenue fields")
+        return dollars
+    if cents is None:
+        raise RecordError("Missing settlement revenue")
+    return Decimal(cents) / 100
 
 
 def settlement_pnl(rec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Realized outcome for one settlement record, or None if no position held.
 
-    revenue is in cents (value=100 == $1.00 settlement); cost/fee in dollars.
-    pnl = revenue - cost - fees. won = held side matched market_result.
+    Payout less entry cost and fees. Only binary outcomes have a win label.
+    https://docs.kalshi.com/api-reference/portfolio/get-settlements
     """
-    yc, nc = _f(rec, "yes_count_fp"), _f(rec, "no_count_fp")
+    verify_settlement_scope(rec)
+    yc, nc = _amount(rec, "yes_count_fp"), _amount(rec, "no_count_fp")
     if yc <= 0 and nc <= 0:
         return None
+    mixed = yc > 0 and nc > 0
     held_side = "yes" if yc >= nc else "no"
     x = yc if held_side == "yes" else nc
-    count = int(x) if x == int(x) else x
+    count = int(x) if x == int(x) else float(x)
     result = rec.get("market_result")
-    cost = _f(rec, "yes_total_cost_dollars") + _f(rec, "no_total_cost_dollars")
-    fee = _f(rec, "fee_cost")
-    revenue = _f(rec, "revenue") / 100.0
+    cost = _amount(rec, "yes_total_cost_dollars") + _amount(rec, "no_total_cost_dollars")
+    fee = _amount(rec, "fee_cost")
+    revenue = _revenue(rec)
     return {
         "ticker": rec.get("ticker"),
         "event": rec.get("event_ticker"),
         "held_side": held_side,
+        **({"mixed_sides": True} if mixed else {}),
         "count": count,
-        "won": held_side == result,
+        "won": held_side == result if not mixed and result in ("yes", "no") else None,
         "result": result,
-        "cost": round(cost, 4),
-        "revenue": round(revenue, 4),
-        "fee": fee,
-        "pnl": round(revenue - cost - fee, 4),
+        "cost": float(cost),
+        "revenue": float(revenue),
+        "fee": float(fee),
+        "pnl": float(revenue - cost - fee),
         "settled_time": rec.get("settled_time"),
     }
 
@@ -79,9 +112,12 @@ def settlement_to_record(settlement: Dict[str, Any]) -> Optional[Dict[str, Any]]
     is the average entry price (cost/count). Returns None when no side was held.
     PURE.
     """
+    verify_settlement_scope(settlement)
+    if settlement.get("mixed_sides"):
+        return None
     side = settlement.get("held_side")
     result = settlement.get("result")
-    if not side or result is None:
+    if side not in ("yes", "no") or result not in ("yes", "no"):
         return None
     x = float(settlement.get("count") or 0)
     count = int(x) if x == int(x) else x
@@ -104,69 +140,104 @@ def settlement_to_record(settlement: Dict[str, Any]) -> Optional[Dict[str, Any]]
             # upstream ``won`` — this drives the policy's block signal, so keep it
             # decoupled from any future change to settlement_pnl's semantics.
             "won": side == result,
-            "pnl": round(float(settlement.get("pnl") or 0.0), 4),
+            "pnl": float(settlement.get("pnl") or 0.0),
             "settled_time": settlement.get("settled_time"),
         },
     }
 
 
 async def fetch_settlements(kalshi_client, limit: int = 200) -> List[Dict[str, Any]]:
+    """Bounded recent primary history. Validate the last page before applying the limit."""
+    if type(limit) is not int or limit < 1:
+        raise RecordError("Invalid settlement limit")
     out: List[Dict[str, Any]] = []
+    seen = set()
     cursor = None
     for _ in range(10):
-        params = {"limit": min(limit, 200)}
+        # The endpoint otherwise defaults to every accessible subaccount.
+        params = {"limit": min(limit, 200), "subaccount": 0}
         if cursor:
             params["cursor"] = cursor
         resp = await kalshi_client._make_authenticated_request(
             "GET", "/trade-api/v2/portfolio/settlements", params=params)
-        out.extend(resp.get("settlements", []))
+        if not isinstance(resp, dict) or not isinstance(resp.get("settlements"), list):
+            raise RecordError("Malformed settlements page")
+        out.extend(unseen_settlements(out, resp["settlements"]))
         cursor = resp.get("cursor")
-        if not cursor or len(out) >= limit:
-            break
-    return out
+        if not isinstance(cursor, str) or (cursor and not cursor.strip()) or cursor in seen:
+            raise RecordError("Invalid or repeated settlements cursor")
+        if cursor == "" or len(out) >= limit:
+            return out[:limit]
+        seen.add(cursor)
+    raise RecordError("Settlement page limit reached before requested coverage")
 
 
-def load_settlements(path: str = DEFAULT_SETTLEMENTS_PATH) -> List[Dict[str, Any]]:
-    p = Path(path)
-    if not p.exists():
-        return []
-    rows = []
-    for line in p.read_text().splitlines():
-        if line.strip():
-            try:
-                rows.append(json.loads(line))
-            except ValueError:
-                pass
-    return rows
+def load_settlements(path: str = DEFAULT_SETTLEMENTS_PATH, *, strict: bool = False) -> List[Dict[str, Any]]:
+    p = runtime_file(DEFAULT_SETTLEMENTS_PATH, path)
+    rows = read_records(p, strict=strict)
+    return unseen_settlements([], rows) if strict else rows
+
+
+def unseen_settlements(existing: list[dict], rows: list[dict]) -> list[dict]:
+    """Do not count a corrected timestamp for the same market as another payout."""
+    seen = {}
+    new = []
+    for i, row in enumerate((*existing, *rows)):
+        verify_settlement_scope(row)
+        try:
+            key = identifier(row.get("ticker"))
+        except ValueError:
+            raise RecordError("Missing or invalid settlement market") from None
+        if key in seen:
+            if not same_records([seen[key]], [row]):
+                raise RecordError("Changed settlement. Reconcile a copy of the local records.")
+            continue
+        seen[key] = row
+        if i >= len(existing):
+            new.append(row)
+    return new
 
 
 def record_settlements(rows: List[Dict[str, Any]], path: str = DEFAULT_SETTLEMENTS_PATH) -> List[Dict[str, Any]]:
-    """Append new settled rows, deduped by (ticker, settled_time). Returns the new ones."""
-    seen = {(r.get("ticker"), r.get("settled_time")) for r in load_settlements(path)}
-    new = [r for r in rows if (r.get("ticker"), r.get("settled_time")) not in seen]
-    if new:
-        p = Path(path)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        with p.open("a") as f:
-            for r in new:
-                f.write(json.dumps(r) + "\n")
+    """Append unique market settlements after checking account scope and corrections."""
+    if not rows:
+        return []
+    p = runtime_file(DEFAULT_SETTLEMENTS_PATH, path)
+    with writer_lock(p):
+        new = unseen_settlements(load_settlements(path, strict=True), rows)
+        if new:
+            append_locked(p, new)
     return new
 
 
 def summarize_settlements(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     n = len(rows)
-    wins = sum(1 for r in rows if r.get("won"))
-    pnl = sum(r.get("pnl", 0.0) for r in rows)
+    binary_n = wins = 0
+    pnl = Decimal(0)
     by_side: Dict[str, Dict[str, Any]] = {}
     for r in rows:
-        d = by_side.setdefault(r.get("held_side", "?"), {"n": 0, "wins": 0, "pnl": 0.0})
+        verify_settlement_scope(r)
+        side = "mixed" if r.get("mixed_sides") else r.get("held_side", "?")
+        d = by_side.setdefault(side, {"n": 0, "binary_n": 0, "wins": 0, "pnl": Decimal(0)})
         d["n"] += 1
-        d["wins"] += 1 if r.get("won") else 0
-        d["pnl"] = round(d["pnl"] + r.get("pnl", 0.0), 4)
+        if (side != "mixed" and type(r.get("won")) is bool
+                and ("result" not in r or r["result"] in ("yes", "no"))):
+            binary_n += 1
+            d["binary_n"] += 1
+            wins += int(r["won"])
+            d["wins"] += int(r["won"])
+        amount = Decimal(str(r["pnl"]))
+        if not amount.is_finite():
+            raise RecordError("Invalid settlement result")
+        pnl += amount
+        d["pnl"] += amount
+    for d in by_side.values():
+        d["pnl"] = float(d["pnl"])
     return {
         "n": n,
         "wins": wins,
-        "win_rate": (wins / n if n else None),
-        "pnl": round(pnl, 4),
+        "win_rate": (wins / binary_n if binary_n else None),
+        "binary_n": binary_n,
+        "pnl": float(pnl),
         "by_side": by_side,
     }

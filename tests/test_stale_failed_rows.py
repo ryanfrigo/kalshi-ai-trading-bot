@@ -221,11 +221,13 @@ def test_full_orders_page_with_a_cursor_is_unknown(db):
         db, RawExchange({"market_positions": []}, {"orders": _orders(100), "cursor": "next"}))
 
 
-@pytest.mark.parametrize("body", [
-    {"orders": _orders(99), "cursor": "next"},  # short page: complete
-    {"orders": _orders(100), "cursor": ""},     # no cursor: last page
-])
-def test_short_or_last_orders_page_is_read(body):
+def test_short_orders_page_with_repeating_cursor_stays_unknown(db):
+    _unknown_and_left_open(
+        db, RawExchange({"market_positions": []}, {"orders": _orders(1), "cursor": "next"}))
+
+
+def test_last_orders_page_is_read():
+    body = {"orders": _orders(100), "cursor": ""}
     ex = RawExchange({"market_positions": []}, body)
     n = len(body["orders"])
     assert run(_read_ticker_state(client(ex), "MKT-1", MagicMock())) == (0.0, n, float(n))
@@ -256,14 +258,14 @@ def test_unreadable_order_entries_still_count_as_orders(db, order, qty):
 
 def test_one_row_that_fails_to_void_does_not_stop_the_others(db):
     bad, good = add_row(db, 11, market_id="MKT-1"), add_row(db, 11, market_id="MKT-2")
-    real = db.update_position_status
+    real = db.void_stale_entry
 
-    async def flaky(pid, status_):
+    async def flaky(pid):
         if pid == bad:
             raise RuntimeError("db locked")
-        return await real(pid, status_)
+        return await real(pid)
 
-    db.update_position_status = flaky
+    db.void_stale_entry = flaky
     assert run(reconcile_stale_failed_rows(db, client(Exchange()))) == 1
     assert status(db, bad) == ("open", 0)
     assert status(db, good) == ("voided", 0)

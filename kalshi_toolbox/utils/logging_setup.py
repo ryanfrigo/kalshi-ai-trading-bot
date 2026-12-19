@@ -4,88 +4,202 @@ Provides structured logging with file rotation and multiple output targets.
 """
 
 import logging
-import logging.handlers
 import os
+import stat
 import sys
 from pathlib import Path
 from typing import Optional
 
 import structlog
-from structlog import configure, get_logger
-
-from kalshi_toolbox.config.settings import settings
+from structlog import get_logger
 
 
-def setup_logging(log_level: str = "INFO") -> None:
-    """
-    Set up structured logging for the trading system.
-    Creates a new log file for each run with timestamp.
-    
-    Args:
-        log_level: Logging level (DEBUG, INFO, WARNING, ERROR)
-    """
+def _private_log(path: str, flags: int) -> int:
+    """Create local diagnostics privately and check links before truncation."""
+    if Path(path).is_symlink():
+        raise OSError("Unexpected link at the log destination")
+    safe_flags = (flags & ~os.O_TRUNC) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, safe_flags, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise OSError("The log destination must be a regular file with a single link")
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        if flags & os.O_TRUNC:
+            os.ftruncate(fd, 0)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+class _PrivateFileHandler(logging.FileHandler):
+    def _open(self):
+        return open(self.baseFilename, self.mode, encoding="utf-8", opener=_private_log)
+
+
+# Free-form messages in the legacy strategies can contain account values,
+# market data, prompts or provider errors. Only reviewed static text passes.
+_SAFE_EVENTS = frozenset(
+    {
+        "Logging system initialized",
+        "Trading bot started",
+        "Trading bot shut down gracefully",
+        "Initializing database manager",
+        "Kalshi client initialized",
+        "Kalshi client closed",
+        "Starting unified trading system",
+        "Inconsistent trading mode. Skipping the strategy cycle.",
+        "Inconsistent trade mode. Skipping entry.",
+        "Inconsistent trade mode. Skipping allocations.",
+        "Invalid tracking mode. No exit work performed.",
+        "Starting enhanced position tracking job with sell limit orders.",
+        "Recorded a portfolio entry using its actual size.",
+        "Recorded immediate entry using its actual size.",
+        "Risk checks unavailable. Order refused.",
+        "Failed to load private key",
+        "Failed to sign request",
+        "API request failed without retry",
+        "Request failed. Retrying.",
+        "Order acknowledgement uncertain. Checking order history.",
+        "Invalid trade mode. Entry skipped.",
+        "Entry ask no longer fits the evaluated limit",
+        "Entry exceeds available cash including estimated fee",
+        "Entry has changed or is already claimed. Check receipts.",
+        "Could not verify the entry or record its intent. No order sent.",
+        "Entry receipt could not be committed. Reconcile before retrying.",
+        "Entry outcome unknown. Check the recorded client ID before retrying.",
+        "Paper preview saved. No order or fill recorded.",
+        "Paper exit preview. Position unchanged.",
+        "Could not save the paper preview. No order sent.",
+        "Exit refused. No verified quantity available.",
+        "Exit refused. Position changed or already claimed.",
+        "Could not establish the exit claim. No new sell sent.",
+        "Exit refusal could not be recorded. Review the pending request.",
+        "Exit acknowledgement uncertain. The original request stays pending.",
+        "Position changed before exit confirmation. Review the ledger.",
+        "Exit could not be verified or committed. Check the original request.",
+        "Partial sale recorded. The unsold quantity remains open.",
+        "Exit replacement stopped. Verify the existing order.",
+        "Exit blocked because the holding could not be verified.",
+        "Immediate entry evaluation failed. Review receipts before retrying.",
+        "No confirmed entry. Review receipts before retrying.",
+        "The delegated model request failed.",
+        "Failed to initialize the model client.",
+        "Strategy cycle completed. Check receipts for actual fills.",
+        "Strategy cycle failed. Check receipts before retrying.",
+    }
+)
+_ERRORS = frozenset(
+    {
+        "ValueError",
+        "TypeError",
+        "RuntimeError",
+        "OSError",
+        "PermissionError",
+        "FileNotFoundError",
+        "TimeoutError",
+        "KalshiAPIError",
+        "KalshiOrderBlocked",
+        "KalshiOrderOutcomeUnknown",
+        "RecordError",
+        "ReadTimeout",
+        "ConnectError",
+        "OperationalError",
+        "IntegrityError",
+        "CancelledError",
+        "Exception",
+    }
+)
+_PACKAGE = Path(__file__).resolve().parents[1]
+
+
+def _event(message):
+    return message if type(message) is str and message in _SAFE_EVENTS else "Details withheld"
+
+
+def _error_kind(exc):
+    if exc is True:
+        exc = sys.exc_info()
+    if isinstance(exc, tuple) and exc:
+        exc = exc[0]
+    if isinstance(exc, BaseException):
+        exc = type(exc)
+    if not isinstance(exc, type):
+        return None
+    name = exc.__name__
+    return name if name in _ERRORS else "Exception"
+
+
+def _private_event(logger, method, event):
+    """Drop structured context before passing an event to any logging handler."""
+    error = _error_kind(event.get("exc_info"))
+    return (_event(event.get("event")),), {"extra": {"diagnostic_error": error}}
+
+
+class _DiagnosticFormatter(logging.Formatter):
+    """Never render arbitrary messages, positional arguments, paths or exceptions."""
+
+    def format(self, record):
+        from datetime import datetime, timezone
+
+        at = datetime.fromtimestamp(record.created, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
+        level = {10: "DEBUG", 20: "INFO", 30: "WARNING", 40: "ERROR", 50: "CRITICAL"}.get(
+            record.levelno, "LOG"
+        )
+        source = "external"
+        try:
+            path = Path(record.pathname).relative_to(_PACKAGE)
+        except (TypeError, ValueError):
+            pass
+        else:
+            if path.suffix == ".py" and all(p.isidentifier() for p in path.with_suffix("").parts):
+                source = f"{path.as_posix()}:{record.lineno}"
+        error = getattr(record, "diagnostic_error", None)
+        if type(error) is not str or error not in _ERRORS:
+            error = _error_kind(record.exc_info)
+        cause = f" ({error})" if error else ""
+        return f"{at}  {level}  {source}  {_event(record.msg)}{cause}"
+
+
+def setup_logging(log_level: str = "INFO", *, write_files: bool = True) -> None:
+    """Configure private diagnostics. Short CLI commands use stderr only."""
     from datetime import datetime
-    
-    # Create logs directory if it doesn't exist
-    logs_dir = Path("logs")
-    logs_dir.mkdir(exist_ok=True)
-    
-    # Create timestamped log file name
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    log_file = logs_dir / f"trading_system_{timestamp}.log"
-    
-    # Create a "latest.log" symlink/copy for easy access
-    latest_log = logs_dir / "latest.log"
 
-    # Silence noisy loggers
     logging.getLogger("httpx").setLevel(logging.WARNING)
-
-    # Configure structlog for human-readable output
     structlog.configure(
-        processors=[
-            structlog.stdlib.filter_by_level,
-            structlog.stdlib.add_logger_name,
-            structlog.stdlib.add_log_level,
-            structlog.stdlib.PositionalArgumentsFormatter(),
-            structlog.processors.TimeStamper(fmt="%Y-%m-%d %H:%M:%S", utc=False),
-            structlog.processors.StackInfoRenderer(),
-            structlog.processors.format_exc_info,
-            structlog.processors.UnicodeDecoder(),
-            structlog.dev.ConsoleRenderer(colors=True, exception_formatter=structlog.dev.rich_traceback),
-        ],
+        processors=[structlog.stdlib.filter_by_level, _private_event],
         context_class=dict,
         logger_factory=structlog.stdlib.LoggerFactory(),
         wrapper_class=structlog.stdlib.BoundLogger,
         cache_logger_on_first_use=True,
     )
-    
-    # Configure standard library logging
-    logging.basicConfig(
-        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-        level=getattr(logging, log_level.upper()),
-        handlers=[
-            logging.FileHandler(log_file),
-            logging.FileHandler(latest_log, mode='w'),
-            logging.StreamHandler(sys.stdout),
-        ],
-    )
-    
-    # Log startup message
-    logger = get_trading_logger("logging")
-    logger.info(
-        "Logging system initialized",
-        log_file=str(log_file),
-        latest_log=str(latest_log),
-        log_level=log_level,
-        console_enabled=True,
-        file_enabled=True
-    )
+
+    handlers = []
+    if write_files:
+        directory = Path("logs")
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if directory.is_symlink() or not directory.is_dir():
+            raise OSError("Trading logs require a real directory")
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        handlers.append(_PrivateFileHandler(directory / f"trading_system_{stamp}.log"))
+        try:
+            handlers.append(_PrivateFileHandler(directory / "latest.log", mode="w"))
+        except BaseException:
+            handlers[0].close()
+            raise
+    handlers.append(logging.StreamHandler(sys.stdout if write_files else sys.stderr))
+    for handler in handlers:
+        handler.setFormatter(_DiagnosticFormatter())
+    logging.basicConfig(level=getattr(logging, log_level.upper()), handlers=handlers)
+    get_trading_logger("logging").info("Logging system initialized")
 
 
 def get_trading_logger(name: str) -> structlog.stdlib.BoundLogger:
     """
     Get a logger instance for the trading system.
-    
+
     Args:
         name: Logger name (typically module name)
     
@@ -194,4 +308,4 @@ def log_error_with_context(
         error_message=str(error),
         **context,
         exc_info=True
-    ) 
+    )

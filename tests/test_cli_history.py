@@ -6,7 +6,7 @@ from kalshi_toolbox import cli
 
 
 def _run(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "__file__", str(tmp_path / "kalshi_toolbox" / "cli.py"))
+    monkeypatch.chdir(tmp_path)
     cli.cmd_history(argparse.Namespace(limit=10))
     return capsys.readouterr().out
 

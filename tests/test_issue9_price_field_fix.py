@@ -22,7 +22,7 @@ from kalshi_toolbox.jobs.execute import execute_position
 from datetime import datetime
 
 
-class TestIssue9PriceFieldFix(unittest.TestCase):
+class TestIssue9PriceFieldFix(unittest.IsolatedAsyncioTestCase):
     """Test the fix for Issue #9 - order payload price fields"""
     
     def setUp(self):
@@ -33,6 +33,7 @@ class TestIssue9PriceFieldFix(unittest.TestCase):
         # Mock market data with typical ask/bid prices
         self.mock_market_data = {
             'market': {
+                'status': 'active',
                 'yes_ask': 45,  # 45 cents
                 'no_ask': 55,   # 55 cents  
                 'yes_bid': 40,
@@ -123,9 +124,11 @@ class TestIssue9PriceFieldFix(unittest.TestCase):
         
         # Mock the kalshi client to return market data
         self.mock_kalshi_client.get_market.return_value = self.mock_market_data
-        self.mock_kalshi_client.place_order.return_value = {
-            'order': {'order_id': 'test_order_123'}
-        }
+        self.mock_kalshi_client.get_balance.return_value = {"balance": 1000}
+        self.mock_kalshi_client.place_order.return_value = {"order": {
+            "order_id": "test_order_123", "fill_count": "1.00", "remaining_count": "0.00",
+            "average_fill_price": "0.45",
+        }}
         
         # Create test position
         position = Position(

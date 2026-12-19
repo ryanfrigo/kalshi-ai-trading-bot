@@ -18,6 +18,8 @@ import logging
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 
+import math
+
 import aiosqlite
 
 from kalshi_toolbox.strategies.category_scorer import CategoryScorer, infer_category, BLOCK_THRESHOLD, get_allocation_pct
@@ -107,6 +109,9 @@ class PortfolioEnforcer:
         Returns (allowed: bool, reason: str).
         Does NOT raise — callers decide whether to use BlockedTradeError.
         """
+        if isinstance(amount, bool) or not math.isfinite(amount) or amount <= 0:
+            self._blocked_count += 1
+            return False, "Trade amount must be finite and positive"
         cat = category or infer_category(ticker, title)
         score = await self.scorer.get_score(cat)
         max_alloc = get_allocation_pct(score)

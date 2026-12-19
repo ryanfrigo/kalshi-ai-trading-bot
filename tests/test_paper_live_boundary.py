@@ -25,7 +25,6 @@ import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import parse_qs
 
@@ -63,8 +62,13 @@ class Exchange:
         if method != "GET":
             if method == "POST" and path == ORDERS:
                 body = json.loads(request.content)
-                return httpx.Response(201, json={"order_id": "O-1", "fill_count": "0.00",
-                                                 "status": "resting", "ticker": body["ticker"]})
+                immediate = body["time_in_force"] == "immediate_or_cancel"
+                return httpx.Response(201, json={
+                    "order_id": "O-1", "fill_count": "0.00",
+                    "client_order_id": body["client_order_id"], "ticker": body["ticker"],
+                    "remaining_count": "0.00" if immediate else body["count"],
+                    "status": "canceled" if immediate else "resting",
+                })
             return httpx.Response(405, json={"error": "fake exchange: mutation refused"})
         if path.endswith("/portfolio/balance"):
             return httpx.Response(200, json={"balance": 100_000, "portfolio_value": 0})
@@ -306,6 +310,53 @@ def test_run_live_flag_is_the_switch(wire):
     assert seen["live"] is True and seen["enabled"] is True
 
 
+def test_run_can_only_tighten_existing_settings_and_restores_them(wire, monkeypatch):
+    from kalshi_toolbox import bot as bot_module
+    from kalshi_toolbox.config import settings as cfg
+
+    t = cfg.settings.trading
+    monkeypatch.setattr(t, "max_position_size_pct", 1.0)
+    monkeypatch.setattr(t, "kelly_fraction", 0.1)
+    monkeypatch.setattr(t, "min_confidence_to_trade", 0.78)
+    monkeypatch.setattr(cfg, "max_drawdown", 0.05)
+    monkeypatch.setattr(cfg, "max_sector_exposure", 0.44)
+    monkeypatch.setattr(t, "live_trading_enabled", False)
+    seen = []
+
+    async def fake_run(self):
+        seen.append((t.max_position_size_pct, t.kelly_fraction, t.min_confidence_to_trade,
+                     cfg.max_drawdown, cfg.max_sector_exposure, self.live_mode))
+        raise RuntimeError("stop the mocked run")
+
+    with patch.object(bot_module.TradingBot, "run", fake_run):
+        assert isinstance(run_cli("run", "--live"), RuntimeError)
+    assert seen == [(1.0, 0.1, 0.78, 0.05, 0.30, True)]
+    assert cfg.max_sector_exposure == 0.44 and t.live_trading_enabled is False
+
+
+@pytest.mark.parametrize("invalid", [None, "false", "0", 0, 1, float("nan")])
+def test_no_implicit_live_or_dry_modes(wire, invalid):
+    from kalshi_toolbox import bot as bot_module
+    from kalshi_toolbox.strategies.safe_compounder import SafeCompounder
+
+    with pytest.raises(TypeError):
+        bot_module.TradingBot(live_mode=invalid)
+    with pytest.raises(TypeError):
+        SafeCompounder(client=MagicMock(), dry_run=invalid)
+    if invalid is not None:
+        compounder = SafeCompounder(client=MagicMock())
+        with pytest.raises(TypeError):
+            asyncio.run(compounder.run(dry_run=invalid))
+        assert compounder.dry_run is True
+
+
+@pytest.mark.parametrize("value", [True, float("nan"), -1, 10.5, "0.2"])
+def test_invalid_sizing_setting_prevents_startup(wire, monkeypatch, value):
+    from kalshi_toolbox.config.settings import settings
+    monkeypatch.setattr(settings.trading, "kelly_fraction", value)
+    assert _captured_bot(["run"]) == {}
+
+
 def test_bot_module_default_is_paper(wire):
     from kalshi_toolbox import bot as bot_module
     from kalshi_toolbox.config.settings import settings
@@ -340,8 +391,8 @@ async def _seed_live_row(tmp_path, ticker="T-PT", take_profit=0.48):
     from kalshi_toolbox.utils.database import DatabaseManager, Position
     db = DatabaseManager(db_path=str(tmp_path / "trading_system.db"))
     await db.initialize()
-    # a row exactly as a prior `--live` run (or a paper "simulated" fill, see
-    # execute_position's else-branch) leaves it: open, live=1
+    # A live fill and a paper fill from an older version could both leave
+    # this open, live=1 row. A paper run must leave either one untouched.
     await db.add_position(Position(ticker, "YES", 0.40, 4, datetime.now(), live=True,
                                    confidence=0.7, stop_loss_price=0.37, take_profit_price=take_profit))
     return db
@@ -436,17 +487,22 @@ def test_paper_trader_never_reaches_an_order_method():
 @pytest.mark.asyncio
 async def test_paper_trader_scan_sends_no_mutation(wire, tmp_path, monkeypatch):
     from kalshi_toolbox.paper import runner as paper_trader
-    args = [a for a in ("main", "run_scan", "scan_once") if hasattr(paper_trader, a)]
-    assert args, "paper_trader entry point renamed: update this test"
-    fn = getattr(paper_trader, "run_scan", None) or getattr(paper_trader, "scan_once", None)
-    if fn is not None:
-        with patch("kalshi_toolbox.clients.xai_client.XAIClient", MagicMock()), \
-             patch("kalshi_toolbox.jobs.ingest.run_ingestion", AsyncMock()), \
-             patch("kalshi_toolbox.jobs.decide.make_decision_for_market", AsyncMock(return_value=None)):
-            try:
-                await fn()
-            except Exception:                              # noqa: BLE001
-                pass
+    from kalshi_toolbox.paper import tracker
+    from tests.test_paper_public import example
+
+    reader = AsyncMock()
+    reader.get_market.return_value = {"market": example()}
+    monkeypatch.setattr(paper_trader, "PublicMarkets", lambda: reader)
+    monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "paper.db"))
+    path = tmp_path / "input.json"
+    path.write_text(json.dumps({
+        "ticker": "DEMO-ABC", "side": "NO", "action": "BUY", "confidence": .88, "limit_price": 44,
+    }))
+    assert await paper_trader.main(["--scan", "DEMO-ABC", "--decision", str(path)]) == 0
+    assert reader.get_market.await_count == 2
+    reader.close.assert_awaited_once()
+    assert tracker.get_pending_signals()[0]["entry_price"] == .44
+    assert wire.log == []
     assert_clean(wire)
 
 
@@ -473,8 +529,26 @@ def test_inventory_order_call_sites_are_all_audited():
 
 def test_inventory_client_has_exactly_two_mutating_methods():
     src = (REPO / "kalshi_toolbox" / "clients" / "kalshi_client.py").read_text()
-    verbs = re.findall(r'"(POST|DELETE|PUT|PATCH)"', src)
-    assert sorted(verbs) == ["DELETE", "POST"], verbs
+    # Inspect actual dispatches. A POST comparison in the retry guard is not
+    # a request. Reject dynamic verbs and direct HTTP writes outside the guard.
+    methods = []
+    direct = []
+    for node in ast.walk(ast.parse(src)):
+        if not isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef)):
+            continue
+        for call in ast.walk(node):
+            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+                continue
+            method = call.func.attr
+            if method == "_make_authenticated_request":
+                assert call.args and isinstance(call.args[0], ast.Constant), node.name
+                verb = call.args[0].value
+                if verb != "GET":
+                    methods.append((node.name, verb))
+            elif method in {"post", "delete", "patch", "put", "request", "send"}:
+                direct.append((node.name, method))
+    assert sorted(methods) == [("cancel_order", "DELETE"), ("place_order", "POST")]
+    assert direct == [("_make_authenticated_request", "request")]
     for name in ("amend_order", "batch_create_orders", "batch_cancel_orders"):
         assert not hasattr(KalshiClient, name)
 
@@ -539,7 +613,11 @@ async def test_place_sell_limit_order_refuses_without_live(wire, tmp_path):
     ok = await place_sell_limit_order(pos, 0.55, MagicMock(), c, order_out=order)
     assert ok is False and order == {}
     assert wire.log == [] and wire.mutations == []
-    ok = await place_sell_limit_order(pos, 0.55, MagicMock(), c, live=True)
+    from kalshi_toolbox.utils.database import DatabaseManager
+    db = DatabaseManager(str(tmp_path / "sell-control.db"))
+    await db.initialize()
+    pos.id = await db.add_position(pos)
+    ok = await place_sell_limit_order(pos, 0.55, db, c, live=True)
     assert ok is True and [m for m, _ in wire.mutations] == ["POST"]
     await c.close()
 
@@ -570,7 +648,7 @@ async def test_profit_and_stop_helpers_default_paper(wire, tmp_path, helper, mar
     ("exit_level", {"status": "active", "yes_bid_dollars": 0.46, "yes_ask_dollars": 0.48,
                     "no_bid_dollars": 0.52, "no_ask_dollars": 0.54}, {"take_profit": 0.45}, "take_profit"),
     # resolution: used to close the row and log pnl with no sell
-    ("resolution", {"status": "closed", "result": "yes", "yes_bid_dollars": 0.0,
+    ("resolution", {"status": "finalized", "result": "yes", "yes_bid_dollars": 0.0,
                     "no_bid_dollars": 0.0}, {}, "market_resolution"),
 ])
 async def test_paper_run_leaves_db_byte_identical_and_sends_nothing(wire, tmp_path, name, market, pos_kw, reason):
@@ -578,6 +656,8 @@ async def test_paper_run_leaves_db_byte_identical_and_sends_nothing(wire, tmp_pa
     from kalshi_toolbox.jobs.track import run_tracking
     db = await _tracking_setup(wire, tmp_path, **pos_kw)
     wire.markets["T-PT"] = dict(market)
+    if name == "resolution":
+        wire.markets["T-PT"].update(ticker="T-PT", settlement_ts=datetime.now(timezone.utc).isoformat())
     before = _dump(tmp_path)
     assert before["positions"], "seed row missing"
     seen = []

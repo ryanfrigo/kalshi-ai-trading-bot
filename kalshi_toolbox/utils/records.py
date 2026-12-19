@@ -1,0 +1,155 @@
+"""Local JSONL records with cooperating writers and atomic reconciliation."""
+
+import json
+import os
+import stat
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+
+from kalshi_toolbox.utils.strict_json import loads
+
+
+class RecordError(ValueError):
+    """The stored records need attention before the next update."""
+
+
+def _check_file(info: os.stat_result) -> None:
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise RecordError("Expected a regular file without links. Verify the runtime directory.")
+
+
+def _check_target(path: Path) -> None:
+    try:
+        _check_file(path.lstat())
+    except FileNotFoundError:
+        pass
+
+
+def _open(path: Path, flags: int, mode: str):
+    _check_target(path)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        _check_file(os.fstat(fd))
+        return os.fdopen(fd, mode)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def sync_directory(directory: Path) -> None:
+    """Persist directory entries on POSIX after creating or replacing a file."""
+    if os.name == "posix":
+        fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def same_records(left: list[dict], right: list[dict]) -> bool:
+    """A boolean and a count of one must compare differently in a snapshot."""
+    return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(
+        right, sort_keys=True, allow_nan=False
+    )
+
+
+def open_record(path: Path):
+    """Open regular, single-link local records for reading without following links."""
+    return _open(path, os.O_RDONLY, "rb")
+
+
+def read_records(path: Path, *, strict: bool = True) -> list[dict]:
+    """Use non-strict mode only for recovering the readable subset of a file."""
+    try:
+        stream = open_record(path)
+    except FileNotFoundError:
+        return []
+    records = []
+    with stream:
+        for index, line in enumerate(stream, 1):
+            if not line.strip():
+                continue
+            try:
+                row = loads(line.decode("utf-8"))
+                if not isinstance(row, dict):
+                    raise ValueError
+            except ValueError:
+                if strict:
+                    raise RecordError(
+                        f"Invalid record at line {index}. Preserve the original and reconcile a copy."
+                    ) from None
+            else:
+                records.append(row)
+    return records
+
+
+@contextmanager
+def writer_lock(path: Path):
+    """Lock a stable sibling, since the data inode changes on replacement."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = path.with_name(path.name + ".lock")
+    with _open(lock, os.O_CREAT | os.O_RDWR, "r+b") as stream:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+        _check_target(path)
+        yield  # Closing the descriptor releases the lock, including on errors.
+
+
+def append_locked(path: Path, rows: list[dict]) -> None:
+    """Append under writer_lock. Never fuse a new decision to a partial last line."""
+    block = "".join(json.dumps(row, allow_nan=False) + "\n" for row in rows).encode()
+    with _open(path, os.O_CREAT | os.O_RDWR | os.O_APPEND, "a+b") as stream:
+        if stream.seek(0, os.SEEK_END):
+            stream.seek(-1, os.SEEK_END)
+            if stream.read(1) != b"\n":
+                block = b"\n" + block
+        stream.write(block)
+        stream.flush()
+        os.fsync(stream.fileno())
+    sync_directory(path.parent)
+
+
+def replace_bytes_locked(path: Path, data: bytes) -> None:
+    """Install one private record under writer_lock, preserving the old file on failure."""
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        tmp = Path(out.name)
+        try:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+            out.close()
+            _check_target(path)
+            tmp.replace(path)
+            sync_directory(path.parent)
+        finally:
+            out.close()
+            tmp.unlink(missing_ok=True)
+
+
+def replace_records(path: Path, rows: list[dict], *, expected: list[dict] | None) -> None:
+    """Abort if a new decision arrived during an API read or another writer won."""
+    with writer_lock(path):
+        if expected is not None and not same_records(read_records(path), expected):
+            raise RecordError("Records changed during reconciliation. Rerun the review.")
+        with tempfile.NamedTemporaryFile(
+            dir=path.parent, mode="w", encoding="utf-8", delete=False
+        ) as out:
+            tmp = Path(out.name)
+            try:
+                for row in rows:
+                    out.write(json.dumps(row, allow_nan=False) + "\n")
+                out.flush()
+                os.fsync(out.fileno())
+                out.close()
+                tmp.replace(path)
+                sync_directory(path.parent)
+            finally:
+                tmp.unlink(missing_ok=True)

@@ -236,7 +236,7 @@ def test_build_settled_records_unions_journal_and_settlements():
                 "side": "no", "action": "buy", "count": 10, "price": 0.9,
                 "est_prob": 0.99, "edge": 0.09, "rationale": "", "category": "aliens",
                 "order_id": "o", "outcome": None}]
-    settlements = [_norm_settlement("KXALIENS-27", "no", "no", 0.8),
+    settlements = [dict(_norm_settlement("KXALIENS-27", "no", "no", 0.8), cost=9, fee=0.2, revenue=10),
                    _norm_settlement("KXCPI-26JUN", "yes", "no", -3.0)]
     recs = build_settled_records(journal, settlements)
     by_ticker = {r["ticker"]: r for r in recs}

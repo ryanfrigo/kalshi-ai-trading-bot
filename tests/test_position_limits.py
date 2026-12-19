@@ -4,9 +4,6 @@ No network, no credentials: the Kalshi client and the DB are fakes, and every
 call the fake client receives is recorded so the enforcement path can be
 proved not to place or modify an order.
 
-Tests marked xfail(strict=True) pin REAL bugs found while writing this file;
-they flip to failures (XPASS) the moment the bug is fixed, so the marker must
-then be removed.
 """
 import math
 from datetime import datetime, timedelta
@@ -124,6 +121,7 @@ async def test_cash_reserve_boundary():
     # cash $100, portfolio $1000 -> min reserve 0.5% = $5; trade of $95 leaves exactly $5.
     m, _, _ = _mgr(client=FakeClient(balance_cents=10_000))
     m.max_position_size_pct = 100.0  # isolate the cash-reserve check
+    m.max_portfolio_usage_pct = 100.0
     assert (await m.check_position_limits(95.0, portfolio_value=1000.0)).can_trade is True
     r = await m.check_position_limits(95.01, portfolio_value=1000.0)
     assert r.can_trade is False and "below minimum" in r.reason
@@ -167,7 +165,6 @@ async def test_balance_error_blocks_even_with_explicit_portfolio_value():
 
 
 async def test_positions_read_error_blocks_even_a_small_trade():
-    # _get_portfolio_value falls back to $100 -> $5 cap; $20 must not pass.
     m, _, _ = _mgr(client=FakeClient(balance_cents=100_000, positions_exc=RuntimeError("x")))
     r = await m.check_position_limits(0.01)
     assert r.can_trade is False
@@ -196,9 +193,27 @@ async def test_non_dict_balance_response_blocks():
     assert (await m.check_position_limits(1.0)).can_trade is False
 
 
-async def test_portfolio_value_fallback_is_100_dollars_on_error():
+async def test_balance_read_failure_cannot_create_a_bankroll():
     m, _, _ = _mgr(client=FakeClient(balance_exc=RuntimeError("x")))
-    assert await m._get_portfolio_value() == 100.0
+    with pytest.raises(RuntimeError):
+        await m._get_portfolio_value()
+
+
+async def test_exchange_mark_overrides_historical_cost_and_never_counts_twice():
+    m, _, _ = _mgr(client=FakeClient(
+        balance_resp={"balance_dollars": "10.009", "portfolio_value_dollars": "0.259999"},
+        positions=[{"ticker": "T", "position_fp": "5.00", "market_exposure_dollars": "4.00"}],
+    ))
+    assert await m._get_portfolio_value() == 10.25
+    assert not (await m.check_position_limits(0.60)).can_trade
+
+
+@pytest.mark.parametrize("value", [None, {}, False, 0, ""])
+async def test_non_list_market_positions_fail_closed(value):
+    client = FakeClient()
+    client.pages = {None: {"market_positions": value}}
+    m, _, _ = _mgr(client=client)
+    assert not (await m.check_position_limits(1.0)).can_trade
 
 
 async def test_available_cash_is_zero_on_error():
@@ -381,16 +396,13 @@ def test_manager_is_never_looser_than_settings():
 
 # ----------------------------------------------------- usage-reason text
 
-@pytest.mark.xfail(strict=True, reason="Usage-limit message says 'limit: 97%' but the code tests "
-                   "> 100 (position_limits.py:~113); the usage gate is effectively dead because "
-                   "the cash check trips first.")
 async def test_usage_limit_reason_matches_threshold():
     m, _, _ = _mgr(client=FakeClient(balance_cents=100_000))
     m.max_position_size_pct = 1000.0
-    r = await m.check_position_limits(900.0, portfolio_value=1000.0)
-    # projected usage = 0 + 90% -> under any stated limit; push over the stated 97%:
+    assert (await m.check_position_limits(970.0, portfolio_value=1000.0)).can_trade
     r = await m.check_position_limits(980.0, portfolio_value=1000.0)
     assert r.can_trade is False and "usage" in r.reason
+    assert "97%" in r.reason
 
 
 # ------------------------------------------------------------ enforcement

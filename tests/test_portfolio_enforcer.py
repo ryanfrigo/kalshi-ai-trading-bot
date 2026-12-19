@@ -203,10 +203,6 @@ def test_module_docstring_does_not_claim_a_drawdown_check():
     assert "max_drawdown_pct is stored but no check reads it" in doc
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "portfolio_enforcer.py:124,137,152 compare with `amount >`: NaN compares False everywhere and "
-    "a negative amount is below every limit, so check_trade allows both."
-))
 @pytest.mark.parametrize("amount", [float("nan"), -5.0])
 async def test_invalid_amount_is_refused(enforcer, amount):
     allowed, _ = await enforcer.check_trade(NCAAB, "no", amount)

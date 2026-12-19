@@ -34,16 +34,24 @@ class FakeKalshi:
 
 ORDERS = [
     {"ticker": "KXA", "client_order_id": "c1", "order_id": "o1", "status": "executed",
+     "outcome_side": "yes", "book_side": "bid", "yes_price_dollars": "0.4000",
      "fill_count_fp": "3.00", "taker_fill_cost_dollars": "0.9000",
      "maker_fill_cost_dollars": "0.2700"},
 ]
 
+TERMINAL = [
+    *ORDERS,
+    dict(ticker="KXB", order_id="o2", book_side="ask", status="canceled", fill_count_fp="2.50"),
+    dict(ticker="KXC", order_id="o3", book_side="bid", status="expired", fill_count_fp="0.00"),
+    dict(ticker="KXE", order_id="o5", book_side="bid", status="executed", fill_count_fp="1.00"),
+]
+
 FILLS = [
-    {"order_id": "o1", "count_fp": "3.00"},
-    {"order_id": "o2", "count_fp": "1.50"},
-    {"order_id": "o2", "count_fp": "1.00"},
-    {"order_id": "o5", "count_fp": "1.00"},
-    {"order_id": "o6", "count_fp": "1.00"},
+    dict(fill_id="p1", ticker="KXA", order_id="o1", book_side="bid", count_fp="3.00"),
+    dict(fill_id="p2", ticker="KXB", order_id="o2", book_side="ask", count_fp="1.50"),
+    dict(fill_id="p3", ticker="KXB", order_id="o2", book_side="ask", count_fp="1.00"),
+    dict(fill_id="p4", ticker="KXE", order_id="o5", book_side="bid", count_fp="1.00"),
+    dict(fill_id="p5", ticker="KXF", order_id="o6", book_side="bid", count_fp="1.00"),
 ]
 
 RESTING_ORDER_IDS = {"o6"}
@@ -52,9 +60,9 @@ SETTLEMENTS = [
     {"ticker": "KXA", "market_result": "yes", "yes_count_fp": "3.00", "no_count_fp": "0",
      "yes_total_cost_dollars": "1.17", "no_total_cost_dollars": "0", "fee_cost": "0.03",
      "revenue": 300, "settled_time": "2026-11-02T00:00:00Z"},
-    {"ticker": "KXB", "market_result": "no", "yes_count_fp": "1.00", "no_count_fp": "0",
-     "yes_total_cost_dollars": "0.60", "no_total_cost_dollars": "0", "fee_cost": "0.01",
-     "revenue": 0, "settled_time": "2026-11-02T00:00:00Z"},
+    {"ticker": "KXB", "market_result": "no", "yes_count_fp": "0", "no_count_fp": "2.50",
+     "yes_total_cost_dollars": "0", "no_total_cost_dollars": "0.75", "fee_cost": "0",
+     "revenue": 250, "settled_time": "2026-11-02T00:00:00Z"},
     {"ticker": "KXC", "market_result": "yes", "yes_count_fp": "2.00", "no_count_fp": "0",
      "yes_total_cost_dollars": "1.00", "no_total_cost_dollars": "0", "fee_cost": "0",
      "revenue": 200, "settled_time": "2026-11-02T00:00:00Z"},
@@ -85,7 +93,7 @@ def _journal_path(tmp_path):
     return str(tmp_path / "decision_journal.jsonl")
 
 
-def _run(tmp_path):
+def _run(tmp_path, settlements=SETTLEMENTS):
     """Run all four stages in order, persisting between each."""
     path = _journal_path(tmp_path)
     write_journal(_build_records(), path)
@@ -95,11 +103,11 @@ def _run(tmp_path):
     write_journal(records, path)
 
     records = load_journal(path)
-    records, _ = reconcile_fills(records, FILLS, RESTING_ORDER_IDS)
+    records, _ = reconcile_fills(records, FILLS, RESTING_ORDER_IDS, terminal_orders=TERMINAL)
     write_journal(records, path)
 
     records = load_journal(path)
-    records, _ = reconcile_outcomes(records, SETTLEMENTS)
+    records, _ = reconcile_outcomes(records, settlements)
     write_journal(records, path)
 
     records = load_journal(path)
@@ -121,13 +129,24 @@ def test_a_pending_resolved_from_order_and_settled(tmp_path):
     assert a["outcome"]["pnl"] == pytest.approx(1.80)
 
 
-def test_b_partial_fill_kept_fractional_and_reconstructed_pnl(tmp_path):
+def test_b_partial_fill_kept_fractional_and_matched_to_its_own_settlement(tmp_path):
     b = _by_ticker(_run(tmp_path)[0])["KXB"]
     assert b["count"] == 2.5
     assert isinstance(b["count"], float)
     assert b["original_count"] == 4
     assert b["outcome"]["won"] is True
     assert b["outcome"]["pnl"] == pytest.approx(1.75)
+    assert b["outcome"]["pnl_source"] == "position_match"
+
+
+def test_b_opposing_manual_position_never_credits_a_hypothetical_win(tmp_path):
+    opposite = dict(SETTLEMENTS[1], yes_count_fp="1.00", no_count_fp="0",
+                    yes_total_cost_dollars="0.60", no_total_cost_dollars="0",
+                    fee_cost="0.01", revenue=0)
+    rows, summary = _run(tmp_path, [SETTLEMENTS[0], opposite, *SETTLEMENTS[2:]])
+    assert _by_ticker(rows)["KXB"]["outcome"] is None
+    assert summary["settled"] == 2 and summary["wins"] == 1
+    assert summary["pnl"] == pytest.approx(1.59)
 
 
 def test_c_zero_fill_voided_despite_settlement(tmp_path):
@@ -136,10 +155,10 @@ def test_c_zero_fill_voided_despite_settlement(tmp_path):
     assert c["outcome"] is None
 
 
-def test_d_order_never_reached_book_voided_despite_settlement(tmp_path):
+def test_d_missing_order_stays_pending_despite_an_account_settlement(tmp_path):
     d = _by_ticker(_run(tmp_path)[0])["KXD"]
-    assert d["voided"] is True
-    assert d["voided_reason"] == "order never reached the book"
+    assert d["status"] == "pending" and d["client_order_id"] == "c4"
+    assert not d.get("voided")
     assert d["outcome"] is None
 
 

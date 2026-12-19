@@ -98,6 +98,12 @@ def test_no_ask_comes_from_the_best_yes_bid_in_any_order(tmp_path, capsys):
     assert FakeKalshi.closed == 1
 
 
+def test_zero_depth_and_subcent_rounding_cannot_manufacture_an_edge(tmp_path, capsys):
+    FakeKalshi.book = {"orderbook_fp": {"yes_dollars": [["0.50", "0"], ["0.069", "5"]]}}
+    verdict = _verdict(capsys, research_file=_research_file(tmp_path))
+    assert verdict["recommend"] == "PASS" and verdict["edge_pts"] == 4
+
+
 @pytest.mark.parametrize("book", [
     {}, {"orderbook_fp": None}, {"orderbook_fp": {}}, {"orderbook_fp": {"yes_dollars": None}},
     {"orderbook_fp": {"yes_dollars": []}}, {"orderbook_fp": {"no_dollars": [["0.90", "5"]]}},

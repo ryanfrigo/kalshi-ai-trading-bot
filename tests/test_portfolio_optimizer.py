@@ -135,9 +135,9 @@ def test_kelly_values_reach_the_risk_step(o):
     o._apply_risk_constraints = spy
     asyncio.run(o.optimize_portfolio([opp("a"), opp("b")]))
     first = seen["enhanced"][0]
-    assert first.kelly_fraction == pytest.approx(0.03)
-    assert first.fractional_kelly == pytest.approx(0.015)
-    assert first.risk_adjusted_fraction == pytest.approx(0.015)
+    assert first.kelly_fraction == pytest.approx(0.4)
+    assert first.fractional_kelly == pytest.approx(0.08)
+    assert first.risk_adjusted_fraction == pytest.approx(0.03)
 
 
 @pytest.mark.parametrize("batch", [
@@ -161,24 +161,22 @@ def test_end_to_end_reports_metrics_for_what_was_allocated(o):
     assert "complete" in o.logger.info.call_args.args[0]
 
 
-@pytest.mark.xfail(strict=True, reason="sizing ignores Kelly: thin edges are forced up to the cap "
-                                       "by the 5% minimum sum or the rank-weight fallback")
 @pytest.mark.parametrize("n", [1, 2, 5])
 def test_allocation_does_not_exceed_fractional_kelly(o, n):
     batch = many(n, pp=0.56, conf=0.5)
     result = asyncio.run(o.optimize_portfolio(batch))
     enhanced = asyncio.run(o._enhance_opportunities_with_metrics(batch))
     kelly = o._calculate_kelly_fractions(enhanced)
+    assert result.allocations
     assert all(f <= kelly[m] + 1e-9 for m, f in result.allocations.items())
 
 
-@pytest.mark.xfail(strict=True, reason="_calculate_kelly_fractions gives every NO side 0, then the "
-                                       "fallback allocates it the full cap")
 def test_no_side_position_is_sized_from_its_kelly_fraction(o):
     batch = many(3, pp=0.48, mp=0.55, conf=0.5)     # a 7-point NO edge at half confidence
     result = asyncio.run(o.optimize_portfolio(batch))
     enhanced = asyncio.run(o._enhance_opportunities_with_metrics(batch))
     kelly = o._calculate_kelly_fractions(enhanced)
+    assert result.allocations
     assert all(f <= kelly[m] + 1e-9 for m, f in result.allocations.items())
 
 
@@ -232,11 +230,11 @@ def test_kelly_uses_the_market_price_for_odds(o):
 
 
 @pytest.mark.parametrize("price", [0.0, 1.0])
-def test_kelly_uses_even_odds_at_a_degenerate_price(o, price):
+def test_kelly_refuses_degenerate_prices(o, price):
     o.max_position_fraction = 1.0
     target = opp(pp=0.7, mp=price, conf=1.0, edge=0.2)
     assert target.market_probability == price
-    assert o._calculate_kelly_fractions([target])["m0"] == pytest.approx(0.4 * 0.25)
+    assert o._calculate_kelly_fractions([target])["m0"] == 0.0
 
 
 @pytest.mark.parametrize("tte, factor", [(60.0, 1.0), (30.0, 1.0), (15.0, 0.5), (3.0, 0.1), (0.1, 0.1)])
@@ -256,8 +254,8 @@ def test_kelly_follows_the_market_regime(o, state, factor):
     assert o._calculate_kelly_fractions([target])["m0"] == pytest.approx(0.4 * factor * 0.25)
 
 
-@pytest.mark.parametrize("kw", [dict(pp=0.3, mp=0.5), dict(pp=0.5, mp=0.4), dict(pp=0.7, mp=0.5, edge=0.0)],
-                         ids=["negative-edge", "coin-flip", "no-edge"])
+@pytest.mark.parametrize("kw", [dict(pp=0.3, mp=0.5, edge=0.2), dict(pp=0.5, mp=0.5), dict(pp=0.7, mp=0.5, edge=0.0)],
+                         ids=["inconsistent-side", "coin-flip", "no-edge"])
 def test_kelly_is_zero_without_a_favourable_edge(o, kw):
     target = opp(**kw)
     assert o._calculate_kelly_fractions([target])["m0"] == 0.0
@@ -360,8 +358,6 @@ def test_correlation_adjustment_failure_keeps_the_fractions(o):
     assert o.logger.error.called
 
 
-@pytest.mark.xfail(strict=True, reason="np.mean of no other markets is NaN, so one market's fraction "
-                                       "becomes NaN and sizing falls to the fallback")
 def test_one_market_has_no_correlation_penalty(o):
     assert o._apply_correlation_adjustments({"a": 0.1}, np.eye(1)) == {"a": 0.1}
 
@@ -457,14 +453,14 @@ def test_solver_settings_and_bounds(o, monkeypatch):
 def test_bounds_never_pass_thirty_percent(o, monkeypatch):
     fake = install(monkeypatch)
     o.max_position_fraction = 0.5
-    o._multi_objective_optimization(many(1), {"m0": 0.1}, np.eye(1))
+    o._multi_objective_optimization(many(1), {"m0": 0.4}, np.eye(1))
     assert fake.kwargs["bounds"] == [(0, 0.3)]
 
 
 @pytest.mark.parametrize("weights, ok", [
-    ([0.40, 0.40], True), ([0.41, 0.40], False), ([0.03, 0.02], True), ([0.02, 0.02], False),
+    ([0.40, 0.40], True), ([0.41, 0.40], False), ([0.03, 0.02], True), ([0.02, 0.02], True), ([0.0, 0.0], True),
 ])
-def test_total_stays_between_five_and_eighty_percent(o, monkeypatch, weights, ok):
+def test_total_stays_under_eighty_percent_without_forcing_a_minimum(o, monkeypatch, weights, ok):
     fake = install(monkeypatch)
     o._multi_objective_optimization(many(2), KELLY, np.eye(2))
     assert all(c["type"] == "ineq" for c in fake.kwargs["constraints"])
@@ -633,9 +629,9 @@ def test_constraints_stop_at_the_first_position_that_cannot_fit(o):
     assert out == {"a": 0.9995}
 
 
-def test_constraints_failure_returns_the_allocation_unchanged(o):
+def test_constraints_failure_allocates_nothing(o):
     source = {"a": 0.25}
-    assert o._apply_risk_constraints(source, None) is source
+    assert o._apply_risk_constraints(source, None) == {}
     assert o.logger.error.called
 
 
@@ -738,3 +734,21 @@ def test_runner_failure_is_empty(runner_parts):
     p = runner_parts
     p.db.get_eligible_markets.side_effect = RuntimeError("boom")
     assert run_runner(p) == "empty"
+
+
+def test_no_kelly_uses_no_payout_and_no_probability(o):
+    o.max_position_fraction = 1.0
+    target = opp(pp=0.48, mp=0.55, conf=0.5)
+    assert o._calculate_kelly_fractions([target])["m0"] == pytest.approx(0.07 / 0.55 * 0.5 * 0.25)
+
+
+def test_solver_failure_cannot_revive_a_zero_kelly_opportunity(o, monkeypatch):
+    monkeypatch.setattr(optimizer_module, "minimize", MagicMock(side_effect=RuntimeError("failed")))
+    result = asyncio.run(o.optimize_portfolio([opp("ok"), opp("bad", pp=0.5, mp=0.5, expected_return=1)]))
+    assert set(result.allocations) == {"ok"}
+    assert result.allocations["ok"] <= 0.03
+
+
+@pytest.mark.parametrize("weight", [float("nan"), float("inf"), -0.5])
+def test_constraints_drop_nonfinite_or_negative_inputs(o, weight):
+    assert o._apply_risk_constraints({"a": weight}, [opp("a")]) == {}

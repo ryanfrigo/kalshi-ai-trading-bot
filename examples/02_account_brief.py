@@ -1,8 +1,10 @@
-"""Read-only: balance, positions, resting orders and the risk-governor verdict.
+"""Private balance, positions, resting orders and the risk-governor verdict.
 
     python examples/02_account_brief.py
 
 The same snapshot is available as `python cli.py brief` and as the MCP `brief` tool.
+No orders are sent. The governor can update its local baseline. Use `checkup`
+to inspect flags without changing state or displaying account figures.
 """
 import asyncio
 
@@ -17,13 +19,14 @@ async def main() -> None:
         await client.close()
 
     gov = brief.get("governor") or {}
+    if brief.get("read_errors"):
+        print("Account data incomplete. Verify the exchange before relying on the totals.")
+        return
     print(f"equity          ${brief['equity']:,.2f}")
     print(f"cash            ${brief['cash']:,.2f}")
     print(f"open positions  {len(brief['positions'])}")
     print(f"resting orders  {len(brief['resting_orders'])}")
     print(f"governor halted {gov.get('halted')}  (drawdown {gov.get('drawdown_pct')}%)")
-    if brief.get("read_errors"):
-        print(f"incomplete reads: {len(brief['read_errors'])} (totals above may be low)")
 
 
 if __name__ == "__main__":

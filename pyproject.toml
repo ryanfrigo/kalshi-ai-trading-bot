@@ -56,11 +56,13 @@ dev = [
 ]
 mcp = [
     "mcp>=1.13,<2",
+    "pydantic>=2,<3",
 ]
 
 [project.scripts]
 kalshi-bot = "kalshi_toolbox.cli:main"
 kalshi-mcp = "kalshi_toolbox.mcp_server:main"
+kalshi-review-mcp = "kalshi_toolbox.review_server:main"
 
 [project.urls]
 Homepage = "https://github.com/ryanfrigo/kalshi-ai-trading-bot"
@@ -69,6 +71,9 @@ Issues = "https://github.com/ryanfrigo/kalshi-ai-trading-bot/issues"
 
 [tool.setuptools.packages.find]
 include = ["kalshi_toolbox*"]
+
+[tool.setuptools.package-data]
+"kalshi_toolbox.sim" = ["review.html", "investigation.html"]
 
 [tool.black]
 line-length = 100

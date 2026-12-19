@@ -8,16 +8,32 @@ on error.
 """
 
 import asyncio
+import math
 import time
+from decimal import Decimal
 import numpy as np
-from typing import Optional, Dict, Any
+from typing import Optional, Dict
 from datetime import datetime
 
 from kalshi_toolbox.utils.database import DatabaseManager, Market, Position
+from kalshi_toolbox.utils.balances import amount_cents
+from kalshi_toolbox.utils.edge_filter import EdgeFilter
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.clients.xai_client import XAIClient
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
+
+
+def _valid_buy(decision, market: Market) -> bool:
+    """Check a forecast against its chosen side and maximum price in cents."""
+    limit = getattr(decision, "limit_price", None)
+    if (decision.action != "BUY" or decision.side not in ("YES", "NO")
+            or type(limit) is not int or not 1 <= limit <= 99
+            or type(decision.confidence) not in (float, int) or not 0 <= decision.confidence <= 1):
+        return False
+    price = market.yes_price if decision.side == "YES" else market.no_price
+    return (type(price) in (int, float) and 0 < price < 1
+            and Decimal(str(price)) * 100 <= limit)
 
 
 def _calculate_dynamic_quantity(
@@ -67,10 +83,14 @@ async def make_decision_for_market(
     db_manager: DatabaseManager,
     xai_client: XAIClient,
     kalshi_client: KalshiClient,
+    *,
+    signal_only: bool = False,
 ) -> Optional[Position]:
     """
     Analyzes a single market and makes a trading decision with performance optimizations.
     Now includes cost controls and deduplication.
+    A standalone paper signal uses only its supplied forecast source, skips
+    external news and surfaces errors to the caller.
     """
     logger = get_trading_logger("decision_engine")
     logger.info(f"Analyzing market: {market.title} ({market.market_id})")
@@ -100,7 +120,8 @@ async def make_decision_for_market(
             return None
 
         # CHECK 4: Volume threshold for AI analysis
-        if market.volume < settings.trading.min_volume_for_ai_analysis:
+        if (type(market.volume) not in (float, int) or not math.isfinite(market.volume)
+                or market.volume < settings.trading.min_volume_for_ai_analysis):
             logger.info(f"Market {market.market_id} volume {market.volume} below AI analysis threshold. Skipping.")
             return None
 
@@ -109,12 +130,31 @@ async def make_decision_for_market(
             logger.info(f"Market {market.market_id} in excluded category '{market.category}'. Skipping.")
             return None
 
-        # Get real-time portfolio balance
+        hours_to_expiry = (market.expiration_ts - time.time()) / 3600
+        if (not math.isfinite(hours_to_expiry) or hours_to_expiry <= 0
+                or not all(type(p) in (int, float) and 0 < p < 1
+                           for p in (market.yes_price, market.no_price))):
+            return None
+        # Account size is exclusively for local sizing.
         balance_response = await kalshi_client.get_balance()
-        available_balance = balance_response.get("balance", 0) / 100  # Convert cents to dollars
-        portfolio_data = {"available_balance": available_balance}
-        
-        logger.info(f"Current available balance: ${available_balance:.2f}")
+        available_balance = amount_cents(balance_response, "balance") / 100
+        if not available_balance:
+            return None
+        portfolio_data = {}
+        full_market = (await kalshi_client.get_market(market.market_id))["market"]
+        if (full_market.get("ticker") != market.market_id
+                or full_market.get("status") not in ("active", "open")):
+            return None
+        primary = full_market.get("rules_primary") or full_market.get("rules")
+        secondary = full_market.get("rules_secondary") or ""
+        if not isinstance(primary, str) or not primary.strip() or not isinstance(secondary, str):
+            return None
+        rules = "\n".join((primary, secondary)).strip()
+        market_data = {
+            "ticker": market.market_id, "title": market.title, "rules": rules,
+            "yes_price": market.yes_price, "no_price": market.no_price,
+            "volume": market.volume, "days_to_expiry": hours_to_expiry / 24,
+        }
 
         # Initialize tracking variables
         total_analysis_cost = 0.0
@@ -122,7 +162,6 @@ async def make_decision_for_market(
         confidence = 0.0
 
         # --- High-Confidence, Near-Expiry Strategy ---
-        hours_to_expiry = (market.expiration_ts - time.time()) / 3600
         if (
             settings.trading.enable_high_confidence_strategy and
             0 < hours_to_expiry <= settings.trading.high_confidence_expiry_hours
@@ -135,7 +174,7 @@ async def make_decision_for_market(
                 news_summary = f"Near-expiry high-confidence analysis. Market at {market.yes_price:.2f}"
                 
                 decision = await xai_client.get_trading_decision(
-                    market_data={"title": market.title, "yes_price": market.yes_price},
+                    market_data=market_data,
                     portfolio_data=portfolio_data,
                     news_summary=news_summary
                 )
@@ -151,11 +190,23 @@ async def make_decision_for_market(
                     )
                     return None
 
+                if not _valid_buy(decision, market):
+                    await db_manager.record_market_analysis(
+                        market.market_id, "SKIP", 0.0, total_analysis_cost, "no_valid_buy"
+                    )
+                    return None
                 if decision.side == "YES" and decision.confidence >= settings.trading.high_confidence_threshold:
                     logger.info(f"High-confidence YES opportunity found for {market.market_id}.")
 
-                    if decision.confidence <= market.yes_price:
-                        reason = f"No positive edge: confidence {decision.confidence:.2f} <= YES price {market.yes_price:.2f}"
+                    allowed, reason, _ = EdgeFilter.should_trade_market(
+                        decision.confidence, market.yes_price, decision.confidence,
+                        additional_filters={
+                            "volume": market.volume, "min_volume": settings.trading.min_volume,
+                            "time_to_expiry_days": hours_to_expiry / 24,
+                            "max_time_to_expiry": settings.trading.max_time_to_expiry_days,
+                        },
+                    )
+                    if decision.confidence <= market.yes_price or not allowed:
                         logger.info(f"❌ EDGE FILTER REJECTED: {market.market_id} - {reason}")
                         await db_manager.record_market_analysis(
                             market.market_id, "EDGE_FILTERED", decision.confidence, total_analysis_cost, reason
@@ -239,19 +290,11 @@ async def make_decision_for_market(
             sentiment_enabled=sentiment_analysis,
         )
         
-        # Cost-optimized market data fetching
-        full_market_data_response = await kalshi_client.get_market(market.market_id)
-        full_market_data = full_market_data_response.get("market", {})
-        rules = full_market_data.get("rules", "No rules available.")
-        
-        market_data = {
-            "ticker": market.market_id, "title": market.title, "rules": rules,
-            "yes_price": market.yes_price, "no_price": market.no_price,
-            "volume": market.volume, "expiration_ts": market.expiration_ts,
-        }
-
         # COST OPTIMIZATION: Skip expensive news search for low-volume markets
-        if (settings.trading.skip_news_for_low_volume and
+        if signal_only:
+            news_summary = "Paper signal based only on the supplied market."
+            estimated_search_cost = 0.0
+        elif (settings.trading.skip_news_for_low_volume and
             market.volume < settings.trading.news_search_volume_threshold):
             logger.info(f"Skipping news search for low volume market {market.market_id} (volume: {market.volume})")
             news_summary = f"Low volume market ({market.volume}). Analysis based on market data only."
@@ -293,7 +336,7 @@ async def make_decision_for_market(
                     estimated_search_cost = 0.0
                 except Exception as e:
                     logger.warning(f"Search failed for market {market.market_id}, continuing without news", error=str(e))
-                    news_summary = f"News search unavailable. Analysis based on market data only."
+                    news_summary = "News search unavailable. Analysis based on market data only."
                     estimated_search_cost = 0.0
 
         total_analysis_cost += estimated_search_cost
@@ -321,6 +364,11 @@ async def make_decision_for_market(
             )
             return None
 
+        if decision.action == "BUY" and not _valid_buy(decision, market):
+            await db_manager.record_market_analysis(
+                market.market_id, "EDGE_FILTERED", 0.0, total_analysis_cost, "invalid_buy_or_limit"
+            )
+            return None
         decision_action = decision.action
         confidence = decision.confidence
 
@@ -336,9 +384,6 @@ async def make_decision_for_market(
 
         if decision.action == "BUY" and decision.confidence >= settings.trading.min_confidence_to_trade:
             price = market.yes_price if decision.side == "YES" else market.no_price
-            
-            # Apply the edge filter
-            from kalshi_toolbox.utils.edge_filter import EdgeFilter
             
             # Calculate market probabilities and AI confidence
             market_prob = market.yes_price if decision.side == "YES" else market.no_price
@@ -487,6 +532,8 @@ async def make_decision_for_market(
         return None
 
     except Exception as e:
+        if signal_only:
+            raise
         logger.error(
             f"Failed to process market {market.market_id}: {market.title}",
             error=str(e),
@@ -554,8 +601,8 @@ def calculate_dynamic_exit_strategy(
             'target_confidence_change': round(target_confidence_change, 2)
         }
         
-    except Exception as e:
-        logger.error(f"Error calculating exit strategy: {e}")
+    except Exception:
+        get_trading_logger("decision_engine").error("Exit calculation failed. Using fallback levels.")
         # Return conservative defaults
         return {
             'stop_loss_price': max(0.01, current_price - 0.10),

@@ -4,139 +4,119 @@ Enhanced evaluation system with cost monitoring and trading performance analysis
 
 import asyncio
 import aiosqlite
-import os
-import pickle
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional
+from typing import Dict
+
+from kalshi_toolbox.agent.costs import (
+    DAILY_QUERY,
+    GATEWAY,
+    WRAPPER,
+    Meter,
+    compare,
+    first_day,
+    read_meter,
+    usage_days,
+)
+from kalshi_toolbox.clients.usage_record import amount
 
 from kalshi_toolbox.utils.database import DatabaseManager
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
 
 
-def _read_xai_tracker_from_pickle() -> Optional[dict]:
-    """
-    Read the in-memory DailyUsageTracker that xai_client persists to disk.
-
-    Returns a plain dict with keys: date, total_cost, request_count,
-    daily_limit, is_exhausted — or None if the file is missing/unreadable.
-    """
-    usage_file = "logs/daily_ai_usage.pkl"
-    try:
-        if os.path.exists(usage_file):
-            with open(usage_file, "rb") as f:
-                tracker = pickle.load(f)
-            today = datetime.now().strftime("%Y-%m-%d")
-            if getattr(tracker, "date", None) == today:
-                return {
-                    "date": tracker.date,
-                    "total_cost": getattr(tracker, "total_cost", 0.0),
-                    "request_count": getattr(tracker, "request_count", 0),
-                    "daily_limit": getattr(tracker, "daily_limit", 50.0),
-                    "is_exhausted": getattr(tracker, "is_exhausted", False),
-                }
-    except Exception:
-        pass
-    return None
+def _read_wrapper() -> Meter:
+    return read_meter(WRAPPER, datetime.now().date().isoformat())
 
 
 async def analyze_ai_costs(db_manager: DatabaseManager) -> Dict:
     """Analyze AI spending patterns and provide cost optimization recommendations."""
     logger = get_trading_logger("cost_analysis")
-    
-    today = datetime.now().strftime('%Y-%m-%d')
-    yesterday = (datetime.now() - timedelta(days=1)).strftime('%Y-%m-%d')
-    week_ago = (datetime.now() - timedelta(days=7)).strftime('%Y-%m-%d')
-    
+
+    today = datetime.now().strftime("%Y-%m-%d")
+    yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+    week_ago = (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d")
+
     async with aiosqlite.connect(db_manager.db_path) as db:
-        # Daily cost summary
+        await db.execute("BEGIN")
+        cursor = await db.execute(DAILY_QUERY, (first_day(today),))
+        db_meter, days = usage_days(await cursor.fetchall(), today)
         daily_costs = {}
-        for date in [today, yesterday]:
-            cursor = await db.execute("""
-                SELECT total_ai_cost, analysis_count, decision_count 
-                FROM daily_cost_tracking WHERE date = ?
-            """, (date,))
-            row = await cursor.fetchone()
-            daily_costs[date] = {
-                'cost': row[0] if row else 0.0,
-                'analyses': row[1] if row else 0,
-                'decisions': row[2] if row else 0
-            }
-        
-        # Weekly cost trend
-        cursor = await db.execute("""
-            SELECT SUM(total_ai_cost), SUM(analysis_count), SUM(decision_count)
-            FROM daily_cost_tracking WHERE date >= ?
-        """, (week_ago,))
-        weekly_stats = await cursor.fetchone()
-        
+        for day in (today, yesterday):
+            cost, analyses, decisions = days.get(day, (0.0, 0, 0))
+            daily_costs[day] = {"cost": cost, "analyses": analyses, "decisions": decisions}
+
         # Most expensive markets by analysis cost
-        cursor = await db.execute("""
+        cursor = await db.execute(
+            """
             SELECT market_id, COUNT(*) as analysis_count, SUM(cost_usd) as total_cost,
                    AVG(cost_usd) as avg_cost, analysis_type
             FROM market_analyses 
-            WHERE DATE(analysis_timestamp) >= ?
+            WHERE DATE(analysis_timestamp) BETWEEN ? AND ?
             GROUP BY market_id
             ORDER BY total_cost DESC
             LIMIT 10
-        """, (week_ago,))
+        """,
+            (week_ago, today),
+        )
         expensive_markets = await cursor.fetchall()
-        
+
         # Analysis type breakdown
-        cursor = await db.execute("""
+        cursor = await db.execute(
+            """
             SELECT analysis_type, COUNT(*) as count, SUM(cost_usd) as total_cost
             FROM market_analyses 
-            WHERE DATE(analysis_timestamp) >= ?
+            WHERE DATE(analysis_timestamp) BETWEEN ? AND ?
             GROUP BY analysis_type
-        """, (week_ago,))
+        """,
+            (week_ago, today),
+        )
         analysis_breakdown = await cursor.fetchall()
-    
-    # ---------------------------------------------------------------------------
-    # Merge DB costs with in-memory xAI tracker (belt-and-suspenders).
-    # xAI clients now persist costs to DB via upsert_daily_cost(), but if the
-    # bot was last run on an older version the pickle may still hold more data.
-    # ---------------------------------------------------------------------------
-    xai_tracker = _read_xai_tracker_from_pickle()
-    xai_cost_today = (xai_tracker["total_cost"] or 0.0) if xai_tracker else 0.0
-    xai_requests_today = (xai_tracker["request_count"] or 0) if xai_tracker else 0
-    trading_paused = (xai_tracker["is_exhausted"] if xai_tracker else False)
 
-    # Guard against false-positive "paused" state: if no requests have been
-    # made today and cost is $0, the tracker cannot legitimately be exhausted
-    # (e.g. stale pickle, first-boot race condition). Clear the flag so the
-    # dashboard doesn't show "PAUSED — DAILY LIMIT REACHED" on a fresh day.
-    if trading_paused and xai_requests_today == 0 and xai_cost_today == 0.0:
-        trading_paused = False
-
-    # Use the higher of DB cost vs. pickle cost (DB is authoritative going
-    # forward; pickle is the fallback for backwards-compat).
-    db_today_cost = daily_costs[today]['cost']
-    today_cost = max(db_today_cost, xai_cost_today)
-
-    # Backfill the daily_costs dict so callers see the merged value
-    daily_costs[today]['cost'] = today_cost
-    daily_costs[today]['xai_requests'] = xai_requests_today
-
-    today_decisions = daily_costs[today]['decisions']
+    # Counters overlap. Keep a cautious local high-water value for threshold
+    # checks, but make the evidence status explicit even when that value is zero.
+    gateway = read_meter(GATEWAY, today)
+    wrapper = _read_wrapper()
+    meters = {"database": db_meter, "gateway": gateway, "wrapper": wrapper}
+    meter_status = compare(meters)
+    known = [m for m in meters.values() if m.state == "current" and amount(m.cost)]
+    today_cost = max((m.cost for m in known), default=0.0)
+    xai_requests_today = wrapper.requests if wrapper in known and wrapper.requests else 0
+    provider_requests = gateway.requests if gateway in known and gateway.requests else 0
+    daily_costs[today]["cost"] = today_cost
+    daily_costs[today]["xai_requests"] = xai_requests_today
+    today_decisions = daily_costs[today]["decisions"]
     cost_per_decision = today_cost / max(1, today_decisions)
 
-    weekly_cost = weekly_stats[0] if weekly_stats and weekly_stats[0] else 0.0
-    weekly_analyses = weekly_stats[1] if weekly_stats and weekly_stats[1] else 0
-    weekly_decisions = weekly_stats[2] if weekly_stats and weekly_stats[2] else 0
+    weekly_cost = today_cost + sum(v[0] for day, v in days.items() if day != today)
+    if meter_status == "unavailable":
+        weekly_cost = None
+    weekly_analyses = sum(v[1] for v in days.values())
+    weekly_decisions = sum(v[2] for v in days.values())
 
-    # Use the *actual* enforced limit (daily_ai_cost_limit) for all threshold
-    # calculations — not the softer daily_ai_budget display value.
-    actual_limit = getattr(settings.trading, 'daily_ai_cost_limit', 50.0)
-    soft_budget  = getattr(settings.trading, 'daily_ai_budget', 10.0)
-
-    # Generate recommendations
+    actual_limit = settings.trading.daily_ai_cost_limit
+    soft_budget = settings.trading.daily_ai_budget
+    if not amount(actual_limit) or not amount(soft_budget):
+        meter_status = "unavailable"
+        actual_limit = actual_limit if amount(actual_limit) else 0.0
+        soft_budget = soft_budget if amount(soft_budget) else 0.0
+    trading_paused = (
+        meter_status == "unavailable"
+        or today_cost >= actual_limit
+        or any(m.paused and (m.cost or m.requests) for m in known)
+    )
     recommendations = []
-
-    if trading_paused:
+    if meter_status == "unavailable":
         recommendations.append(
-            f"🚫 Trading PAUSED — daily xAI limit reached: "
-            f"${today_cost:.3f} / ${actual_limit:.2f} "
-            f"({xai_requests_today} requests)"
+            "Review model billing. A local cost record is pending, changed or unavailable."
+        )
+    elif meter_status == "different":
+        recommendations.append(
+            "Local counters differ. Compare the separate sources with the provider invoice."
+        )
+    if trading_paused and meter_status != "unavailable":
+        recommendations.append(
+            f"Trading PAUSED at the local AI limit. Review measured costs and limits. "
+            f"Gateway requests {provider_requests}, wrapper requests {xai_requests_today}."
         )
 
     if today_cost > soft_budget * 0.8:
@@ -145,53 +125,48 @@ async def analyze_ai_costs(db_manager: DatabaseManager) -> Dict:
         )
 
     if today_cost > actual_limit * 0.8:
-        recommendations.append(
-            f"🔴 Near hard xAI limit: ${today_cost:.3f} / ${actual_limit:.2f}"
-        )
+        recommendations.append(f"🔴 Near local AI limit: ${today_cost:.3f} / ${actual_limit:.2f}")
 
     if cost_per_decision > settings.trading.max_ai_cost_per_decision:
         recommendations.append(f"💰 High cost per decision: ${cost_per_decision:.3f}")
 
-    if weekly_cost > soft_budget * 5:  # More than 5 days of soft budget in a week
+    if (
+        weekly_cost is not None and weekly_cost > soft_budget * 5
+    ):  # More than 5 days of soft budget in a week
         recommendations.append("📈 Weekly spending trending high - consider tighter controls")
 
     if weekly_analyses > weekly_decisions * 3:  # Too many analyses relative to decisions
         recommendations.append("🔄 High analysis-to-decision ratio - improve filtering")
 
-    # Log comprehensive cost report
     logger.info(
         "AI Cost Analysis Report",
-        today_cost=today_cost,
-        yesterday_cost=daily_costs[yesterday]['cost'],
-        weekly_cost=weekly_cost,
-        cost_per_decision=cost_per_decision,
-        weekly_analyses=weekly_analyses,
-        weekly_decisions=weekly_decisions,
-        budget_utilization=today_cost / soft_budget if soft_budget else 0,
-        hard_limit_utilization=today_cost / actual_limit if actual_limit else 0,
-        trading_paused=trading_paused,
-        xai_requests_today=xai_requests_today,
-        recommendations=recommendations,
+        meter_status=meter_status,
+        total_recommendations=len(recommendations),
     )
 
     return {
-        'daily_costs': daily_costs,
-        'weekly_cost': weekly_cost,
-        'cost_per_decision': cost_per_decision,
-        'expensive_markets': expensive_markets,
-        'analysis_breakdown': analysis_breakdown,
-        'recommendations': recommendations,
-        'trading_paused': trading_paused,
-        'xai_requests_today': xai_requests_today,
-        'actual_daily_limit': actual_limit,
+        "daily_costs": daily_costs,
+        "weekly_cost": weekly_cost,
+        "cost_per_decision": cost_per_decision,
+        "expensive_markets": expensive_markets,
+        "analysis_breakdown": analysis_breakdown,
+        "recommendations": recommendations,
+        "trading_paused": trading_paused,
+        "xai_requests_today": xai_requests_today,
+        "actual_daily_limit": actual_limit,
+        "provider_requests_today": provider_requests,
+        "meter_status": meter_status,
+        "meter_states": {name: view.state for name, view in meters.items()},
+        "meter_amounts": {name: view.cost for name, view in meters.items() if view in known},
     }
+
 
 async def analyze_trading_performance(db_manager: DatabaseManager) -> Dict:
     """Analyze trading performance and position management effectiveness."""
     logger = get_trading_logger("trading_performance")
-    
+
     week_ago = (datetime.now() - timedelta(days=7)).strftime('%Y-%m-%d')
-    
+
     async with aiosqlite.connect(db_manager.db_path) as db:
         # Overall P&L
         cursor = await db.execute("""
@@ -200,7 +175,7 @@ async def analyze_trading_performance(db_manager: DatabaseManager) -> Dict:
             FROM trade_logs WHERE DATE(exit_timestamp) >= ?
         """, (week_ago,))
         perf_stats = await cursor.fetchone()
-        
+
         # Exit reason analysis
         cursor = await db.execute("""
             SELECT 
@@ -218,7 +193,7 @@ async def analyze_trading_performance(db_manager: DatabaseManager) -> Dict:
             GROUP BY exit_reason
         """, (week_ago,))
         exit_reasons = await cursor.fetchall()
-        
+
         # Current open positions analysis
         cursor = await db.execute("""
             SELECT COUNT(*) as open_positions,
@@ -226,26 +201,14 @@ async def analyze_trading_performance(db_manager: DatabaseManager) -> Dict:
             FROM positions WHERE status = 'open'
         """)
         position_stats = await cursor.fetchone()
-    
+
     total_trades = perf_stats[0] if perf_stats and perf_stats[0] is not None else 0
     total_pnl = perf_stats[1] if perf_stats and perf_stats[1] is not None else 0.0
     winning_trades = perf_stats[3] if perf_stats and perf_stats[3] is not None else 0
     win_rate = (winning_trades / max(1, total_trades)) if total_trades > 0 else 0.0
-    
-    avg_pnl = perf_stats[2] if perf_stats and perf_stats[2] is not None else 0.0
-    open_positions = position_stats[0] if position_stats and position_stats[0] is not None else 0
-    avg_hours_held = position_stats[1] if position_stats and position_stats[1] is not None else 0.0
-    
-    logger.info(
-        "Trading Performance Report",
-        total_trades=total_trades,
-        total_pnl=total_pnl,
-        win_rate=win_rate,
-        avg_pnl=avg_pnl,
-        open_positions=open_positions,
-        avg_hours_held=avg_hours_held
-    )
-    
+
+    logger.info("Trading performance analysis completed")
+
     return {
         'total_trades': total_trades,
         'total_pnl': total_pnl,
@@ -254,6 +217,7 @@ async def analyze_trading_performance(db_manager: DatabaseManager) -> Dict:
         'position_stats': position_stats
     }
 
+
 async def run_evaluation():
     """
     Enhanced evaluation job that analyzes both costs and trading performance.
@@ -261,15 +225,14 @@ async def run_evaluation():
     logger = get_trading_logger("evaluation")
     logger.info("Starting enhanced evaluation job.")
     
-    db_manager = DatabaseManager()
-    await db_manager.initialize()
-    
     try:
+        db_manager = DatabaseManager()
+        await db_manager.initialize()
         # Analyze AI costs and efficiency
         cost_analysis = await analyze_ai_costs(db_manager)
         
         # Analyze trading performance
-        performance_analysis = await analyze_trading_performance(db_manager)
+        await analyze_trading_performance(db_manager)
         
         # Generate overall system health summary
         daily_cost = cost_analysis['daily_costs'][datetime.now().strftime('%Y-%m-%d')]['cost']
@@ -282,11 +245,20 @@ async def run_evaluation():
         trading_paused = cost_analysis.get('trading_paused', False)
         
         xai_requests_today = cost_analysis.get('xai_requests_today', 0)
+        meter_status = cost_analysis.get('meter_status')
         health_status = "🟢 HEALTHY"
-        # Only mark as paused when actual usage confirms the limit was reached.
-        # Avoid false-positive when 0 requests and $0 cost (stale pickle / fresh day).
-        if trading_paused and (daily_cost > 0 or xai_requests_today > 0):
+        if meter_status == "unavailable":
+            health_status = "🔴 REVIEW AI USAGE"
+        elif trading_paused and (
+            daily_cost > 0 or xai_requests_today > 0 or cost_analysis.get("provider_requests_today", 0) > 0
+        ):
             health_status = "🔴 PAUSED — DAILY LIMIT REACHED"
+        elif meter_status == "different":
+            health_status = "🟡 REVIEW AI USAGE"
+        elif meter_status == "empty":
+            health_status = "NO USAGE EVIDENCE"
+        elif meter_status == "partial":
+            health_status = "🟡 PARTIAL AI USAGE"
         elif budget_utilization > 0.9:
             health_status = "🔴 OVER BUDGET"
         elif budget_utilization > 0.7:
@@ -295,9 +267,9 @@ async def run_evaluation():
         logger.info(
             "System Health Summary",
             status=health_status,
-            daily_budget_used=f"{budget_utilization:.1%}",
+            daily_budget_used=("unavailable" if meter_status in ("unavailable", "empty") else f"{budget_utilization:.1%}"),
+            meter_status=meter_status,
             total_recommendations=len(cost_analysis['recommendations']),
-            open_positions=performance_analysis.get('position_stats', [0])[0] if performance_analysis.get('position_stats') else 0
         )
         
         # If costs are high, suggest immediate actions
@@ -312,8 +284,8 @@ async def run_evaluation():
                 ]
             )
     
-    except Exception as e:
-        logger.error("Error in evaluation job", error=str(e), exc_info=True)
+    except Exception:
+        logger.error("Error in evaluation job", error="evaluation_failed")
 
 if __name__ == "__main__":
     asyncio.run(run_evaluation())

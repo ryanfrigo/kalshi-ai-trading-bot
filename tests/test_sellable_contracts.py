@@ -4,6 +4,7 @@ It decides how many contracts an exit may sell. Any unreadable input returns
 None, so the caller sends nothing. The client is a MagicMock: no network, no keys.
 """
 import asyncio
+from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -61,9 +62,20 @@ def test_a_full_page_with_a_cursor_blocks_the_exit():
     assert sellable(client(body=body)) is None
 
 
-def test_a_short_page_with_a_cursor_is_read():
-    body = {"orders": [order(ticker="OTHER")] * 99, "cursor": "next"}
-    assert sellable(client(body=body)) == 10.0
+def test_even_a_short_page_with_a_cursor_has_to_be_exhausted():
+    c = client()
+    c.get_orders.side_effect = [
+        {"orders": [], "cursor": "next"},
+        {"orders": [order(outcome_side="no")]},
+    ]
+    assert sellable(c) == 7.0
+    c.get_orders.assert_awaited_with(ticker="MKT-1", status="resting", cursor="next")
+
+
+def test_unreadable_later_page_blocks_the_exit():
+    c = client()
+    c.get_orders.side_effect = [{"orders": [], "cursor": "next"}, {"orders": None}]
+    assert sellable(c) is None
 
 
 @pytest.mark.parametrize("fields", [
@@ -92,9 +104,14 @@ def test_a_no_holding_subtracts_orders_positioned_for_yes():
     assert sellable(client(held=10.0, body=body), side="NO") == 7.0
 
 
-def test_orders_on_other_tickers_and_non_dict_entries_are_ignored():
-    body = {"orders": [order(ticker="OTHER", outcome_side="no"), "garbage", None]}
+def test_orders_on_other_tickers_are_ignored():
+    body = {"orders": [order(ticker="OTHER", outcome_side="no")]}
     assert sellable(client(body=body)) == 10.0
+
+
+@pytest.mark.parametrize("row", [None, {}, "garbage", {"ticker": " "}])
+def test_unidentified_orders_block_the_exit(row):
+    assert sellable(client(body={"orders": [row]})) is None
 
 
 def test_an_order_with_no_readable_outcome_blocks_the_exit():
@@ -104,8 +121,8 @@ def test_an_order_with_no_readable_outcome_blocks_the_exit():
 
 @pytest.mark.parametrize("remaining, expected", [
     ({"remaining_count_fp": "2.50"}, 7.5),
-    ({"remaining_count_fp": "junk", "remaining_count": 4}, 6.0),
-    ({"remaining_count_fp": None, "remaining_count": 1}, 9.0),
+    ({"remaining_count": 4}, 6.0),
+    ({"remaining_count": 1}, 9.0),
 ])
 def test_remaining_count_is_read_with_fallback(remaining, expected):
     o = {"ticker": "MKT-1", "order_id": "o1", "outcome_side": "no", **remaining}
@@ -114,10 +131,19 @@ def test_remaining_count_is_read_with_fallback(remaining, expected):
 
 @pytest.mark.parametrize("remaining", [
     {}, {"remaining_count_fp": "nan"}, {"remaining_count_fp": "-1"}, {"remaining_count": "x"},
+    {"remaining_count_fp": "junk", "remaining_count": 4},
+    {"remaining_count_fp": None, "remaining_count": 1},
+    {"remaining_count_fp": "0.009"}, {"remaining_count": True},
 ])
 def test_unreadable_or_negative_remaining_blocks_the_exit(remaining):
     o = {"ticker": "MKT-1", "order_id": "o1", "outcome_side": "no", **remaining}
     assert sellable(client(body={"orders": [o]})) is None
+
+
+def test_decimal_holding_and_fractional_reservations_net_exactly():
+    body = {"orders": [order(outcome_side="no", remaining_count_fp="0.10"),
+                       order(book_side="ask", remaining_count_fp="0.20")]}
+    assert sellable(client(held=Decimal("0.30"), body=body)) == 0.0
 
 
 def test_resting_orders_can_leave_nothing_sellable():

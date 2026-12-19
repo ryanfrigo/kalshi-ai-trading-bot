@@ -1,0 +1,229 @@
+"""Evidence for order origins on one shared primary account. No trade actions or writes."""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+from typing import NamedTuple
+
+from kalshi_toolbox.agent.journal import compatible_with_account, is_rejection
+from kalshi_toolbox.utils.balances import fixed_count
+from kalshi_toolbox.utils.order_evidence import (
+    direction as _direction,
+    identifier as _identifier,
+    requested_direction as _legacy,
+    require_primary_subaccount as _primary,
+)
+from kalshi_toolbox.utils.pagination import fetch_all_pages
+from kalshi_toolbox.utils.records import read_records
+
+
+MESSAGES = {
+    "journal_linked": "Matched an exchange order to a journal entry. The operator is unverified.",
+    "manual_confirmed": "An owner-supplied manual order ID matched.",
+    "unassigned": "Some orders have no matching evidence. Leave them unassigned.",
+    "conflict": "Inconsistent evidence. Recheck order receipts, quantities and direction.",
+    "mixed": "Different sources share a market. Keep its settlement out of strategy results.",
+    "empty": "No fills in this sample. Verify the account, dates and export.",
+    "journal_gap": "Some journal entries lack an exchange ID or are unresolved.",
+    "manual_gap": "Some manual IDs are missing from these fills. Verify the window.",
+    "journal_required": "Supply --journal with the private decision journal for this account.",
+    "input": "Check private JSONL files, primary account scope, IDs and fixed-point fields.",
+    "demo_only": "Use --html with --demo alone. The investigation accepts fictional data only.",
+    "html": "Could not write the investigation. Choose a new .html path in a writable folder.",
+    "account_read": "Could not verify every requested page. Check access, UTC date and cutoff.",
+}
+
+
+class _Fill(NamedTuple):
+    order: str
+    ticker: str
+    exchange: int | None
+    direction: str
+    quantity: Decimal
+
+
+def _fill(row: dict) -> _Fill:
+    _primary(row)
+    ticker = _identifier(row.get("ticker", row.get("market_ticker")))
+    exchange = row.get("exchange_index")
+    qty = fixed_count(row["count_fp"])
+    if (
+        row.get("market_ticker", ticker) != ticker
+        or qty <= 0
+        or exchange is not None
+        and (type(exchange) is not int or exchange < 0)
+    ):
+        raise ValueError("invalid fill")
+    return _Fill(_identifier(row["order_id"]), ticker, exchange, _direction(row), qty)
+
+
+def _classify(parts: list[_Fill], decisions: list[dict], manual: bool) -> str:
+    first = parts[0]
+    if len({(p.ticker, p.exchange, p.direction) for p in parts}) != 1 or len(decisions) > 1:
+        return "conflict"
+    if not decisions:
+        return "manual_confirmed" if manual else "unassigned"
+    row = decisions[0]
+    if not compatible_with_account(row):
+        return "conflict"
+    if manual or row.get("voided", False) is not False or row.get("status") == "pending":
+        return "conflict"
+    # The journal stores requested or reconciled size. A window may contain
+    # only a subset of an order's fills. Never infer the remainder.
+    try:
+        quantity = fixed_count(str(row["count"]))
+        requested = fixed_count(str(row.get("original_count", row["count"])))
+        if (
+            first.ticker == row["ticker"]
+            and first.direction == _legacy(row)
+            and ("exchange_index" not in row or (
+                type(row["exchange_index"]) is int and row["exchange_index"] == first.exchange
+            ))
+            and sum(p.quantity for p in parts) <= quantity <= requested
+        ):
+            return "journal_linked"
+    except (KeyError, ValueError):
+        pass
+    return "conflict"
+
+
+def review_sources(
+    fills: list[dict], journal: list[dict], manual: list[dict], *, totals: bool = False
+) -> dict:
+    """Compare exact order IDs. Never return IDs, market names, cash, rates or text."""
+    flags = set()
+    decisions = defaultdict(list)
+    requests = Counter(_identifier(r["client_order_id"]) for r in journal if "client_order_id" in r)
+    for row in journal:
+        _primary(row)
+        if is_rejection(row):
+            continue
+        oid = row.get("order_id")
+        if oid is None or oid == "" or row.get("status") == "pending":
+            flags.add("journal_gap")
+        if oid is not None and oid != "":
+            decisions[_identifier(oid)].append(row)
+    owner = set()
+    for row in manual:
+        if set(row) != {"order_id"}:
+            raise ValueError("expected only a manual order ID")
+        owner.add(_identifier(row["order_id"]))
+
+    seen = {}
+    orders = defaultdict(list)
+    for row in fills:
+        fid, fill = _identifier(row["fill_id"]), _fill(row)
+        if fid in seen:
+            if seen[fid] != fill:
+                raise ValueError("inconsistent repeated fill")
+            continue
+        seen[fid] = fill
+        orders[fill.order].append(fill)
+
+    if not orders:
+        flags.add("empty")
+    if owner.difference(orders):
+        flags.add("manual_gap")
+    markets = defaultdict(set)
+    counts = Counter()
+    routes = Counter()
+    for oid, parts in orders.items():
+        rows = decisions.get(oid, [])
+        if any(requests[r.get("client_order_id")] > 1 for r in rows):
+            source = "conflict"
+        else:
+            source = _classify(parts, rows, oid in owner)
+        counts[source] += 1
+        if source == "journal_linked":
+            routes[decisions[oid][0].get("submission_route") or "unrecorded"] += 1
+        for part in parts:
+            markets[part.ticker].add(source)
+    if any(len(sources) > 1 for sources in markets.values()):
+        flags.add("mixed")
+    flags.update(set(counts) & {"unassigned", "conflict"})
+    result = {"observed": sorted(counts), "issues": sorted(flags), "review_required": bool(flags)}
+    if totals:
+        result["orders"] = dict(sorted(counts.items()))
+        result["journal_routes"] = dict(sorted(routes.items()))
+    return result
+
+
+def _timestamp(raw: str) -> datetime:
+    stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    if stamp.tzinfo is None:
+        raise ValueError("missing timestamp offset")
+    return stamp
+
+
+async def primary_fills(client, since: str, now: datetime) -> list[dict]:
+    """GET one bounded window across live and archived fills. Never return partial pages."""
+    day = date.fromisoformat(since)
+    if day.isoformat() != since or now.tzinfo is None:
+        raise ValueError("expected YYYY-MM-DD")
+    start = int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp())
+    end = int(now.timestamp()) - 1
+    if not 0 <= start <= end:
+        raise ValueError("invalid date range")
+
+    async def cutoff():
+        response = await client._make_authenticated_request(
+            "GET", "/trade-api/v2/historical/cutoff"
+        )
+        return _timestamp(response["trades_created_ts"])
+
+    async def pages(path, lower, upper):
+        async def fetch(limit, cursor):
+            params = {"subaccount": 0, "min_ts": lower, "max_ts": upper, "limit": limit}
+            if cursor:
+                params["cursor"] = cursor
+            response = await client._make_authenticated_request("GET", path, params=params)
+            if not isinstance(response.get("cursor"), str):
+                raise ValueError("incomplete cursor")
+            return response
+
+        rows = await fetch_all_pages(fetch, "fills")
+        for row in rows:
+            _primary(row)
+            if not lower <= _timestamp(row["created_time"]).timestamp() < upper + 1:
+                raise ValueError("outside requested window")
+        return rows
+
+    boundary = await cutoff()
+    split = int(boundary.timestamp())
+    rows = []
+    # The cutoff can have subsecond precision. Overlap at the boundary and
+    # deduplicate by fill_id in review_sources. All exchange shards are included.
+    if start <= split:
+        rows.extend(await pages("/trade-api/v2/historical/fills", start, min(end, split + 1)))
+    if end >= split:
+        rows.extend(await pages("/trade-api/v2/portfolio/fills", max(start, split - 1), end))
+    if await cutoff() != boundary:
+        raise ValueError("archive cutoff changed")
+    return rows
+
+
+async def account_fills(since: str) -> list[dict]:
+    from kalshi_toolbox.clients.kalshi_client import KalshiClient
+
+    client = KalshiClient(max_retries=1)
+    try:
+        return await primary_fills(client, since, datetime.now(timezone.utc))
+    finally:
+        await client.close()
+
+
+def load_rows(path: str) -> list[dict]:
+    p = Path(path)
+    if not p.is_file():
+        raise ValueError("missing private file")
+    return read_records(p)
+
+
+def example() -> dict:
+    """Use the same opening evidence as the offline investigation."""
+    from kalshi_toolbox.sim.investigation import fictional_case
+
+    return fictional_case()["before"]["sources"]

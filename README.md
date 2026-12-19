@@ -4,7 +4,13 @@
 [![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A trading bot for [Kalshi](https://kalshi.com/r/2305673f-4084-4dfe-b20a-c24d8979d4f6?utm_campaign=referral&utm_medium=hub_card) that runs out of the box, and the tools to build your own.
+Build a Kalshi bot in Python, test it on simulated markets, and check whether its forecasts beat the prices it paid. Bring your own strategy or start with the two examples. **No account or API key is needed for the demo.**
+
+[Install](#install) · [Solve a fictional case](docs/INVESTIGATION.md) · [Read the report](docs/STRATEGY_REVIEW.md) · [Connect an AI assistant](docs/MCP.md) · [Review risk](#risk-controls)
+
+![Synthetic strategy review showing a profit, a small drawdown, inconclusive forecast improvement and the effect of one cent of extra costs](docs/assets/strategy-review.png)
+
+The screenshot uses generated outcomes. Switch bots, inspect the worst drawdown, then move the cost slider to see how much profit survives. No shipped strategy has a promised return.
 
 <p>
   <a href="https://railway.com/deploy/kalshi-ai-trading-bot?referralCode=l-p_-f&amp;utm_medium=integration&amp;utm_source=template&amp;utm_campaign=generic"><img src="https://railway.com/button.svg" alt="Deploy on Railway" height="36"></a>
@@ -13,11 +19,9 @@ A trading bot for [Kalshi](https://kalshi.com/r/2305673f-4084-4dfe-b20a-c24d8979
 
 <sub>The Railway and Kalshi buttons are referral links.</sub>
 
-The bot ships with 2 run modes, an LLM directional strategy and a maths-only NO-side strategy, and both start in paper or dry-run mode. Underneath it is a toolbox: an async API client, a WebSocket stream, a risk governor with a kill switch, guarded order placement, paper trading, edge measurement, a CLI and an MCP server. A custom bot is one file on top of those parts; [`examples/06_custom_bot.py`](examples/06_custom_bot.py) is 105 lines.
-
-I don't claim any shipped strategy makes money. Run them to see a full bot work, then put your own rule in.
-
 ## Install
+
+**Trying an unreleased branch?** From that checkout, follow the [development install](#from-a-git-checkout) starting at the virtual environment step. The one-line installer downloads the default branch and may lack the latest commands.
 
 On a Mac or Linux, paste one line into a terminal:
 
@@ -32,12 +36,22 @@ I ran it on macOS and on Ubuntu 24.04. Windows isn't covered: use WSL, the [Rail
 Then see it work, with no account:
 
 ```bash
-~/kalshi-ai-trading-bot/bot demo
+~/kalshi-ai-trading-bot/bot demo --quiet --html
+~/kalshi-ai-trading-bot/bot attribution --demo --html
+~/kalshi-ai-trading-bot/bot quote --price-cents 40 --contracts 10
 ```
 
-`demo` replays two bots through 30 days of generated markets (none of it is Kalshi data) against a simulated exchange. Every order passes the real risk governor and order guards. The first bot has a model that is better than the price and ends up $53.41 ahead on $1,000. The second buys YES on everything at 100,000 contracts an order: the guards cut each order to 10% of equity and block new buys on 19 of the 30 days, and it still loses $537.67, because the governor stops new buying and does not sell what a bot already holds.
+Open `~/kalshi-ai-trading-bot/data/reports/demo.html` in a browser. The file works offline. The default example uses a deliberately selected seed and 30 snapshots. The signal model gets a noisy reading of each generated probability. It earns $53.41 on a simulated $1,000, yet its forecast improvement interval includes zero. A profitable month can still leave the question open.
 
-Seed 6 is the default because it shows both halves. Across seeds 1 to 40 the good bot made money in 31 runs and the reckless one lost in 28; try `--seed 2` to watch the reckless bot get lucky.
+The reckless bot asks to buy 100,000 YES contracts at a time. The guards limit size and halt new buys on 19 days. It still loses $537.67 because existing positions remain at risk. Try `--seed 2` for a very different outcome. Both paths are synthetic.
+
+### Whose profit is it?
+
+A fictional account earned **$10.28**. How much belongs in the trading journal? Open `data/reports/investigation.html` in the project folder. Inspect a manual order, match a missing receipt and see what higher costs would change. The [five-minute case](docs/INVESTIGATION.md) works offline with no keys.
+
+### What if the whole order cannot fill?
+
+Run `kalshi-bot practice --starter my_strategy.py --html` from the development environment. Open `data/reports/practice.html` and switch between ample and displayed size. Change the starter's order size and [repeat the experiment](docs/PRACTICE.md). The markets, sizes and outcomes are fictional.
 
 ## What's in the box
 
@@ -46,18 +60,20 @@ Seed 6 is the default because it shows both halves. Across seeds 1 to 40 the goo
 | REST client | Signed requests, retries, v2 order payloads, pagination for markets, events, positions, fills, orders | `kalshi_toolbox/clients/kalshi_client.py` |
 | WebSocket client | Ticker, trade, order book and fill channels; reconnects; order book gap recovery | `kalshi_toolbox/clients/kalshi_ws.py` |
 | Risk governor | Daily-loss limit, drawdown limit and a manual halt file, checked inside `place_order` | `kalshi_toolbox/risk/risk_governor.py` |
-| Guarded orders | One call that runs governor, Edge Policy, price sanity and position/cash caps, then journals the order | `kalshi_toolbox/agent/toolbelt.py` |
-| Fees and prices | Order-level fee maths, book parsing, v2 price fields | `kalshi_toolbox/utils/fees.py`, `utils/market_prices.py` |
-| Paper trading | Log signals to SQLite, settle them against real outcomes | `kalshi_toolbox/paper/` |
+| Guarded orders | Check risk limits and save a pending request before dispatch. Reconcile unclear outcomes before retrying | `kalshi_toolbox/agent/toolbelt.py` |
+| Fees and prices | Estimate one-order fees and break-even probability, parse the book and v2 prices | `kalshi_toolbox/utils/fees.py`, `kalshi_toolbox/utils/market_prices.py` |
+| Paper trading | Log signals to SQLite, settle them and compare gross P&L with estimated net P&L | `kalshi_toolbox/paper/` |
+| Portfolio review | Reconcile a checkpoint CSV, deposits, withdrawals, fees and marks offline | `kalshi_toolbox/agent/equity.py` |
 | Edge measurement | Brier score, log loss, edge against the book, calibration, forward-only split | `kalshi_toolbox/agent/edge.py` |
 | Edge Policy | Turns your settled trades into a pre-trade gate | `kalshi_toolbox/agent/policy.py` |
-| Market scan and corpus | Walk every open market; save a daily price snapshot for backtests | `kalshi_toolbox/data/scan.py`, `data/corpus.py` |
+| Market scan and corpus | Capture active markets from public event pages and check saved files offline | [Capture guide](docs/CORPUS.md) |
 | Simulated exchange and replay | Run a `decide` function through generated or captured snapshots, behind the same guards as live orders | `kalshi_toolbox/sim/` |
-| MCP server | 11 tools for Claude or any MCP client; the 2 that trade are dry-run until confirmed | `kalshi_toolbox/mcp_server.py` |
+| Review MCP server | Two tools for payoff arithmetic and account review codes, with no order tools | `kalshi_toolbox/review_server.py` |
+| Trading MCP server | 11 tools including two capable of sending orders | `kalshi_toolbox/mcp_server.py` |
 | Agent skill | A written trading process for Claude Code | `.claude/skills/kalshi-trade/` |
-| Shipped bot | LLM directional, NO-side "safe compounder", market making | `kalshi_toolbox/strategies/`, `kalshi_toolbox/bot.py` |
+| Example strategies | LLM directional, NO-side rules, experimental market-making code | `kalshi_toolbox/strategies/`, `kalshi_toolbox/bot.py` |
 
-The test suite has about 3,700 tests and runs in under a minute with no credentials.
+The offline test suite needs no credentials. See [Development](#development) for the test command.
 
 ## Connect your Kalshi account
 
@@ -76,6 +92,7 @@ Then run the bot. Nothing here places an order:
 ```bash
 ~/kalshi-ai-trading-bot/bot run --safe-compounder    # NO-side maths-only strategy, dry run
 ~/kalshi-ai-trading-bot/bot run                      # LLM directional strategy, paper mode
+~/kalshi-ai-trading-bot/bot checkup                  # read-only review flags, no balances or tickers
 ~/kalshi-ai-trading-bot/bot status                   # your balance and positions
 ~/kalshi-ai-trading-bot/bot health                   # checks keys, API connection and the local database
 ```
@@ -89,7 +106,8 @@ git clone https://github.com/ryanfrigo/kalshi-ai-trading-bot.git
 cd kalshi-ai-trading-bot
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev,mcp]"
-python cli.py setup
+python cli.py demo --quiet --html
+python cli.py attribution --demo --html
 ```
 
 The rest of this page writes commands as `python cli.py ...`; with the installer, type `~/kalshi-ai-trading-bot/bot ...`.
@@ -116,7 +134,7 @@ def decide(ticker, book, my_prob_yes):
 
 Replace that function with your model. The rest of the file already handles the parts that lose money when you forget them: the kill switch, position caps, fees, and a journal entry for every live order so `cli.py edge` can score you later.
 
-Three steps I'd take with a new rule: log it on paper first (`examples/05_paper_strategy.py`), run the bot dry for a few days, then go live at 1 contract.
+Test a new rule on unseen dates, then log it on paper with [`examples/05_paper_strategy.py`](examples/05_paper_strategy.py). Compare its proposed price with the actual executable size and total costs. [The review checklist](docs/STRATEGY_REVIEW.md) covers the evidence to collect before considering real money.
 
 ## Use it from Python
 
@@ -160,65 +178,78 @@ Seven runnable scripts live in [`examples/`](examples/):
 
 | Command | What it does |
 |---|---|
+| `setup` | Configure local keys and test account access with a read-only request |
 | `health` | Check keys, API connection, database |
+| `checkup` | Read account and local risk state. Print review flags without balances, tickers or IDs |
+| `attribution` | [Check shared-account fills by order ID](docs/STRATEGY_REVIEW.md#review-a-shared-account). Try `python cli.py attribution --demo --html` offline |
+| `quote` | Estimate break-even probability and payoff after fees and extra costs, offline |
+| `equity` | [Check an offline portfolio ledger](docs/STRATEGY_REVIEW.md#reconcile-a-portfolio-offline). Try `python cli.py equity --demo` without keys |
 | `status`, `brief` | Balance and positions; `brief` adds the governor verdict as JSON |
 | `trade`, `close` | One guarded order, or one guarded exit |
-| `close-all` | Limit-sell every open position at the best bid |
-| `settle`, `fills` | Pull settlements; void journal entries whose orders never filled |
+| `close-all` | Attempt account-wide limit exits. This can affect manual positions. Check the exchange for unfilled quantities |
+| `settle`, `fills` | Pull recent primary-subaccount settlements and reconcile journal entries against terminal order evidence |
 | `edge` | Score your settled, journaled trades against the book |
 | `learnings`, `policy`, `improve` | Derive and apply the Edge Policy from your record |
 | `verify` | Research-then-skeptic check on one candidate (uses an LLM) |
 | `report` | Write a private markdown report to `data/runtime/report.md` |
-| `scores`, `history` | Category scores and closed trades from the local database |
+| `scores`, `history` | Category scores and private local trade rows. [Check the right file](docs/STRATEGY_REVIEW.md#find-the-local-trade-history) with `history --check`. |
 | `run`, `daily` | Run a shipped bot in a loop, or once for a scheduler |
-| `demo` | Two bots on generated markets; no keys, no orders |
-| `backtest` | Replay a strategy file through your captured snapshots |
+| `demo` | Compare two bots on generated markets. Add `--html` for the interactive report |
+| `practice` | Run one set of fictional decisions twice. Try `python cli.py practice --html` without credentials or saved data |
+| `costs` | [Explain a model cost mismatch](docs/AI_COSTS.md) with `python cli.py costs --demo`. Private checks omit amounts by default |
+| `corpus-check` | Check snapshot dates, prices, coverage and event links offline. Try `python cli.py corpus-check --demo` |
+| `backtest` | Replay a strategy file through your captured snapshots. Add `--no-fetch --html` for local review |
 
 `python cli.py demo` and `python cli.py policy --demo` work on a fresh clone with no keys.
 
 ## Use it from an agent
 
-The MCP server exposes the same tools to Claude Desktop, Claude Code or any other MCP client. It runs on your machine with your key; `trade` and `close` return a preview unless the call passes `confirm=true`, and a confirmed order still goes through the governor and the caps. Setup is in [docs/MCP.md](docs/MCP.md).
+For manual execution, connect **only** `kalshi-review-mcp`. It offers `quote` and `checkup`. The separate `kalshi-mcp` server can trade and can expose private account information to the client. A model can supply `confirm=true` itself. Choose the server deliberately using the [MCP setup guide](docs/MCP.md).
 
 `.claude/skills/kalshi-trade/SKILL.md` is a step-by-step process an agent can follow: assess, scan, research, decide, execute, journal, measure.
 
 ## Risk controls
 
-The governor reads total equity (cash plus position value) from Kalshi and compares it with a stored start-of-day value and a stored peak. New orders are refused once equity is down `max_daily_loss_pct` (5% by default) on the day or `max_drawdown` (15%) from the peak. Both live in `kalshi_toolbox/config/settings.py`, and every caller reads them from there: `KalshiClient.place_order`, the CLI commands and the MCP tools. A dry run reports the same halt a live order would hit.
+The governor reads total equity (cash plus position value) from Kalshi and compares it with a stored start-of-day value and a stored peak. New buys are refused once equity is down `max_daily_loss_pct` (5% by default) on the day or `max_drawdown` (15%) from the peak. Both live in `kalshi_toolbox/config/settings.py`. Unreadable limits require review. Deposits and withdrawals can affect both comparisons. Check cash flows independently. Dry-run previews can change before execution.
 
-The governor keeps its state and looks for the halt file under `data/runtime/` in the checkout. That only holds for a clone installed with `pip install -e .`; if you install the package any other way, set `KALSHI_RUNTIME_DIR` to a folder you control.
+The governor, halt file, journal, settlement log, learnings, policy and private account report share one runtime directory. It defaults to `data/runtime/` in an editable checkout. For a package install, set `KALSHI_RUNTIME_DIR` to an absolute, persistent directory you control. **Upgrading from an older version?** Check for separate journals and policies from other working directories before starting anything. No files are migrated automatically.
 
-To stop everything by hand:
+To block new orders through this client from the checkout root, create the manual halt file in the active runtime directory.
 
 ```bash
-mkdir -p data/runtime && echo "manual stop" > data/runtime/TRADING_HALTED
+runtime="${KALSHI_RUNTIME_DIR:-$PWD/data/runtime}"
+mkdir -p "$runtime" && touch "$runtime/TRADING_HALTED"
 ```
 
-Delete the file to resume. A halt blocks buys and any sell that could open a short; a sell that only reduces a position is still allowed under a loss-limit halt.
+The manual halt blocks new buys and sells through this client. It leaves resting orders and existing positions in place. A halt caused solely by loss limits allows a verified reduce-only immediate-or-cancel exit. Check how many contracts actually filled. Removing a manual halt should be a deliberate operator decision.
 
-`place_guarded_order` caps one position at 10% of equity. You can pass a smaller cap, never a larger one.
+`place_guarded_order` starts with a 10% per-market cap and accepts tighter limits. It counts held and resting commitments. The default AI run sets a maximum of 3% and preserves a tighter local limit. The example strategies use [different execution paths](docs/STRATEGY_REVIEW.md#which-controls-apply). A per-market limit cannot measure combined risk across related contracts.
 
-One limit matters here. The governor only sees orders sent through this client. Orders you place in the Kalshi app or from other code are outside it.
+Orders in the Kalshi app or another client can change exposure independently. Run `python cli.py checkup` to review the configured account locally. Confirm actual fills and fees with the exchange. Treat a missing order ID, interrupted submission or failed journal write as a reason to reconcile before retrying.
 
 ## Measure your own edge
+
+If you also use the app, [review order sources](docs/STRATEGY_REVIEW.md#review-a-shared-account) first. Check the [settlement matching rules](docs/STRATEGY_REVIEW.md#when-a-settlement-can-be-linked) before interpreting journal P&L. A manual purchase or exit can change the market’s net settlement. Keep the whole account in risk checks and verify strategy results separately.
 
 Journal a probability with each order (`--est-prob`, or `est_prob=`). After markets settle:
 
 ```bash
 python cli.py settle     # pull settlements for your account
-python cli.py fills      # drop journal entries that never filled
+python cli.py fills --dry  # preview possible voids and partial fills
 python cli.py edge       # Brier, log loss, edge against the book, calibration
-python cli.py improve    # re-derive the Edge Policy from the settled record
+python cli.py improve --dry  # compare proposed policy changes without writing
 ```
 
 `edge` counts only trades that settled after you placed them, and it gives no verdict on fewer than 10 of those. A group with fewer than 5 settled trades gets no Edge Policy rule. Small samples say little, so the tools say little.
 
 ## Backtest a strategy
 
-The backtester replays your own captured data; the repo ships none. Capture one snapshot of every open market a day (the daily job in `scripts/run_daily.sh` does it):
+The backtester replays your own captures. Try the [fictional feed check](docs/CORPUS.md) first, then save a daily snapshot from open public events. This command excludes multivariate events.
 
 ```bash
-python -m kalshi_toolbox.data.corpus     # writes data/corpus/markets_YYYYMMDD.jsonl.gz
+kalshi-bot corpus-check --demo          # offline, no keys or files
+python -m kalshi_toolbox.data.corpus    # public GETs, saves a private daily snapshot
+kalshi-bot corpus-check                 # inspect your local files before replay
 ```
 
 A strategy is a Python file with one function. It gets one snapshot row and returns an order or `None`:
@@ -231,13 +262,18 @@ def decide(market):      # keys: ticker, cat, yes_ask, yes_bid, no_ask, no_bid, 
 ```
 
 ```bash
-python cli.py backtest --strategy examples/07_backtest_strategy.py
+python cli.py backtest --strategy examples/07_backtest_strategy.py --no-fetch --html
+python cli.py backtest --strategy examples/07_backtest_strategy.py --no-fetch --require-depth --html data/reports/depth.html
 python cli.py backtest --strategy my_strategy.py --start 20261101 --cash 500 --json
 ```
 
 Each order goes through `place_guarded_order` and a real `RiskGovernor` against a simulated exchange, so a backtest stops buying on the same limits as a live bot: the day opens on the last close, and an overnight fall counts against the daily-loss limit. Settlement results come from Kalshi once per market and are cached in `data/corpus/outcomes.jsonl`; `--no-fetch` uses the cache only. The report gives fills, settled P&L, fees, drawdown, and your Brier score against the entry price.
 
-Read the result with these limits in mind. There is one price per market per day, a buy fills in full at that day's ask, nothing rests, and there is no book depth, so real fills will be worse. At most 20 fills are taken a day, in file order. `decide` has to depend only on the row it gets: the backtester calls it more than once per row and out of order, so a function that remembers earlier calls would see the future. Under 30 settled trades the report says the sample is too small. `examples/07_backtest_strategy.py` buys favorites and claims the price is right; it has no edge by construction, and a strategy that can't beat it hasn't found anything.
+The CLI freezes one decision per unique ticker in each snapshot, in chronological order, before fetching additional outcomes. Only load strategy files you trust. They run as Python code with your permissions. A strategy must use only information available at that moment.
+
+The default simulation assumes sufficient size at the ask, estimated general taker fees and at most 20 fills per snapshot. Compare with `--require-depth` to limit orders to the displayed whole contracts. Older price-only files can yield zero supported fills. Neither mode models queue priority or delay.
+
+The report flags gaps and unresolved positions. It compares closed P&L with and without the strongest event and entry day when the data allow. It shows how the forecast comparison changes when each parent event gets one vote. The uncertainty interval needs 30 paired binary outcomes across 10 groups linked by event or UTC entry day. [Read the methodology and limitations](docs/STRATEGY_REVIEW.md) before comparing strategies.
 
 ## The bots that ship
 
@@ -248,7 +284,9 @@ python cli.py run --live               # real orders: read the risk section firs
 python cli.py daily                    # one governed cycle, for cron or launchd
 ```
 
-The LLM strategy makes one OpenRouter call per decision, with a fallback model if the call fails. Paper signals can also be logged without the bot: `python -m kalshi_toolbox.paper.runner --stats`.
+The LLM strategy can incur provider charges even in paper mode. Model fallbacks and separate news analysis can add requests. The directional strategy keeps one [entry preview](docs/STRATEGY_REVIEW.md#directional-previews) per market. It assumes no fill and records no profit. To inspect signals from the separate paper ledger, use `python -m kalshi_toolbox.paper.runner --stats`.
+
+**Bring your own model.** The [standalone paper runner](docs/PAPER_SIGNALS.md) checks one decision from a local JSON file against two public quotes. It requires no exchange key. It keeps its own ledger, skips external news and contacts a model only with the explicit `--allow-provider` option. Run `python -m kalshi_toolbox.paper.runner` for help.
 
 These are starting points. I make no claim about their returns, and a paper result says nothing certain about live fills.
 
@@ -288,6 +326,7 @@ kalshi_toolbox/
   utils/        fees, prices, sizing, database, logging
   cli.py        command-line interface
   mcp_server.py MCP server
+  review_server.py  review-only MCP server
 examples/       runnable scripts
 scripts/        account utilities (positions, sync, risk report, exit preview)
 deploy/         launchd job, container entry script

@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from tests.exit_fixtures import sell_response
+
 from kalshi_toolbox.clients.kalshi_client import KalshiAPIError
 from kalshi_toolbox.jobs.execute import (
     execute_position,
@@ -30,8 +32,8 @@ _DEFAULT = object()
 
 def _client(order_resp=_DEFAULT, market=None, balance=1_000_000):
     c = MagicMock()
-    c.place_order = AsyncMock(return_value={"order": {"order_id": "o1"}}
-                              if order_resp is _DEFAULT else order_resp)
+    c.place_order = (AsyncMock(side_effect=lambda **kw: sell_response(kw, 0))
+                     if order_resp is _DEFAULT else AsyncMock(return_value=order_resp))
     c.get_market = AsyncMock(return_value={"market": market if market is not None else {}})
     c.get_balance = AsyncMock(return_value={"balance": balance})
     # Exit sells first check what the exchange says is sellable: hold plenty, nothing resting.
@@ -50,7 +52,10 @@ def _db(positions=()):
     d = MagicMock()
     d.get_open_live_positions = AsyncMock(return_value=list(positions))
     d.update_position_to_live = AsyncMock()
-    d.set_exit_order = AsyncMock()  # a resting exit sell stores its order id
+    d.begin_entry = AsyncMock(return_value=True)
+    d.finish_entry = AsyncMock()
+    d.begin_exit = AsyncMock(return_value=True)
+    d.finish_exit = AsyncMock(return_value=True)
     return d
 
 
@@ -230,15 +235,26 @@ async def test_stop_loss_halt_rejection_counts_no_order():
 
 # ------------------------------------------------------ execute_position guards
 def _market(yes_ask=0.60, no_ask=0.42):
-    return {"yes_bid_dollars": 0.58, "yes_ask_dollars": yes_ask,
+    return {"status": "active", "yes_bid_dollars": 0.58, "yes_ask_dollars": yes_ask,
             "no_bid_dollars": 0.40, "no_ask_dollars": no_ask}
+
+
+def _entry(side="YES", qty=10):
+    p = _pos(side, entry=0.60 if side == "YES" else 0.42, qty=qty)
+    p.live = False
+    return p
+
+
+def _filled(yes_price):
+    return {"order": {"order_id": "o1", "fill_count": "10.00",
+                      "remaining_count": "0.00", "average_fill_price": yes_price}}
 
 
 async def test_execute_fails_closed_when_balance_check_errors():
     c = _client(market=_market())
     c.get_balance = AsyncMock(side_effect=RuntimeError("timeout"))
     d = _db()
-    assert await execute_position(_pos(), True, d, c) is False
+    assert await execute_position(_entry(), True, d, c) is False
     c.place_order.assert_not_called()
     d.update_position_to_live.assert_not_called()
 
@@ -246,27 +262,30 @@ async def test_execute_fails_closed_when_balance_check_errors():
 async def test_execute_blocks_when_cost_exceeds_balance():
     c = _client(market=_market(yes_ask=0.60), balance=599)  # needs 600c
     d = _db()
-    assert await execute_position(_pos("YES", qty=10), True, d, c) is False
+    assert await execute_position(_entry(), True, d, c) is False
     c.place_order.assert_not_called()
     d.update_position_to_live.assert_not_called()
 
 
-async def test_execute_cost_exactly_equal_to_balance_is_allowed():
-    c = _client(market=_market(yes_ask=0.60), balance=600)
-    assert await execute_position(_pos("YES", qty=10), True, _db(), c) is True
+async def test_execute_cash_must_include_rounded_fee():
+    c = _client(_filled("0.60"), market=_market(), balance=616)
+    assert not await execute_position(_entry(), True, _db(), c)
+    c.place_order.assert_not_awaited()
+    c = _client(_filled("0.60"), market=_market(), balance=617)
+    assert await execute_position(_entry(), True, _db(), c) is True
     c.place_order.assert_called_once()
 
 
 async def test_execute_missing_balance_key_is_zero_and_blocks():
     c = _client(market=_market())
     c.get_balance = AsyncMock(return_value={})
-    assert await execute_position(_pos(), True, _db(), c) is False
+    assert await execute_position(_entry(), True, _db(), c) is False
     c.place_order.assert_not_called()
 
 
 async def test_execute_no_side_prices_and_costs_the_no_leg():
-    c = _client(market=_market(yes_ask=0.60, no_ask=0.42), balance=420)  # 10 * 42c
-    assert await execute_position(_pos("NO", qty=10), True, _db(), c) is True
+    c = _client(_filled("0.58"), market=_market(yes_ask=0.60, no_ask=0.42), balance=438)
+    assert await execute_position(_entry("NO"), True, _db(), c) is True
     kw = c.place_order.call_args.kwargs
     assert kw["side"] == "no" and kw["action"] == "buy" and kw["no_price"] == 42
     assert "yes_price" not in kw
@@ -277,7 +296,7 @@ async def test_execute_no_side_prices_and_costs_the_no_leg():
 async def test_execute_rejects_out_of_range_ask_on_chosen_side(side, yes_ask, no_ask):
     c = _client(market=_market(yes_ask=yes_ask, no_ask=no_ask))
     d = _db()
-    assert await execute_position(_pos(side), True, d, c) is False
+    assert await execute_position(_entry(side), True, d, c) is False
     c.place_order.assert_not_called()
     d.update_position_to_live.assert_not_called()
 
@@ -286,18 +305,24 @@ async def test_execute_api_error_leaves_position_not_live():
     c = _client(market=_market())
     c.place_order = AsyncMock(side_effect=KalshiAPIError("RISK_HALT: DRAWDOWN"))
     d = _db()
-    assert await execute_position(_pos(), True, d, c) is False
+    assert await execute_position(_entry(), True, d, c) is False
+    c.place_order.assert_awaited_once()
     d.update_position_to_live.assert_not_called()
 
 
 async def test_execute_paper_mode_never_touches_exchange():
     c = _client()
     d = _db()
-    assert await execute_position(_pos(), False, d, c) is True
+    d.record_entry_preview = AsyncMock(return_value=True)
+    candidate = _entry()
+    candidate.id = None
+    assert await execute_position(candidate, False, d, c) is True
     c.place_order.assert_not_called()
     c.get_market.assert_not_called()
     c.get_balance.assert_not_called()
-    d.update_position_to_live.assert_awaited_once()
+    d.record_entry_preview.assert_awaited_once_with(candidate)
+    d.update_position_to_live.assert_not_awaited()
+    d.begin_entry.assert_not_awaited()
 
 
 # ------------------------------------------------- non-active markets place no exit

@@ -13,6 +13,8 @@ from datetime import datetime
 
 import pytest
 
+from tests.exit_fixtures import sell_response
+
 from kalshi_toolbox.jobs.execute import place_sell_limit_order, place_stop_loss_orders
 from kalshi_toolbox.utils.database import DatabaseManager, Position
 
@@ -48,8 +50,9 @@ class FakeKalshi:
         self.calls.append(("get_order", oid))
         o = self.o1
         return {"order": {"order_id": oid, "ticker": T, "status": o["status"],
+                          "outcome_side": "yes", "book_side": "bid",
                           "no_price_dollars": o["no_price_dollars"],
-                          "yes_price_dollars": "0.5000",
+                          "yes_price_dollars": f"{1 - float(o['no_price_dollars']):.4f}",
                           "fill_count_fp": f"{o['filled']:.2f}"}}
 
     async def cancel_order(self, oid):
@@ -67,8 +70,7 @@ class FakeKalshi:
         self.calls.append(("place_order", kw.get("no_price")))
         self.sent.append(kw)
         self.held -= kw["count"]
-        return {"order": {"order_id": "o2", "fill_count_fp": f"{kw['count']:.2f}",
-                          "status": "executed"}}
+        return sell_response(kw, oid="o2")
 
 
 async def _db(tmp_path, exit_order=("o1", 0.0)):
@@ -96,7 +98,7 @@ def test_stop_loss_sells_at_the_bid_not_above_it(tmp_path):
     c.o1["status"] = "canceled"  # no live resting exit in this case
     _, pos, logs = _stop(tmp_path, c, exit_order=None)
     assert [kw["no_price"] for kw in c.sent] == [40]
-    assert pos is None and [(l.quantity, l.exit_price) for l in logs] == [(10, 0.40)]
+    assert pos is None and [(trade.quantity, trade.exit_price) for trade in logs] == [(10, 0.40)]
 
 
 def test_stop_cancels_a_stored_exit_resting_above_the_bid_and_sells(tmp_path):
@@ -107,7 +109,7 @@ def test_stop_cancels_a_stored_exit_resting_above_the_bid_and_sells(tmp_path):
     assert c.calls.index(("cancel_order", "o1")) < c.calls.index(("place_order", 30))
     assert [(kw["no_price"], kw["count"]) for kw in c.sent] == [(30, 10)]
     assert res["orders_placed"] == 1
-    assert pos is None and [(l.quantity, l.exit_price) for l in logs] == [(10, 0.30)]
+    assert pos is None and [(trade.quantity, trade.exit_price) for trade in logs] == [(10, 0.30)]
 
 
 def test_fills_are_booked_before_the_cancel_and_a_racing_fill_after(tmp_path):
@@ -130,11 +132,24 @@ def test_fills_are_booked_before_the_cancel_and_a_racing_fill_after(tmp_path):
     pos, logs = asyncio.run(go())
     # At cancel time the 4 earlier fills were already booked.
     assert seen["pos"].quantity == 6 and seen["pos"].exit_order_id == "o1"
-    assert [(l.quantity, l.exit_price) for l in seen["logs"]] == [(4, 0.50)]
+    assert [(trade.quantity, trade.exit_price) for trade in seen["logs"]] == [(4, 0.50)]
     # The racing 2 are booked from the canceled order; the new sell is only the rest.
     assert [(kw["no_price"], kw["count"]) for kw in c.sent] == [(30, 4)]
     assert pos is None
-    assert sorted((l.quantity, l.exit_price) for l in logs) == [(2, 0.50), (4, 0.30), (4, 0.50)]
+    assert sorted((trade.quantity, trade.exit_price) for trade in logs) == [(2, 0.50), (4, 0.30), (4, 0.50)]
+
+
+def test_repriced_receipt_after_cancel_cannot_book_or_replace(tmp_path):
+    c = FakeKalshi(no_bid_cents=30, o1_cents=50, race_fill=2)
+
+    async def amend():
+        c.o1["no_price_dollars"] = "0.2400"
+
+    c.on_cancel = amend
+    res, pos, logs = _stop(tmp_path, c)
+    assert ("cancel_order", "o1") in c.calls
+    assert not c.sent and not logs and res["orders_placed"] == 0
+    assert pos.quantity == 10 and pos.exit_order_id == "o1" and pos.exit_order_read_failures == 1
 
 
 def test_cancel_failure_keeps_the_exit_id_and_sends_no_sell(tmp_path):
@@ -197,12 +212,50 @@ class RowChangesKalshi(FakeKalshi):
 
 
 def test_exit_that_filled_in_full_before_the_cancel_closes_and_sells_nothing(tmp_path):
-    c = FakeKalshi(no_bid_cents=30, held=0.0, o1_cents=50, o1_filled=10.0)
+    class RacingFill(FakeKalshi):
+        async def get_order(self, oid):
+            if self.calls:
+                self.o1.update(status="executed", filled=10)
+            return await super().get_order(oid)
+    c = RacingFill(no_bid_cents=30, held=0.0, o1_cents=50)
     res, pos, logs = _stop(tmp_path, c)
     assert ("cancel_order", "o1") not in c.calls and c.sent == []
     assert res["orders_placed"] == 0
-    assert [(l.quantity, l.exit_price) for l in logs] == [(10, 0.50)]
+    assert [(trade.quantity, trade.exit_price) for trade in logs] == [(10, 0.50)]
     assert pos is None or pos.status == "closed"
+
+
+@pytest.mark.parametrize("nth", [1, 2])
+@pytest.mark.parametrize("conflict", [
+    {"order_id": "other"}, {"ticker": "wrong-market"}, {"subaccount_number": 1},
+    {"book_side": "ask"}, {"fill_count_fp": "10.01"}, {"fill_count_fp": True},
+    {"fill_count_fp": "10.00"}, {"status": "bogus"},
+])
+def test_a_failed_check_cannot_authorize_a_replacement(tmp_path, nth, conflict):
+    class Conflicting(FakeKalshi):
+        async def get_order(self, oid):
+            reply = await super().get_order(oid)
+            if len(self.calls) == nth:
+                reply["order"].update(conflict)
+            return reply
+
+    c = Conflicting()
+    res, pos, logs = _stop(tmp_path, c)
+    assert ("cancel_order", "o1") not in c.calls and not c.sent
+    assert not logs and res["orders_placed"] == 0
+    assert pos.exit_order_id == "o1" and pos.quantity == 10
+
+
+def test_price_change_during_receipt_review_keeps_the_existing_order(tmp_path):
+    class Repriced(FakeKalshi):
+        async def get_order(self, oid):
+            if self.calls:
+                self.o1["no_price_dollars"] = "0.2400"
+            return await super().get_order(oid)
+    c = Repriced()
+    _, pos, _ = _stop(tmp_path, c)
+    assert ("cancel_order", "o1") not in c.calls and not c.sent
+    assert pos.exit_order_id == "o1"
 
 
 @pytest.mark.parametrize("status", ["canceled", "executed"])

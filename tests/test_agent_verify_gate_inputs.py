@@ -77,6 +77,20 @@ def test_probability_edges_are_accepted(value):
     assert _gate(skeptic={"adjusted_true_yes_pct": value})["true_yes"] == value
 
 
+@pytest.mark.parametrize("value", [0.004, 0.4, 0.999, 1])
+def test_ambiguous_fractions_never_become_a_high_confidence_buy(value):
+    with pytest.raises(ValueError, match="ambiguous"):
+        _gate(research={"true_yes_pct": value})
+    with pytest.raises(ValueError, match="ambiguous"):
+        _gate(skeptic={"adjusted_true_yes_pct": value})
+
+
+def test_rounding_cannot_clear_the_five_point_gate():
+    assert _gate(candidate={"no_ask": 0.9301})["recommend"] == "PASS"
+    assert _gate(candidate={"no_ask": 0.93})["recommend"] == "BUY_NO"
+    assert _gate(skeptic={"adjusted_true_yes_pct": 5.4})["recommend"] == "PASS"
+
+
 @pytest.mark.parametrize("no_ask", [0, 0.0, -0.5, 1.01, True, "0.9", None, float("nan"), float("inf")])
 def test_no_ask_must_be_a_price(no_ask):
     with pytest.raises(ValueError, match="no_ask"):

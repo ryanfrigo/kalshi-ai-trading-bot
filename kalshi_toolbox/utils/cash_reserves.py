@@ -19,6 +19,8 @@ from datetime import datetime, timedelta
 import asyncio
 
 from kalshi_toolbox.utils.database import DatabaseManager
+from kalshi_toolbox.utils.balances import amount_cents, legacy_position_estimate, portfolio_dollars
+from kalshi_toolbox.utils.pagination import fetch_all_pages, PaginationError
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.config.settings import settings
@@ -91,7 +93,8 @@ class CashReservesManager:
             proposed_trade_value = 0.0
         else:
             try:
-                valid = math.isfinite(float(proposed_trade_value)) and float(proposed_trade_value) > 0
+                valid = (type(proposed_trade_value) in (int, float)
+                         and math.isfinite(proposed_trade_value) and proposed_trade_value > 0)
             except (TypeError, ValueError):
                 valid = False
             if not valid:
@@ -301,88 +304,28 @@ class CashReservesManager:
             return {'status': 'ERROR', 'message': str(e)}
     
     async def _get_portfolio_value(self) -> float:
-        """Calculate total portfolio value (cash + positions). Raises if it cannot be read."""
-        try:
-            # Get available cash
-            balance_response = await self.kalshi_client.get_balance()
-            available_cash = balance_response.get('balance', 0) / 100
-            
-            # Get current positions value
-            positions = await self._fetch_all_positions()
-            total_position_value = 0.0
+        """Read all position pages and prefer the current exchange mark."""
+        response = await self.kalshi_client.get_balance()
+        return portfolio_dollars(response, await self._fetch_all_positions())
 
-            for position in positions:
-                value = self._position_value(position)
-                if value:
-                    total_position_value += value
-            
-            return available_cash + total_position_value
-            
-        except Exception as e:
-            # No fallback value: an invented denominator (it used to be $100)
-            # overstates the reserve when cash is larger and lets small trades
-            # through. Callers fail closed on the raise.
-            self.logger.error(f"Error calculating portfolio value: {e}")
-            raise
-    
     POSITIONS_PAGE_LIMIT = 200
     POSITIONS_MAX_PAGES = 20
 
     async def _fetch_all_positions(self) -> List[Any]:
-        """Every ``market_positions`` row, following the cursor.
-
-        Raises (so every caller fails closed) on an unreadable
-        page, a repeated cursor, a failed later page, or more than
-        POSITIONS_MAX_PAGES pages. Never returns a partial list: an undervalued
-        book would overstate the reserve %.
-        """
-        rows: List[Any] = []
-        seen = set()
-        cursor = None
-        for _ in range(self.POSITIONS_MAX_PAGES):
-            resp = await self.kalshi_client.get_positions(limit=self.POSITIONS_PAGE_LIMIT, cursor=cursor)
-            page = resp.get('market_positions') if isinstance(resp, dict) else None
-            if not isinstance(page, list):
-                # Unreadable shape: don't pretend we hold nothing.
-                raise ValueError("positions response missing 'market_positions' list")
-            rows.extend(page)
-            cursor = resp.get('cursor')
-            if not cursor:
-                return rows
-            if cursor in seen:
-                raise ValueError("repeated cursor while paging positions")
-            seen.add(cursor)
-        raise ValueError(f"more than {self.POSITIONS_MAX_PAGES} pages of positions")
-
-    @staticmethod
-    def _position_value(position: Any) -> float:
-        """Dollar value of one v2 ``market_positions`` row; 0.0 for malformed
-        rows or flat positions (skipped, never poisons the whole portfolio).
-
-        Uses ``market_exposure_dollars`` when it is a finite number > 0,
-        otherwise estimates $0.50 per contract from signed ``position_fp``.
-        """
-        if not isinstance(position, dict):
-            return 0.0
         try:
-            contracts = abs(float(position.get("position_fp", 0) or 0))
-        except (TypeError, ValueError):
-            return 0.0
-        if not math.isfinite(contracts) or contracts <= 0:
-            return 0.0
-        try:
-            exposure = float(position.get("market_exposure_dollars"))
-            if math.isfinite(exposure) and exposure > 0:
-                return exposure
-        except (TypeError, ValueError):
-            pass
-        return contracts * 0.50  # conservative estimate
+            return await fetch_all_pages(
+                self.kalshi_client.get_positions, "market_positions",
+                page_size=self.POSITIONS_PAGE_LIMIT, max_pages=self.POSITIONS_MAX_PAGES,
+            )
+        except PaginationError as exc:
+            raise ValueError(str(exc)) from exc
 
+    _position_value = staticmethod(legacy_position_estimate)
     async def _get_available_cash(self) -> float:
         """Get available cash balance."""
         try:
             balance_response = await self.kalshi_client.get_balance()
-            return balance_response.get('balance', 0) / 100
+            return amount_cents(balance_response, "balance") / 100
         except Exception as e:
             self.logger.error(f"Error getting available cash: {e}")
             return 0.0

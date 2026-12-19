@@ -277,3 +277,29 @@ async def test_fixing_a_bad_limit_reopens_the_same_day(client, monkeypatch):
     monkeypatch.setattr(settings.trading, "daily_ai_cost_limit", 20.0)
     assert await client._check_daily_limits() is True
     assert client.daily_tracker.total_cost == 5.0
+
+
+@pytest.mark.parametrize("existing", [True, False])
+async def test_existing_directory_cannot_hide_unwritable_budget(client, monkeypatch, existing):
+    from builtins import open as real_open
+
+    if existing:
+        _store(client, total_cost=0.75)
+
+    def read_only(path, mode, *args, **kwargs):
+        if path == client.usage_file and ("+" in mode or ("x" in mode and not existing)):
+            raise PermissionError("read only")
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", read_only)
+    assert not await client._check_daily_limits()
+    if existing:
+        assert _stored(client).total_cost == 0.75
+
+
+async def test_failed_save_freezes_further_spend_in_this_process(client, tmp_path):
+    original = client.usage_file
+    client.usage_file = str(tmp_path)
+    client._update_daily_cost(0.5)
+    client.usage_file = original
+    assert not await client._check_daily_limits()

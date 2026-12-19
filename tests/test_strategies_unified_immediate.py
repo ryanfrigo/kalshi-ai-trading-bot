@@ -88,6 +88,10 @@ class FakeKalshi:
 
     async def place_order(self, **kw):
         self.orders.append(kw)
+        if kw["action"] == "buy":
+            yes = kw["yes_price"] if kw["side"] == "yes" else 100 - kw["no_price"]
+            return {"order": {"order_id": "o1", "fill_count": f"{kw['count']:.2f}",
+                              "remaining_count": "0.00", "average_fill_price": f"{yes / 100:.4f}"}}
         return {"order": {"order_id": "o1"}}
 
 
@@ -117,6 +121,14 @@ def sane_settings(monkeypatch):
     monkeypatch.setattr(settings.trading, "kelly_fraction", 0.25)
     monkeypatch.setattr(settings.trading, "max_single_position", 0.03)
     monkeypatch.setattr(settings.trading, "live_trading_enabled", False)
+    monkeypatch.setattr(settings.trading, "paper_trading_mode", True)
+
+
+@pytest.fixture
+def fake_order_mode(monkeypatch, sane_settings):
+    """Exercise the order branch exclusively with in-process fakes."""
+    monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
+    monkeypatch.setattr(settings.trading, "paper_trading_mode", False)
 
 
 class Captured:
@@ -311,10 +323,10 @@ def test_kelly_no_side_uses_no_probability_and_is_capped():
     assert 0 < f <= 0.2
 
 
-def test_kelly_degenerate_no_price_falls_back_to_five_percent():
+def test_kelly_degenerate_no_price_rejected():
     opp = make_opp(0.0, 0.0)  # NO side, YES at 0 -> NO costs a full dollar
     opp.edge = -0.3
-    assert _calculate_simple_kelly(opp) == 0.05
+    assert _calculate_simple_kelly(opp) == 0.0
 
 
 def test_kelly_zero_when_no_edge_is_negative_ev():
@@ -355,7 +367,7 @@ def _age_rows(db, minutes=11):
         c.close()
 
 
-def test_failed_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db):
+def test_failed_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db, fake_order_mode):
     kalshi = FakeKalshi(legacy_market(40, 60))
     with Captured(execute_result=False) as cap:
         run(_evaluate_immediate_trade(make_opp(0.40, 0.60), db, kalshi, 1000))
@@ -364,7 +376,7 @@ def test_failed_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db):
     assert _row_status(db) == [("open", 0)]
 
 
-def test_raising_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db):
+def test_raising_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db, fake_order_mode):
     kalshi = FakeKalshi(legacy_market(40, 60))
     with Captured() as cap:
         cap.execute.side_effect = RuntimeError("boom")
@@ -374,7 +386,7 @@ def test_raising_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db):
     assert _row_status(db) == [("open", 0)]
 
 
-def test_allocation_failed_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db):
+def test_allocation_failed_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db, fake_order_mode):
     s = make_system(db, FakeKalshi(legacy_market(40, 60)))
     with Captured(execute_result=False) as cap:
         run(s._execute_portfolio_allocations(alloc(), [make_opp(0.40, 0.60)]))
@@ -383,7 +395,7 @@ def test_allocation_failed_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db)
     assert _row_status(db) == [("open", 0)]
 
 
-def test_stale_pass_voids_failed_row_after_ten_minutes_when_exchange_flat(db):
+def test_stale_pass_voids_failed_row_after_ten_minutes_when_exchange_flat(db, fake_order_mode):
     from kalshi_toolbox.jobs.execute import reconcile_stale_failed_rows
     kalshi = FakeKalshi(legacy_market(40, 60))
     with Captured(execute_result=False):
@@ -430,9 +442,17 @@ class _Mkt:
 def test_discovery_reads_v2_dollar_prices_mid():
     kalshi = FakeKalshi(v2_market(0.88, 0.90, 0.08, 0.10))
     with patch("kalshi_toolbox.strategies.portfolio.immediate._get_fast_ai_prediction",
-               AsyncMock(return_value=(0.95, 0.9))):
+               AsyncMock(return_value=(0.99, 0.9))):
         opps = run(create_market_opportunities_from_markets([_Mkt()], MagicMock(), kalshi))
-    assert opps and opps[0].market_probability == pytest.approx(0.89, abs=0.02)
+    assert opps and opps[0].market_probability == pytest.approx(0.89)
+    assert opps[0].recommended_side == "YES"
+
+
+def test_discovery_skips_v2_price_under_net_minimum():
+    kalshi = FakeKalshi(v2_market(0.88, 0.90, 0.08, 0.10))
+    with patch("kalshi_toolbox.strategies.portfolio.immediate._get_fast_ai_prediction",
+               AsyncMock(return_value=(0.95, 0.9))):
+        assert run(create_market_opportunities_from_markets([_Mkt()], MagicMock(), kalshi)) == []
 
 
 def test_discovery_skips_market_without_quotes():
@@ -490,9 +510,10 @@ def alloc(market_id="MKT-1", frac=0.10):
 def test_discovery_reads_v2_dollar_prices():
     kalshi = FakeKalshi(v2_market(0.88, 0.90, 0.08, 0.10))
     with patch("kalshi_toolbox.strategies.portfolio.immediate._get_fast_ai_prediction",
-               AsyncMock(return_value=(0.95, 0.9))):
+               AsyncMock(return_value=(0.75, 0.9))):
         opps = run(create_market_opportunities_from_markets([_Mkt()], MagicMock(), kalshi))
     assert opps and opps[0].market_probability == pytest.approx(0.89)
+    assert opps[0].recommended_side == "NO"
 
 
 def test_allocation_no_side_uses_v2_no_ask_exact_quantity(db):
@@ -506,7 +527,7 @@ def test_allocation_no_side_uses_v2_no_ask_exact_quantity(db):
 def test_allocation_yes_side_v2_exact_quantity(db):
     s = make_system(db, FakeKalshi(v2_market(0.88, 0.90, 0.08, 0.10)))
     with Captured() as cap:
-        run(s._execute_portfolio_allocations(alloc(), [make_opp(0.60, 0.95)]))
+        run(s._execute_portfolio_allocations(alloc(), [make_opp(0.60, 1.00)]))
     assert cap.position.quantity == 11 and cap.position.quantity * 0.90 <= 10.0
 
 
@@ -518,7 +539,8 @@ def test_allocation_no_side_priced_at_no_price(db):
     p = cap.position
     assert (p.side, p.entry_price) == ("NO", pytest.approx(0.31))  # live NO ask
     assert p.quantity == 32  # int($10 / 0.31)
-    assert res["successful_executions"] == 1
+    assert res["successful_executions"] == res["total_capital_used"] == 0
+    assert res["previews_recorded"] == 1 and p.id is None
 
 
 def test_allocation_yes_side_priced_at_yes_price(db):
@@ -543,7 +565,7 @@ def test_allocation_yes_side_v2_does_not_overspend(db):
     kalshi = FakeKalshi(v2_market(0.88, 0.90, 0.08, 0.10))
     s = make_system(db, kalshi)
     with Captured() as cap:
-        run(s._execute_portfolio_allocations(alloc(), [make_opp(0.60, 0.95)]))
+        run(s._execute_portfolio_allocations(alloc(), [make_opp(0.60, 1.00)]))
     p = cap.position
     assert p.quantity * 0.90 <= 10.0 * 1.05
 
@@ -553,8 +575,10 @@ def test_allocation_same_side_dedupe(db):
                                  quantity=5, timestamp=datetime.now())))
     s = make_system(db, FakeKalshi(legacy_market(70, 30)))
     with Captured() as cap:
-        run(s._execute_portfolio_allocations(alloc(), [make_opp(0.70, 0.50)]))
+        result = run(s._execute_portfolio_allocations(alloc(), [make_opp(0.70, 0.50)]))
     cap.execute.assert_not_awaited()
+    assert result["positions_created"] == 0
+    assert result["total_capital_used"] == 0.0
 
 
 def test_allocation_blocks_opposite_side_in_db(db):
@@ -660,9 +684,7 @@ def _accepted_then_4xx(kalshi):
     kalshi.place_order = place
 
 
-def test_immediate_keeps_row_open_when_order_reached_exchange_then_raised(db, monkeypatch):
-    # in-memory flag only; the client is a fake, so no order can leave the process
-    monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
+def test_immediate_keeps_row_open_when_order_reached_exchange_then_raised(db, fake_order_mode):
     kalshi = FakeKalshi(legacy_market(40, 60))
     _accepted_then_4xx(kalshi)
     opp = make_opp(0.40, 0.60)
@@ -676,9 +698,7 @@ def test_immediate_keeps_row_open_when_order_reached_exchange_then_raised(db, mo
     assert run(db.get_position_by_market_and_side("MKT-1", "YES")) is not None
 
 
-def test_allocation_keeps_row_open_when_order_reached_exchange_then_raised(db, monkeypatch):
-    # in-memory flag only; the client is a fake, so no order can leave the process
-    monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
+def test_allocation_keeps_row_open_when_order_reached_exchange_then_raised(db, fake_order_mode):
     kalshi = FakeKalshi(legacy_market(40, 60))
     _accepted_then_4xx(kalshi)
     s = make_system(db, kalshi)
@@ -799,7 +819,7 @@ def test_mm_quotes_stay_in_bounds_and_bids_sum_below_a_dollar():
 
 def test_mm_live_orders_map_side_to_price_field():
     mm = _mm()
-    with patch.object(settings.trading, "live_trading_enabled", True):
+    with patch.multiple(settings.trading, live_trading_enabled=True, paper_trading_mode=False):
         run(mm._place_limit_order(LimitOrder("MM-1", "YES", 40.0, 7)))
         run(mm._place_limit_order(LimitOrder("MM-1", "NO", 55.0, 7)))
     y, n = mm.kalshi_client.orders
@@ -810,14 +830,14 @@ def test_mm_live_orders_map_side_to_price_field():
 
 def test_mm_live_price_floors_with_epsilon_absorbing_float_error():
     mm = _mm()
-    with patch.object(settings.trading, "live_trading_enabled", True):
+    with patch.multiple(settings.trading, live_trading_enabled=True, paper_trading_mode=False):
         run(mm._place_limit_order(LimitOrder("MM-1", "YES", 0.58 * 100, 10)))
     assert mm.kalshi_client.orders[0]["yes_price"] == 58
 
 
 def test_mm_live_no_price_floors_with_epsilon_absorbing_float_error():
     mm = _mm()
-    with patch.object(settings.trading, "live_trading_enabled", True):
+    with patch.multiple(settings.trading, live_trading_enabled=True, paper_trading_mode=False):
         run(mm._place_limit_order(LimitOrder("MM-1", "NO", 0.29 * 100, 10)))
     assert mm.kalshi_client.orders[0]["no_price"] == 29
 
@@ -838,7 +858,7 @@ def _mm_bid_sent(ai_prob, side, default_spread=False, book=(0.40, 0.42, 0.58, 0.
     mm.kalshi_client.market = market or v2_market(*book)["market"]
     mm._get_ai_analysis = AsyncMock(return_value={"probability": ai_prob, "confidence": 0.9})
     opp = run(mm.analyze_market_making_opportunities([_mm_market()]))[0]
-    with patch.object(settings.trading, "live_trading_enabled", True):
+    with patch.multiple(settings.trading, live_trading_enabled=True, paper_trading_mode=False):
         run(mm._place_market_making_orders(opp))
     sent = {o["side"]: o for o in mm.kalshi_client.orders}.get(side)
     return sent and sent["yes_price" if side == "yes" else "no_price"]
@@ -879,7 +899,7 @@ def test_mm_refused_order_is_marked_failed():
     mm = _mm()
     mm.kalshi_client.place_order = AsyncMock(side_effect=KalshiAPIError("RISK_HALT: x"))
     o = LimitOrder("MM-1", "YES", 40.0, 7)
-    with patch.object(settings.trading, "live_trading_enabled", True):
+    with patch.multiple(settings.trading, live_trading_enabled=True, paper_trading_mode=False):
         run(mm._place_limit_order(o))
     assert o.status == "failed"
 
@@ -888,7 +908,7 @@ def test_mm_results_do_not_count_refused_orders():
     mm = _mm()
     mm.kalshi_client.place_order = AsyncMock(side_effect=KalshiAPIError("RISK_HALT: x"))
     opp = _opportunity(mm)
-    with patch.object(settings.trading, "live_trading_enabled", True):
+    with patch.multiple(settings.trading, live_trading_enabled=True, paper_trading_mode=False):
         res = run(mm.execute_market_making_strategy([opp]))
     assert res["orders_placed"] == 0
 
@@ -915,40 +935,24 @@ def test_mm_unified_small_account_places_nothing(db):
     assert res["orders_placed"] == 0
 
 
-# ------------------------------------------------- jobs.trade fallback path
-
-@pytest.mark.xfail(strict=True, reason=(
-    "OWNER DECISION: activates the legacy fallback. "
-    "_fallback_legacy_trading calls execute_position(position, kalshi_client, "
-    "db_manager) but the signature is (position, live_mode, db_manager, "
-    "kalshi_client). The call raises TypeError on every market, is swallowed by "
-    "the per-market except, and the fallback silently never trades. (A signature "
-    "with a default for kalshi_client would instead treat the client object as "
-    "live_mode=True, i.e. a truthy 'live' flag.)"))
-def test_fallback_legacy_trading_calls_execute_position_correctly():
+def test_a_failed_cycle_cannot_activate_legacy_trading():
     from kalshi_toolbox.jobs import trade
-    from kalshi_toolbox.jobs.execute import execute_position as real
 
-    pos = Position(market_id="M", side="YES", entry_price=0.4, quantity=3,
-                   timestamp=datetime.now())
-    dbm = MagicMock()
-    dbm.get_eligible_markets = AsyncMock(return_value=[SimpleNamespace(market_id="M")])
-    with patch.object(trade, "DatabaseManager", return_value=dbm), \
-            patch.object(trade, "KalshiClient", return_value=MagicMock()), \
-            patch.object(trade, "XAIClient", return_value=MagicMock()), \
-            patch.object(trade, "make_decision_for_market", AsyncMock(return_value=pos)), \
-            patch.object(trade, "execute_position",
-                         create_autospec_async(real)):
-        res = run(trade._fallback_legacy_trading())
-    assert res.total_positions == 1
-
-
-def create_autospec_async(fn):
-    from unittest.mock import create_autospec
-    m = create_autospec(fn, return_value=True)
-    return m
-
-
+    db = MagicMock(close=AsyncMock(), get_eligible_markets=AsyncMock())
+    client = MagicMock(close=AsyncMock(), place_order=AsyncMock())
+    ai = MagicMock(close=AsyncMock(), get_trading_decision=AsyncMock())
+    with patch.object(trade, "DatabaseManager", return_value=db) as manager, \
+            patch.object(trade, "KalshiClient", return_value=client), \
+            patch.object(trade, "XAIClient", return_value=ai) as provider, \
+            patch.object(trade, "run_unified_trading_system", AsyncMock(side_effect=RuntimeError)):
+        assert run(trade.run_trading_job()) is None
+    manager.assert_called_once()
+    provider.assert_called_once_with(db_manager=db)
+    db.get_eligible_markets.assert_not_called()
+    ai.get_trading_decision.assert_not_called()
+    client.place_order.assert_not_called()
+    for service in (db, client, ai):
+        service.close.assert_awaited_once()
 def test_mm_accepted_orders_are_counted_with_real_notional():
     mm = _mm()
     opp = _opportunity(mm)
@@ -968,7 +972,7 @@ def test_mm_half_refused_counts_only_the_placed_leg():
             raise KalshiAPIError("POSITION_CAP")
         return {"order": {"order_id": "o"}}
     mm.kalshi_client.place_order = place
-    with patch.object(settings.trading, "live_trading_enabled", True):
+    with patch.multiple(settings.trading, live_trading_enabled=True, paper_trading_mode=False):
         res = run(mm.execute_market_making_strategy([_opportunity(mm)]))
     assert res["orders_placed"] == 1
 
@@ -1082,4 +1086,5 @@ def test_allocation_nan_ask_skips_that_market_and_run_continues(db):
         res = run(s._execute_portfolio_allocations(allocation, opps))
     assert cap.execute.await_count == 1
     assert cap.position.market_id == "MKT-2"
-    assert res["failed_executions"] >= 1 and res["successful_executions"] == 1
+    assert res["failed_executions"] >= 1 and res["successful_executions"] == 0
+    assert res["previews_recorded"] == 1

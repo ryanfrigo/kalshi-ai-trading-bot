@@ -5,18 +5,30 @@ Logs hypothetical trades to SQLite and checks outcomes when markets settle.
 No real money is ever risked.
 """
 
+from contextlib import closing
 import math
 import sqlite3
 import os
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Optional, List, Dict, Any
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
+
+from kalshi_toolbox.utils.fees import taker_fee
 
 
-DB_PATH = os.environ.get(
-    "PAPER_TRADING_DB",
-    os.path.join(os.path.dirname(__file__), "..", "..", "data", "paper_trades.db"),
-)
+def default_path() -> str:
+    """Respect existing ledgers without requiring writes to a fresh installation."""
+    if "PAPER_TRADING_DB" in os.environ:
+        return os.path.expanduser(os.environ["PAPER_TRADING_DB"])
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    legacy = os.path.join(root, "data", "paper_trades.db")
+    if os.path.lexists(legacy) or os.path.isfile(os.path.join(root, "pyproject.toml")):
+        return legacy
+    return os.path.expanduser("~/.local/share/kalshi-toolbox/paper_trades.db")
+
+
+DB_PATH = default_path()
 
 
 @dataclass
@@ -67,12 +79,63 @@ def _ensure_db(conn: sqlite3.Connection):
     conn.commit()
 
 
+def _paper_file(path: str) -> None:
+    """Create owner-only stores. Never follow aliases into another ledger."""
+    if not path or path == ":memory:" or path.startswith("file:"):
+        raise ValueError("Choose a paper database file")
+    os.makedirs(os.path.dirname(os.path.abspath(path)), mode=0o700, exist_ok=True)
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        if os.path.islink(path) or not os.path.isfile(path) or os.stat(path).st_nlink != 1:
+            raise ValueError("Expected a regular paper database with a single link")
+    else:
+        os.close(fd)
+
+
+def _tables(conn: sqlite3.Connection) -> set[str]:
+    return {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+    )}
+
+
+def analysis_path() -> str:
+    """Keep analysis history separate from positions and from the signal ledger."""
+    path = os.fspath(DB_PATH) + ".analysis.db"
+    _paper_file(path)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        app_id = conn.execute("PRAGMA application_id").fetchone()[0]
+        if not app_id and not _tables(conn):
+            conn.execute("PRAGMA application_id = 0x4b504131")  # KPA1
+        elif app_id != 0x4B504131:
+            raise ValueError("The analysis path already contains another database")
+    return path
+
+
 def get_connection() -> sqlite3.Connection:
-    os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    _ensure_db(conn)
-    return conn
+    path = os.fspath(DB_PATH)
+    _paper_file(path)
+    conn = sqlite3.connect(path)
+    try:
+        conn.row_factory = sqlite3.Row
+        tables = _tables(conn)
+        if tables - {"signals"} or conn.execute("PRAGMA application_id").fetchone()[0]:
+            raise ValueError("The paper path already contains another database")
+        if "signals" in tables:
+            columns = {r[1] for r in conn.execute("PRAGMA table_info(signals)")}
+            if columns != set(Signal.__annotations__):
+                raise ValueError("Unexpected signal table. Check the paper database path.")
+        _ensure_db(conn)
+        return conn
+    except BaseException:
+        conn.close()
+        raise
+
+
+def has_signal(market_id: str) -> bool:
+    with closing(get_connection()) as conn:
+        return conn.execute("SELECT 1 FROM signals WHERE market_id = ? LIMIT 1", (market_id,)).fetchone() is not None
 
 
 def log_signal(
@@ -83,8 +146,10 @@ def log_signal(
     confidence: float,
     reasoning: str,
     strategy: str = "directional",
-) -> int:
-    """Record a new paper-trading signal. Returns the signal id.
+    *,
+    once_per_market: bool = False,
+) -> Optional[int]:
+    """Return the signal id, or None for a duplicate in once-per-market mode.
 
     ``side`` must be yes/no in any case (stored upper-case); ``entry_price`` must be
     a finite number strictly between 0 and 1. Anything else raises ValueError.
@@ -98,29 +163,31 @@ def log_signal(
         raise ValueError(f"entry_price must be a number, got {entry_price!r}") from None
     if not math.isfinite(entry_price) or not 0.0 < entry_price < 1.0:
         raise ValueError(f"entry_price must be finite and in (0, 1), got {entry_price!r}")
-    conn = get_connection()
-    cur = conn.execute(
-        """INSERT INTO signals
-           (timestamp, market_id, market_title, side, entry_price, confidence, reasoning, strategy)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-        (
-            datetime.now(timezone.utc).isoformat(),
-            market_id,
-            market_title,
-            side,
-            entry_price,
-            confidence,
-            reasoning,
-            strategy,
-        ),
-    )
-    conn.commit()
-    signal_id = cur.lastrowid
-    conn.close()
-    return signal_id
+    with closing(get_connection()) as conn, conn:
+        # The existence check and insert share the same SQLite writer lock.
+        cur = conn.execute(
+            """INSERT INTO signals
+               (timestamp, market_id, market_title, side, entry_price, confidence, reasoning, strategy)
+               SELECT ?, ?, ?, ?, ?, ?, ?, ?
+               WHERE NOT ? OR NOT EXISTS (SELECT 1 FROM signals WHERE market_id = ?)""",
+            (
+                datetime.now(timezone.utc).isoformat(),
+                market_id,
+                market_title,
+                side,
+                entry_price,
+                confidence,
+                reasoning,
+                strategy,
+                once_per_market,
+                market_id,
+            ),
+        )
+        return cur.lastrowid if cur.rowcount else None
 
 
-def settle_signal(signal_id: int, settlement_price: Optional[float], *, void: bool = False):
+def settle_signal(signal_id: int, settlement_price: float | Decimal | None, *,
+                  void: bool = False, settled_at: Optional[datetime] = None) -> bool:
     """
     Settle a pending signal. ``settlement_price`` is the YES side's settlement value
     in [0, 1] (1.0 YES won, 0.0 NO won, 0.5 a half-and-half payout).
@@ -129,61 +196,80 @@ def settle_signal(signal_id: int, settlement_price: Optional[float], *, void: bo
     P&L is payout minus entry price (so 0.5 pays both sides 0.5, nobody gets a full
     win). ``void=True`` is a refund: P&L 0, outcome 'void'. A non-finite or
     out-of-range price raises ValueError and leaves the signal pending. Only
-    pending signals are touched; settling twice is a no-op.
+    pending signals are touched. Returns True only when this call changed the row.
     """
+    if settled_at is not None and settled_at.utcoffset() is None:
+        raise ValueError("Expected a timezone-aware settlement timestamp")
+    at = (settled_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
     if void:
         outcome, pnl, settlement_price = "void", 0.0, None
     else:
         try:
-            settlement_price = float(settlement_price)
-        except (TypeError, ValueError):
+            if isinstance(settlement_price, bool):
+                raise ValueError
+            yes_value = Decimal(str(settlement_price))
+        except (TypeError, ValueError, OverflowError, InvalidOperation):
             raise ValueError(f"settlement_price must be a number, got {settlement_price!r}") from None
-        if not math.isfinite(settlement_price) or not 0.0 <= settlement_price <= 1.0:
+        if not yes_value.is_finite() or not 0 <= yes_value <= 1:
             raise ValueError(f"settlement_price must be finite and in [0, 1], got {settlement_price!r}")
-    conn = get_connection()
-    row = conn.execute("SELECT * FROM signals WHERE id = ?", (signal_id,)).fetchone()
-    if not row:
-        conn.close()
-        return
+        settlement_price = float(yes_value)
+    with closing(get_connection()) as conn, conn:
+        row = conn.execute("SELECT * FROM signals WHERE id = ?", (signal_id,)).fetchone()
+        if not row:
+            return False
 
-    if not void:
-        payout = settlement_price if row["side"] == "YES" else 1.0 - settlement_price
-        pnl = payout - row["entry_price"]
-        outcome = "win" if pnl > 0 else "loss" if pnl < 0 else "push"
+        if not void:
+            payout = yes_value if row["side"] == "YES" else 1 - yes_value
+            pnl = payout - Decimal(str(row["entry_price"]))
+            outcome = "win" if pnl > 0 else "loss" if pnl < 0 else "push"
 
-    conn.execute(
-        """UPDATE signals
-           SET outcome = ?, settlement_price = ?, pnl = ?, settled_at = ?
-           WHERE id = ? AND outcome = 'pending'""",
-        (outcome, settlement_price, round(pnl, 4), datetime.now(timezone.utc).isoformat(), signal_id),
-    )
-    conn.commit()
-    conn.close()
+        change = conn.execute(
+            """UPDATE signals
+               SET outcome = ?, settlement_price = ?, pnl = ?, settled_at = ?
+               WHERE id = ? AND outcome = 'pending'""",
+            (outcome, settlement_price, float(round(pnl, 4)), at.isoformat(), signal_id),
+        )
+        return change.rowcount == 1
 
 
 def get_pending_signals() -> List[Dict]:
-    conn = get_connection()
-    rows = conn.execute("SELECT * FROM signals WHERE outcome = 'pending' ORDER BY timestamp").fetchall()
-    result = [dict(r) for r in rows]
-    conn.close()
-    return result
+    with closing(get_connection()) as conn:
+        rows = conn.execute("SELECT * FROM signals WHERE outcome = 'pending' ORDER BY timestamp")
+        return [dict(r) for r in rows]
+
+
+def _with_estimate(row: sqlite3.Row) -> Dict:
+    """Preserve historical gross fields and derive one-contract costs on read."""
+    signal = dict(row)
+    fee = net = None
+    if signal["outcome"] == "void":
+        fee = net = 0.0
+    elif signal["outcome"] != "pending" and signal["pnl"] is not None:
+        try:
+            fee = taker_fee(1, signal["entry_price"])
+            net = round(signal["pnl"] - fee, 4)
+            if not math.isfinite(net):
+                fee = net = None
+        except (TypeError, ValueError):
+            fee = net = None
+    return dict(signal, estimated_fee=fee, estimated_net_pnl=net)
 
 
 def get_all_signals() -> List[Dict]:
-    conn = get_connection()
-    rows = conn.execute("SELECT * FROM signals ORDER BY timestamp DESC").fetchall()
-    result = [dict(r) for r in rows]
-    conn.close()
-    return result
+    with closing(get_connection()) as conn:
+        rows = conn.execute("SELECT * FROM signals ORDER BY timestamp DESC")
+        return [_with_estimate(r) for r in rows]
 
 
 def get_stats() -> Dict[str, Any]:
     """Compute summary statistics over all settled signals."""
-    conn = get_connection()
-    rows = conn.execute("SELECT * FROM signals WHERE outcome != 'pending'").fetchall()
-    settled = [dict(r) for r in rows]
-    pending = conn.execute("SELECT COUNT(*) FROM signals WHERE outcome = 'pending'").fetchone()[0]
-    conn.close()
+    return summarize_signals(get_all_signals())
+
+
+def summarize_signals(signals: List[Dict]) -> Dict[str, Any]:
+    """Read the same snapshot as the ledger. Suppress incomplete net totals."""
+    settled = [s for s in signals if s["outcome"] != "pending"]
+    pending = len(signals) - len(settled)
 
     if not settled:
         return {
@@ -194,6 +280,8 @@ def get_stats() -> Dict[str, Any]:
             "losses": 0,
             "win_rate": 0.0,
             "total_pnl": 0.0,
+            "estimated_fees": 0.0,
+            "estimated_net_pnl": 0.0,
             "avg_return": 0.0,
             "best_trade": 0.0,
             "worst_trade": 0.0,
@@ -203,6 +291,7 @@ def get_stats() -> Dict[str, Any]:
     losses = sum(1 for s in settled if s["outcome"] == "loss")
     pnls = [s["pnl"] for s in settled if s["pnl"] is not None]
     total_pnl = sum(pnls)
+    complete = all(s["estimated_net_pnl"] is not None for s in settled)
 
     return {
         "total_signals": len(settled) + pending,
@@ -212,6 +301,8 @@ def get_stats() -> Dict[str, Any]:
         "losses": losses,
         "win_rate": round(wins / (wins + losses) * 100, 1) if (wins + losses) else 0.0,
         "total_pnl": round(total_pnl, 2),
+        "estimated_fees": round(sum(s["estimated_fee"] for s in settled), 2) if complete else None,
+        "estimated_net_pnl": round(sum(s["estimated_net_pnl"] for s in settled), 4) if complete else None,
         "avg_return": round(total_pnl / len(settled), 4) if settled else 0.0,
         "best_trade": round(max(pnls), 4) if pnls else 0.0,
         "worst_trade": round(min(pnls), 4) if pnls else 0.0,

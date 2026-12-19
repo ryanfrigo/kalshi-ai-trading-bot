@@ -264,9 +264,6 @@ async def test_request_counter_counts_successes_only(make):
     assert c.request_count == 1 and c.daily_tracker.request_count == 1
 
 
-@pytest.mark.xfail(strict=True, reason="xai_client.py:96 default daily limit is 10.0 here but "
-                   "openrouter_client.py:171 defaults to 50.0 when settings lacks the field; the two "
-                   "trackers (separate pickle files) enforce different caps, 5x apart")
 def test_both_clients_default_to_the_same_daily_limit(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     with patch.object(xc, "settings", SimpleNamespace(trading=SimpleNamespace(

@@ -275,7 +275,7 @@ def test_live_reply_without_an_order_is_failed(response):
     mm = maker()
     mm.kalshi_client.place_order = AsyncMock(return_value=response)
     order = LimitOrder("T", "YES", 43.0, 5)
-    with patch.object(settings.trading, "live_trading_enabled", True):
+    with patch.multiple(settings.trading, live_trading_enabled=True, paper_trading_mode=False):
         run(mm._place_limit_order(order))
     assert order.status == "failed" and order.order_id is None
 
@@ -283,7 +283,7 @@ def test_live_reply_without_an_order_is_failed(response):
 def test_live_order_records_the_exchange_id_and_floors_the_price():
     mm = maker()
     order = LimitOrder("T", "NO", 42.9, 5)
-    with patch.object(settings.trading, "live_trading_enabled", True):
+    with patch.multiple(settings.trading, live_trading_enabled=True, paper_trading_mode=False):
         run(mm._place_limit_order(order))
     kwargs = mm.kalshi_client.place_order.await_args.kwargs
     assert kwargs["no_price"] == 42 and "yes_price" not in kwargs

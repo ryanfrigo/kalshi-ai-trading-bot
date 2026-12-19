@@ -45,7 +45,7 @@ def test_buy_fails_closed_when_governor_raises():
     client = _client_with_mocked_request()
     with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor.check",
                new=AsyncMock(side_effect=RuntimeError("balance endpoint down"))):
-        with pytest.raises(KalshiAPIError, match="RISK_GATE_UNAVAILABLE: balance endpoint down"):
+        with pytest.raises(KalshiAPIError, match="^RISK_GATE_UNAVAILABLE$"):
             _place(client, "buy")
     client._make_authenticated_request.assert_not_called()
 
@@ -121,12 +121,12 @@ class _UnreadableConfig:
         raise RuntimeError("config broken")
 
 
-def test_an_unreadable_drawdown_setting_keeps_the_limit_at_15_percent():
+def test_an_unreadable_drawdown_setting_cannot_replace_an_operator_limit():
     client = _client_with_mocked_request()
     with patch("kalshi_toolbox.config.settings", _UnreadableConfig()):
-        kwargs = _place_recording_governor_args(client)
-    assert kwargs["max_drawdown_pct"] == 15.0
-    client._make_authenticated_request.assert_called_once()
+        with pytest.raises(KalshiAPIError, match="RISK_GATE_UNAVAILABLE"):
+            _place(client, "buy")
+    client._make_authenticated_request.assert_not_called()
 
 
 def _broken_logger():
@@ -135,12 +135,53 @@ def _broken_logger():
     return logger
 
 
-def test_a_broken_logger_cannot_lift_the_default_drawdown_limit():
+def test_a_broken_logger_cannot_hide_unreadable_limits():
     client = _client_with_mocked_request()
     with patch("kalshi_toolbox.config.settings", _UnreadableConfig()), \
             patch.object(KalshiClient, "logger", _broken_logger(), create=True):
-        kwargs = _place_recording_governor_args(client)
-    assert kwargs["max_drawdown_pct"] == 15.0
+        with pytest.raises(KalshiAPIError, match="RISK_GATE_UNAVAILABLE"):
+            _place(client, "buy")
+    client._make_authenticated_request.assert_not_called()
+
+
+@pytest.mark.parametrize("value", [True, "10", -1, 0, 101, float("inf"), float("nan")])
+def test_invalid_position_limit_is_refused_even_when_the_governor_is_healthy(value):
+    client = _client_with_mocked_request()
+    with patch.object(settings.trading, "max_position_size_pct", value), \
+         patch("kalshi_toolbox.risk.risk_governor.RiskGovernor.check",
+               new=AsyncMock(return_value=_healthy_decision())):
+        with pytest.raises(KalshiAPIError, match="RISK_GATE_UNAVAILABLE"):
+            _place(client, "buy")
+    client._make_authenticated_request.assert_not_called()
+
+
+@pytest.mark.parametrize("fields", [
+    {"yes_price": 0}, {"yes_price": 100}, {"yes_price": 51.5}, {"yes_price": True},
+    {"yes_price": float("nan")}, {"no_price": 50}, {"ticker": " "}, {"type_": "lmit"},
+    {"count": 1.005}, {"count": 0.0001}, {"count": 10.004}, {"count": 0},
+    {"count": "2"}, {"count": float("nan")}, {"count": True}, {"count": -1},
+    {"expiration_ts": -1}, {"client_order_id": " "}, {"client_order_id": None},
+])
+def test_invalid_request_is_rejected_before_governor_or_network(fields):
+    client = _client_with_mocked_request()
+    order = dict(ticker="TEST", client_order_id="id", side="yes", action="buy",
+                 type_="limit", count=1, yes_price=50)
+    with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor.check", new=AsyncMock()) as gate:
+        with pytest.raises((ValueError, KalshiAPIError)):
+            asyncio.run(client.place_order(**{**order, **fields}))
+    client._make_authenticated_request.assert_not_called()
+    gate.assert_not_called()
+
+
+def test_fractional_contract_cap_compares_exact_cents():
+    client = _client_with_mocked_request()
+    with patch.object(settings.trading, "max_position_size_pct", 10.0), \
+         patch("kalshi_toolbox.risk.risk_governor.RiskGovernor.check",
+               new=AsyncMock(return_value=_healthy_decision(100))):
+        _place(client, "buy", count=0.2, yes_price=50)
+        with pytest.raises(KalshiAPIError, match="POSITION_CAP"):
+            _place(client, "buy", count=0.21, yes_price=50)
+    client._make_authenticated_request.assert_called_once()
 
 
 def test_a_broken_logger_cannot_open_the_gate_when_the_governor_fails():

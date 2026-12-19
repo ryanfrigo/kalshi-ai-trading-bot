@@ -42,6 +42,9 @@ def decide(ticker: str, book: dict, my_prob_yes: float) -> Optional[dict]:
 async def cycle(client: KalshiClient, watchlist: dict, live: bool) -> None:
     brief = await account_brief(client)
     governor = brief["governor"]
+    if brief.get("read_errors") or type(live) is not bool:
+        print("Account or mode could not be verified. No orders this cycle.")
+        return
     print(f"equity ${brief['equity']:.2f}  cash ${brief['cash']:.2f}  halted={governor['halted']}")
     if governor["halted"]:
         print("  governor halted: no new orders this cycle")
@@ -62,8 +65,11 @@ async def cycle(client: KalshiClient, watchlist: dict, live: bool) -> None:
             continue
         result = await place_guarded_order(client, ticker=ticker, count=COUNT, dry=not live, **order)
         sent += 1
+        if result.get("reason") == "outcome_unknown" or (live and result.get("ok")
+                                                        and not result.get("journaled")):
+            raise SystemExit("Reconcile the request with the exchange before restarting.")
         outcome = "ok" if result.get("ok") else f"refused: {result.get('reason')}"
-        print(f"  {ticker}: {order['side'].upper()} {COUNT} at {order['price']:.2f} "
+        print(f"  {ticker}: {order['side'].upper()} {result.get('count', 0)} at {order['price']:.2f} "
               f"({'LIVE' if live else 'dry run'}) -> {outcome}")
 
 

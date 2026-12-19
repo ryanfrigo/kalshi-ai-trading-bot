@@ -2,7 +2,6 @@
 place_guarded_order. Filters, sizing, dedupe, dry-run and halt behaviour.
 
 Mocks only: no network, no credentials, no real files (governor state lives in tmp_path).
-Strict xfails mark real defects; each carries a dollar example in its reason.
 """
 import argparse
 import asyncio
@@ -90,7 +89,7 @@ class FakeClient:
 
     async def place_order(self, **kw):
         self.placed.append(kw)
-        return {"order": {"status": "resting", "fill_count": "0.00"}}
+        return {"order": {"order_id": kw["client_order_id"], "status": "resting", "fill_count": "0.00"}}
 
 
 def _compounder(client, dry_run=False, **kw):
@@ -223,23 +222,50 @@ def test_floor_of_one_contract_does_not_break_the_ten_percent_cap():
     assert n * 89 <= 500 * 0.10
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "OWNER DECISION: bid nets may exceed cash by design (resting buys do not reserve cash). "
-    "Cash $50, one 112-contract order = $99.68 is posted."))
 def test_single_order_is_limited_by_cash_on_hand():
     client = FakeClient(cash=5_000, pv=100_000)
     asyncio.run(_compounder(client)._place_resting_orders([_opp("KXA")], portfolio=100_000, cash=5_000))
     assert sum(o["count"] * o["no_price"] for o in client.placed) <= 5_000
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "OWNER DECISION: bid nets may exceed cash by design (resting buys do not reserve cash). "
-    "Cash $100, five $99.68 bids = $498 posted."))
 def test_resting_bids_in_one_run_do_not_commit_more_than_cash():
     client = FakeClient(cash=10_000, pv=100_000)
     opps = [_opp(f"KX{i}") for i in range(5)]
     asyncio.run(_compounder(client)._place_resting_orders(opps, portfolio=100_000, cash=10_000))
     assert sum(o["count"] * o["no_price"] for o in client.placed) <= 10_000
+
+
+@pytest.mark.parametrize("budget", [0, 1, 88, 89, 90, 91, 499, 999, 5000, 12345, 99999])
+def test_daily_orders_fit_shared_cash_after_resting_and_fee_reserves(budget):
+    client = FakeClient(orders=[{"ticker": "OLD", "remaining_count_fp": "1.25"}])
+    opps = [_opp(f"F{i}", price=[0.89, 0.91, 0.95][i % 3]) for i in range(15)]
+    plans = []
+    for dry in (True, False):
+        report = asyncio.run(_compounder(client, dry_run=dry)._place_resting_orders(
+            opps, portfolio=100_000, cash=125 + budget))
+        plans.append((report["placed"], report["total_deployed"], report["fee_reserve_cents"]))
+        if dry:
+            assert client.placed == []
+    assert plans[0] == plans[1]
+    # Independent integer arithmetic for a one-fill general taker reserve per order.
+    principal = sum(o["count"] * o["no_price"] for o in client.placed)
+    fee = sum((7 * o["count"] * o["no_price"] * (100 - o["no_price"]) + 9999) // 10000
+              for o in client.placed)
+    assert plans[1] == (len(client.placed), principal, fee)
+    assert principal + fee <= budget
+    assert bool(client.placed) is (budget >= 90)
+
+
+@pytest.mark.parametrize("value", [None, "nan", True, "0", "-2", "0.001"])
+def test_bad_resting_sizes_cannot_free_cash(value):
+    client = FakeClient(orders=[{"ticker": "OLD", "remaining_count_fp": value}])
+    assert _place(client, [_opp("NEW")])["errors"] == 1
+    assert client.placed == []
+
+
+def test_duplicate_on_dry_run_does_not_double_the_plan():
+    report = _place(FakeClient(), [_opp("DUP"), _opp("DUP")], dry_run=True)
+    assert report["placed"] == 1 and report["skipped_existing"] == 1
 
 
 # ---- dedupe of its own resting orders / positions ---------------------------------
@@ -249,7 +275,7 @@ def _place(client, opps, dry_run=False):
 
 
 def test_resting_order_on_a_ticker_blocks_a_second_buy():
-    client = FakeClient(orders=[{"ticker": "KXA", "order_id": "o1"}])
+    client = FakeClient(orders=[{"ticker": "KXA", "order_id": "o1", "remaining_count_fp": "1.00"}])
     stats = _place(client, [_opp("KXA"), _opp("KXB")])
     assert [o["ticker"] for o in client.placed] == ["KXB"]
     assert stats["skipped_existing"] == 1
@@ -279,12 +305,14 @@ def test_failed_dedupe_lookup_fails_closed(which):
 
 
 def _full_page(prefix, n=200):
-    return [{"ticker": f"{prefix}{i}", "position_fp": "1", "order_id": str(i)} for i in range(n)]
+    return [{"ticker": f"{prefix}{i}", "position_fp": "1", "order_id": f"{prefix}{i}",
+             "remaining_count_fp": "1.00"} for i in range(n)]
 
 
 def test_dedupe_sees_every_page_of_orders_and_positions():
     # two full pages then a short final page; the matches sit on pages 2 and 3
-    orders = [_full_page("OA"), _full_page("OB") + [{"ticker": "KXB"}], [{"ticker": "KXA"}]]
+    orders = [_full_page("OA"), _full_page("OB") + [{"ticker": "KXB", "remaining_count_fp": "1"}],
+              [{"ticker": "KXA", "remaining_count_fp": "1"}]]
     positions = [_full_page("PA"), [{"ticker": "KXC", "position_fp": "3"}]]
     client = FakeClient(orders_pages=orders, positions_pages=positions)
     stats = _place(client, [_opp("KXA"), _opp("KXB"), _opp("KXC"), _opp("KXD")])
@@ -318,10 +346,11 @@ def test_more_than_fifty_pages_fails_closed():
     assert len([1 for n, _ in client.calls if n == "orders"]) == 50
 
 
-def test_null_rows_in_a_complete_lookup_count_as_empty():
-    client = FakeClient(orders_pages=[None], positions_pages=[None])   # {"orders": null}
+@pytest.mark.parametrize("orders,positions", [(None, []), ([], None)])
+def test_a_null_list_is_not_evidence_of_zero_exposure(orders, positions):
+    client = FakeClient(orders_pages=[orders], positions_pages=[positions])
     _place(client, [_opp("KXA")])
-    assert len(client.placed) == 1
+    assert client.placed == []
 
 
 def test_kalshi_client_passes_limit_and_cursor_through():
@@ -374,11 +403,13 @@ def test_rejected_order_counts_as_error_not_placed():
 
 
 # ---- dry run never posts ----------------------------------------------------------
-def test_dry_run_never_calls_place_order_but_reports_the_plan():
+def test_dry_run_never_calls_place_order_but_reports_the_plan(capsys):
     client = FakeClient()
     stats = _place(client, [_opp("KXA"), _opp("KXB")], dry_run=True)
     assert client.placed == []
     assert stats["placed"] == 2 and stats["total_deployed"] > 0
+    text = capsys.readouterr().out
+    assert "gross if won" in text and "%ann" not in text
 
 
 def _live_stack(tmp_path, equity=100_000, halt=False):
@@ -521,7 +552,7 @@ class TClient:
 
     async def place_order(self, **kw):
         self.placed.append(kw)
-        return {"order": {"order_id": "oid", "fill_count": 0}}
+        return {"order": {"order_id": "order-" + kw["client_order_id"], "fill_count": 0}}
 
 
 def _guarded(tmp_path, client, gov=None, **kw):
@@ -563,8 +594,12 @@ def test_size_is_capped_to_ten_percent_of_governor_equity(tmp_path):
 
 def test_size_is_capped_to_cash_and_zero_cash_refuses(tmp_path):
     c = TClient(cash=3 * 90)
-    assert _guarded(tmp_path, c, count=50)["count"] == 3
-    c0 = TClient(cash=89)
+    first = _guarded(tmp_path, c, count=50)
+    assert first["ok"] and first["count"] == 2
+    enough = TClient(cash=3 * 90 + 2)  # 3 contracts and the one-order taker estimate
+    second = _guarded(tmp_path, enough, count=50)
+    assert second["ok"] and second["count"] == 3
+    c0 = TClient(cash=90)  # principal only, no fee reserve
     r = _guarded(tmp_path, c0, count=5)
     assert r["ok"] is False and r["reason"].startswith("size capped to 0")
     assert c0.placed == []
@@ -601,9 +636,16 @@ def test_existing_position_counts_against_the_ten_percent_cap(tmp_path):
 
 def test_resting_order_counts_against_the_cap_too(tmp_path):
     # cap $80 = 88 x 90c; 50 already resting leaves room for 38
-    c = TClient(resting=[{"ticker": "KXT", "remaining_count_fp": "50.00"}])
+    c = TClient(resting=[{"ticker": "KXT", "remaining_count_fp": "50.00",
+                          "outcome_side": "no", "no_price_dollars": "0.90"}])
     r = _guarded(tmp_path, c, count=88)
     assert r["count"] == 38 and c.placed[0]["count"] == 38
+
+
+def test_unpriced_resting_order_reserves_its_full_face_value(tmp_path):
+    c = TClient(resting=[{"ticker": "KXT", "remaining_count_fp": "50.00"}])
+    r = _guarded(tmp_path, c, count=88)
+    assert r["count"] == 33 and c.placed[0]["count"] == 33
 
 
 def test_position_at_the_cap_leaves_no_room(tmp_path):

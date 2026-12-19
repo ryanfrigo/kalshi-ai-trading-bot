@@ -5,16 +5,25 @@ edge, rationale). When the underlying market settles, `settle` attaches an
 `outcome` ({won, pnl}). `summarize_journal` then computes realized win-rate,
 P&L, and per-category performance — turning 'profitable' into a measurement.
 
-Stored as append-only JSONL under the git-ignored runtime dir (never committed).
+Stored as local JSONL. New intents append under lock, then acknowledgements and
+reconciliation use atomic replacement. Never commit runtime evidence.
 """
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from kalshi_toolbox.risk.risk_governor import runtime_file
+from kalshi_toolbox.utils.records import append_locked, read_records, replace_records, writer_lock
+
 DEFAULT_JOURNAL_PATH = "data/runtime/decision_journal.jsonl"
+SUBMISSION_ROUTES = ("python", "cli", "mcp", "simulation")
+
+
+def compatible_with_account(record: dict) -> bool:
+    """Legacy records have no route. Exclude simulations and unrecognized paths."""
+    route = record.get("submission_route")
+    return route is None or (route in SUBMISSION_ROUTES and route != "simulation")
 
 
 def _count(raw) -> float | int:
@@ -32,15 +41,18 @@ def make_decision_record(
     edge: Optional[float] = None,
     rationale: str = "",
     category: str = "",
-    strategy: str = "claude",
+    strategy: str = "unspecified",
     order_id: Optional[str] = None,
     ts: Optional[str] = None,
     action: str = "buy",
     method: Optional[str] = None,
     policy_note: Optional[Dict[str, Any]] = None,
+    submission_route: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Build one journal record. ``outcome`` is None until the market settles.
 
+    ``submission_route`` identifies the local tool path. It makes no assertion
+    about the human or model that initiated the request.
     ``method`` (e.g. ``"manual"`` | ``"workflow"``) is an OPTIONAL tag for which
     research approach produced the trade, so the learnings system can later learn
     which one actually pays. ``policy_note`` is an OPTIONAL durable record of any
@@ -66,6 +78,10 @@ def make_decision_record(
     }
     if method is not None:
         record["method"] = method
+    if submission_route is not None:
+        if submission_route not in SUBMISSION_ROUTES:
+            raise ValueError("invalid submission route")
+        record["submission_route"] = submission_route
     if policy_note is not None:
         record["policy_note"] = policy_note
     return record
@@ -87,106 +103,61 @@ def is_pending(record: Dict[str, Any]) -> bool:
     return record.get("status") == "pending"
 
 
+def is_rejection(record: dict) -> bool:
+    """A definitively refused request has no order or execution to match."""
+    request = record.get("client_order_id")
+    return (
+        record.get("status") == "rejected" and record.get("order_outcome") == "rejected"
+        and record.get("voided") is True and record.get("order_id") is None
+        and record.get("outcome") is None and record.get("terminal_receipt") is None
+        and isinstance(request, str) and bool(request) and request.isprintable()
+        and not any(ch.isspace() for ch in request)
+    )
+
+
 def append_decision(record: Dict[str, Any], path: str = DEFAULT_JOURNAL_PATH) -> None:
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    with p.open("a") as f:
-        f.write(json.dumps(record) + "\n")
+    p = runtime_file(DEFAULT_JOURNAL_PATH, path)
+    with writer_lock(p):
+        append_locked(p, [record])
 
 
-def write_journal(records: List[Dict[str, Any]], path: str = DEFAULT_JOURNAL_PATH) -> None:
+def write_journal(records: List[Dict[str, Any]], path: str = DEFAULT_JOURNAL_PATH, *,
+                  expected: list[dict] | None = None) -> None:
     """Rewrite the whole journal file from ``records`` (one JSON object per line).
 
     Used by the learnings reconciliation step to persist filled ``outcome``
     fields back onto existing entries. Writes atomically via a temp file + rename
-    so a crash mid-write can't truncate the journal.
+    so a crash mid-write can't truncate the journal. For reconciliation, pass
+    the original rows as expected to detect concurrent edits and damaged data.
     """
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(p.suffix + ".tmp")
-    with tmp.open("w") as f:
-        for r in records:
-            f.write(json.dumps(r) + "\n")
-    tmp.replace(p)
+    p = runtime_file(DEFAULT_JOURNAL_PATH, path)
+    replace_records(p, records, expected=expected)
 
 
-def load_journal(path: str = DEFAULT_JOURNAL_PATH) -> List[Dict[str, Any]]:
-    p = Path(path)
-    if not p.exists():
-        return []
-    out = []
-    for line in p.read_text().splitlines():
-        line = line.strip()
-        if line:
-            try:
-                out.append(json.loads(line))
-            except ValueError:
-                continue
-    return out
+def load_journal(path: str = DEFAULT_JOURNAL_PATH, *, strict: bool = False) -> List[Dict[str, Any]]:
+    p = runtime_file(DEFAULT_JOURNAL_PATH, path)
+    return read_records(p, strict=strict)
 
 
 def reconcile_fills(
     records: List[Dict[str, Any]],
-    fills: List[Dict[str, Any]],
+    fills: List[Dict[str, Any]] | None,
     resting_order_ids: set,
+    *,
+    terminal_orders: list[dict] | None = None,
 ) -> tuple:
-    """Reconcile journal records against actual order fills. PURE.
+    """Apply unique terminal order evidence without inferring a cancellation.
 
-    A journal record is written at ORDER PLACEMENT, but a resting maker order
-    can be cancelled unfilled (or partially filled) afterwards — leaving a
-    phantom prediction that would poison calibration and the Edge Policy when
-    the market settles. This function makes the journal reflect what actually
-    executed:
-
-    - order_id has zero fills and is no longer resting  -> mark ``voided: True``
-      (the decision never became a position; it must never earn an outcome)
-    - order_id partially filled and no longer resting   -> shrink ``count`` to
-      the filled count (keep ``original_count`` for the audit trail)
-    - still resting, fully filled, already voided/settled, or no order_id
-      (legacy records)                                   -> untouched
-
-    Records are NOT mutated in place — changed records are shallow copies.
-    Returns ``(updated_records, changes)`` where ``changes`` is a list of
-    ``{ticker, order_id, change}`` dicts describing what moved.
+    Supply terminal_orders from the exchange. The old three-argument form now
+    preserves the journal. Fills alone cannot prove an order stopped resting.
+    Pass fills=None for a terminal-order-only review or a complete list with
+    fill IDs, order IDs, market, direction and quantity for an additional check.
+    An explicit empty list contradicts a positive terminal quantity.
     """
-    filled_by_order: Dict[str, float] = {}
-    for f in fills:
-        oid = f.get("order_id")
-        if oid:
-            # Kalshi fills carry ``count_fp`` (fixed-point string, e.g. "45.00");
-            # older shapes used integer ``count``. Accept both.
-            raw = f.get("count_fp", f.get("count", 0))
-            filled_by_order[oid] = filled_by_order.get(oid, 0.0) + float(raw)
+    from kalshi_toolbox.agent.fill_review import review_orders
 
-    out: List[Dict[str, Any]] = []
-    changes: List[Dict[str, Any]] = []
-    for rec in records:
-        oid = rec.get("order_id")
-        if (
-            not oid
-            or rec.get("voided")
-            or rec.get("outcome")
-            or oid in resting_order_ids
-        ):
-            out.append(rec)
-            continue
-        filled = round(filled_by_order.get(oid, 0.0), 6)
-        if filled >= float(rec.get("count", 0)):
-            out.append(rec)  # fully filled — the record is honest as written
-            continue
-        updated = dict(rec)
-        if filled == 0:
-            updated["voided"] = True
-            updated["voided_reason"] = "order cancelled with zero fills"
-            changes.append({"ticker": rec.get("ticker"), "order_id": oid,
-                            "change": "voided (0 fills)"})
-        else:
-            updated["original_count"] = _count(rec.get("count", 0))
-            updated["count"] = _count(filled)
-            changes.append({"ticker": rec.get("ticker"), "order_id": oid,
-                            "change": f"count {rec.get('count')} -> {updated['count']} (partial fill)"})
-        out.append(updated)
-    return out, changes
+    updated, changes, _ = review_orders(records, fills, resting_order_ids, terminal_orders or [])
+    return updated, changes
 
 
 def summarize_journal(records: List[Dict[str, Any]]) -> Dict[str, Any]:

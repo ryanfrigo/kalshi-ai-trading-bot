@@ -1,17 +1,8 @@
-"""Tests for the corpus snapshot flattener — the price-history capture that
-will feed an honest backtest.
+"""Pure checks for source schema changes, missing data and real zero quotes."""
+import pytest
 
-Pure-function tests with in-memory fixtures (no network, no live Kalshi, no IO).
-``snapshot_rows`` is the only pure logic in the capture script; the IO (fetch,
-gzip write, idempotency) lives in ``main`` and is exercised operationally.
-
-Covers: one row per market with the fixed schema; the passed-in timestamp is
-stamped verbatim (the script never reads the clock in the pure path);
-category inherited from the parent event; markets without a ticker skipped;
-missing price/volume fields degrade to 0.0 via ``_f`` rather than raising;
-empty input yields no rows.
-"""
 from kalshi_toolbox.data.corpus import snapshot_rows
+from kalshi_toolbox.utils.pagination import PaginationError
 
 TS = "2026-07-04T12:00:00+00:00"
 
@@ -23,6 +14,7 @@ def _event(cat="Politics", markets=None):
 def _market(ticker="KXFOO-27", **over):
     m = {
         "ticker": ticker,
+        "status": "active",
         "yes_ask_dollars": "0.12",
         "yes_bid_dollars": "0.10",
         "no_ask_dollars": "0.90",
@@ -60,17 +52,42 @@ def test_category_inherited_from_parent_event():
     assert rows[0]["cat"] == "Crypto"
 
 
-def test_market_without_ticker_skipped():
-    rows = snapshot_rows([_event(markets=[_market(ticker=""), _market("KXBAR-27")])], TS)
-    assert [r["ticker"] for r in rows] == ["KXBAR-27"]
+def test_missing_ticker_refuses_the_capture():
+    with pytest.raises(PaginationError):
+        snapshot_rows([_event(markets=[_market(ticker=""), _market("KXBAR-27")])], TS)
 
 
-def test_missing_price_fields_degrade_to_zero():
-    bare = {"ticker": "KXBARE-27"}  # no price/volume fields at all
-    rows = snapshot_rows([_event(markets=[bare])], TS)
-    r = rows[0]
-    assert r["yes_ask"] == 0.0 and r["no_ask"] == 0.0 and r["oi"] == 0.0
-    assert r["close"] == ""
+@pytest.mark.parametrize("field", [
+    "yes_bid_dollars", "no_bid_dollars", "yes_ask_dollars", "no_ask_dollars",
+    "last_price_dollars", "volume_fp", "volume_24h_fp", "open_interest_fp",
+    "close_time", "status",
+])
+def test_missing_required_field_is_not_a_quiet_book(field):
+    market = _market()
+    market.pop(field)
+    with pytest.raises(PaginationError):
+        snapshot_rows([_event(markets=[market])], TS)
+
+
+@pytest.mark.parametrize("value", [True, None, "", "1e-4", "0.12345", 12, "NaN", "-0.2", "1.01", 0.4])
+def test_wrong_price_type_or_unit_fails_closed(value):
+    with pytest.raises(PaginationError):
+        snapshot_rows([_event(markets=[_market(yes_bid_dollars=value)])], TS)
+
+
+def test_explicit_zero_and_subpenny_are_preserved_without_inventing_depth():
+    row, = snapshot_rows([_event(markets=[_market(yes_bid_dollars="0.0000",
+                        no_ask_dollars="1.0000", yes_ask_dollars="0.1234", no_bid_dollars="0.8766")])], TS)
+    assert row["yes_bid"] == 0 and row["yes_ask"] == 0.1234
+    assert "yes_bid_size_fp" not in row
+
+
+def test_known_inactive_children_are_omitted_and_unrecognized_status_is_rejected():
+    event = _event(markets=[_market("NOT-OPEN", status="inactive"), _market("OPEN")])
+    assert [r["ticker"] for r in snapshot_rows([event], TS)] == ["OPEN"]
+    event["markets"][0]["status"] = "unknown-new-status"
+    with pytest.raises(PaginationError):
+        snapshot_rows([event], TS)
 
 
 def test_multiple_events_flattened():

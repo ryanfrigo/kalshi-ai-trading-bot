@@ -39,11 +39,15 @@ async def test_execute_position_places_live_order():
     # Create a mock KalshiClient
     from unittest.mock import Mock
     mock_kalshi_client = Mock()
-    mock_kalshi_client.place_order = AsyncMock(return_value={"order": {"order_id": "test-order-123"}})
+    mock_kalshi_client.place_order = AsyncMock(return_value={"order": {
+        "order_id": "test-order-123", "fill_count": "10.00", "remaining_count": "0.00",
+        "average_fill_price": "0.5950", "average_fee_paid": "0.017",
+    }})
     mock_kalshi_client.close = AsyncMock()
     # execute_position fetches live prices before ordering (issue #42 sanity guards)
     mock_kalshi_client.get_market = AsyncMock(return_value={
         "market": {
+            "status": "active",
             "yes_bid_dollars": 0.58,
             "yes_ask_dollars": 0.60,
             "no_bid_dollars": 0.40,
@@ -78,6 +82,7 @@ async def test_execute_position_places_live_order():
         assert updated_position is not None, "Position should still exist."
         assert updated_position.live == True, "Position should be marked as live."
         assert updated_position.id == position_id
+        assert updated_position.entry_price == 0.595
 
     finally:
         # Teardown
@@ -112,6 +117,7 @@ async def test_execute_position_skips_order_when_balance_insufficient():
     mock_kalshi_client.close = AsyncMock()
     mock_kalshi_client.get_market = AsyncMock(return_value={
         "market": {
+            "status": "active",
             "yes_bid_dollars": 0.58,
             "yes_ask_dollars": 0.60,
             "no_bid_dollars": 0.40,
@@ -243,4 +249,4 @@ async def test_profit_taking_orders():
         # Cleanup
         await kalshi_client.close()
         if os.path.exists(test_db):
-            os.remove(test_db) 
+            os.remove(test_db)

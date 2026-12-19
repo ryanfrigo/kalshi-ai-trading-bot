@@ -5,8 +5,8 @@ Stop-loss and take-profit level calculation.
 Provides consistent stop-loss calculation across all trading strategies.
 
 Key Features:
-- 5-10% stop-loss based on entry price and confidence
-- Adaptive stop-loss based on market volatility  
+- Base stop of 5–10% before volatility adjustment
+- Volatility-adjusted target of 5–15% before price rounding
 - Take-profit targets to lock in gains
 - Time-based exit strategies
 """
@@ -32,8 +32,8 @@ class StopLossCalculator:
     """
     Centralized stop-loss calculation.
     
-    Implements 5-10% stop-losses to prevent large losses as identified
-    in the performance analysis.
+    Calculate planned thresholds. A threshold cannot guarantee a fill or
+    bound loss in a thin or discontinuous market.
     """
     
     # Default parameters
@@ -74,9 +74,11 @@ class StopLossCalculator:
         entry_price = max(0.01, min(0.99, entry_price))
         # Explicit 0.0 confidence is a real (lowest) tier, not "omitted".
         confidence = 0.7 if confidence is None else confidence
-        market_volatility = market_volatility or 0.2
-        _require_finite(market_volatility=market_volatility)
-        time_to_expiry_days = time_to_expiry_days or 30.0
+        market_volatility = 0.2 if market_volatility is None else market_volatility
+        time_to_expiry_days = 30.0 if time_to_expiry_days is None else time_to_expiry_days
+        _require_finite(market_volatility=market_volatility, time_to_expiry_days=time_to_expiry_days)
+        if market_volatility < 0:
+            raise ValueError("market_volatility must be nonnegative")
         
         # Calculate stop-loss percentage based on confidence
         # Higher confidence = tighter stop-loss (more aggressive)
@@ -91,7 +93,7 @@ class StopLossCalculator:
         # Adjust for market volatility
         # Higher volatility = wider stops to avoid getting stopped out by noise
         volatility_adjustment = min(1.5, 1.0 + (market_volatility - 0.2))
-        adjusted_stop_loss_pct = stop_loss_pct * volatility_adjustment
+        adjusted_stop_loss_pct = max(cls.MIN_STOP_LOSS_PCT, stop_loss_pct * volatility_adjustment)
         
         # Calculate take-profit percentage (inverse of stop-loss logic)
         # Higher confidence = wider take-profit targets
@@ -211,4 +213,4 @@ def calculate_stop_loss_levels(
         side=side,
         confidence=confidence,
         **kwargs
-    ) 
+    )

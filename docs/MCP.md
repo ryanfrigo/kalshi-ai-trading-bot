@@ -1,27 +1,44 @@
-# Kalshi MCP server
+# Kalshi MCP servers
 
-A thin [Model Context Protocol](https://modelcontextprotocol.io) server that lets any
-MCP client — Claude Desktop, Claude Code, or anything else that speaks MCP — drive this
-toolbox's **existing, governor-gated** tools. It runs on your machine and can place
-orders, behind the same guards as the CLI.
+This package has two local [Model Context Protocol](https://modelcontextprotocol.io) servers.
+The review server supports manual decisions. The trading server can submit real orders.
 
-It is a thin wrapper: every tool calls a function that already lives in `kalshi_toolbox/agent/*`
-and `kalshi_toolbox/risk/*`. The server adds **no new authority** — the two mutating tools route
-through the same `place_guarded_order` / `close_position` paths the CLI uses, which
-enforce the risk governor (daily-loss + drawdown kill switch + manual halt) and the 10%
-per-position cap.
+## Choose the server before connecting
 
-## Trust model
+**For manual execution, connect only the review server.** It registers exactly two tools. Neither accepts a ticker or a confirmation flag. The model cannot ask this server to place or cancel an order.
+
+| Tool | What the client can see | Connection |
+|---|---|---|
+| `quote` | Price, quantity, estimated fee, break-even percentage and two binary payoff scenarios | Offline |
+| `checkup` | A review boolean and [fixed issue codes](STRATEGY_REVIEW.md#account-checks) | Account GETs and local file reads |
+
+Install the optional SDK with `pip install -e '.[mcp]'`. Use the Python interpreter inside that environment. Point the process at an existing private runtime directory if using an account. The review server has no trading tool registry, independent of any prompt.
+
+```json
+{
+  "mcpServers": {
+    "kalshi-review": {
+      "command": "/path/to/checkout/.venv/bin/python",
+      "args": ["-m", "kalshi_toolbox.review_server"],
+      "cwd": "/path/to/checkout",
+      "env": { "KALSHI_RUNTIME_DIR": "/absolute/private/runtime" }
+    }
+  }
+}
+```
+
+The console entry point is `kalshi-review-mcp`. Try asking what probability would break even on ten hypothetical contracts at 40 cents with an extra cent of cost. You can use `quote` without any key. A failed account read yields a review code.
+
+Treat tool inputs and replies as visible to your MCP client and potentially its model provider. Keep private trade ideas, keys and raw account reports out of prompts. Use the local CLI for sensitive inputs. Restrict other tools, filesystem access and credentials separately. Review mode applies only to this server.
+
+## Trading server trust model
 
 - **Runs locally, on your own key.** The server is launched on your machine and talks to
   Kalshi using *your* `KALSHI_API_KEY` plus your private-key file, read from the
   environment exactly as the CLI does.
-- **Your key never leaves your machine.** This server opens no outbound channel of its
-  own; it only talks to Kalshi's API, the same as `cli.py`.
-- **Read-only by default; confirm to trade.** Nine tools are read-only. The two mutating
-  tools (`trade`, `close`) default to a **dry-run preview** — they run the full guard
-  stack and report what *would* happen, but place no order. You must pass
-  `confirm=true` to place a live order, and even then it goes through the governor + cap.
+- **Signing is local.** The client sends the key ID, timestamp and signature with authenticated requests. Keep the private signing file outside the model’s accessible directories.
+- **The trading server can place orders.** Its two order tools default to preview. They require JSON booleans for `confirm` and `override_policy`. Strings such as `"yes"` and numeric flags are rejected. A JSON `true` can come from a model. Use the separate review server whenever execution belongs to a human.
+- **Preview has limits.** Recheck prices, fills, commitments and risk just before acting. A close preview skips the final order client gate. Only the exchange can establish execution.
 
 ## Install
 
@@ -36,22 +53,25 @@ pip install -e '.[mcp]'
 
 | Tool        | Kind        | What it does                                                                 |
 |-------------|-------------|------------------------------------------------------------------------------|
-| `brief`     | read-only   | Governor verdict, equity, positions, resting orders                          |
+| `brief`     | read-only*  | Governor verdict, equity, fractional positions and paged resting orders       |
 | `status`    | read-only   | Balance, portfolio value, active event positions                             |
-| `settle`    | read-only*  | Pull Kalshi settlements; summarize realized win-rate / P&L (*writes local log)|
+| `settle`    | read-only*  | Pull recent primary-subaccount settlements and summarize local results. Mixed positions add dollars only. Writes a local log. |
 | `learnings` | read-only*  | Reconcile outcomes → calibration + edge + candidate learnings (`dry=true` default)|
 | `edge`      | read-only   | **The headline:** Brier / log-loss / edge-vs-book + a gated verdict          |
 | `policy`    | read-only   | The Edge Policy your settled record earns (blocks / warnings / haircuts) — the pre-trade gate |
-| `scores`    | read-only   | Category scores, win rates, allocation limits                                |
-| `history`   | read-only   | Closed-trade history from the local database                                 |
+| `scores`    | read-only*  | Category scores, win rates, allocation limits                                |
+| `history`   | read-only   | Private trade rows and totals from `./trading_system.db` in the server's working directory. The client can see them. Use [CLI status only](STRATEGY_REVIEW.md#find-the-local-trade-history) for private checks. |
 | `hunt`      | read-only   | Broad live-book scan for edge candidates (research material, not a buy list) |
 | `trade`     | **mutating**| Place ONE guarded order — **dry-run unless `confirm=true`**                   |
 | `close`     | **mutating**| Sell (close) a position — **dry-run unless `confirm=true`**                  |
 
-`trade` and `close` are annotated `destructiveHint`; all others `readOnlyHint`, so a
-well-behaved MCP client can warn before invoking the mutating ones.
+Here, read-only refers to the exchange. Tools marked with an asterisk may update local files such as the governor baseline, journal, settlement log or SQLite schema. In `brief`, null balances or any `read_errors` mean the snapshot is incomplete. The whole-contract `close` helper leaves fractional remainders.
 
-## Client config
+`trade` and `close` carry the `destructiveHint` annotation. The other tools carry `readOnlyHint`. These annotations help clients display warnings. They do not enforce authorization.
+
+## Trading server configuration
+
+The examples below enable tools with access to private account data and live execution. A model can supply `confirm=true`. That parameter alone does not establish that a human approved the order. Leave this server disconnected in a review-only workflow. If using the trading server, `trade` accepts an optional `method` tag for the policy check and journal.
 
 Add this to your MCP client's `mcpServers` config (e.g. Claude Desktop's
 `claude_desktop_config.json`, or a Claude Code `.mcp.json`). Point `cwd` at your clone so

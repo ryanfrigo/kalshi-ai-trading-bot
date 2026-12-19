@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from kalshi_toolbox.clients.kalshi_client import KalshiClient
+from kalshi_toolbox.clients.kalshi_client import KalshiAPIError, KalshiClient
 from kalshi_toolbox.strategies import safe_compounder as sc
 from kalshi_toolbox.strategies.safe_compounder import (
     SafeCompounder, _fetch_all_pages, estimate_true_no_prob, market_confidence_score,
@@ -67,8 +67,10 @@ class Exchange(FakeClient):
         if n >= kw["count"]:
             self.positions.append({"ticker": kw["ticker"], "position_fp": f"-{kw['count']}.00"})
         else:
-            self.orders.append({"ticker": kw["ticker"], "order_id": kw["client_order_id"]})
-        return {"order": {"status": "executed" if n else "resting", "fill_count_fp": f"{n}.00"}}
+            self.orders.append({"ticker": kw["ticker"], "order_id": kw["client_order_id"],
+                                "remaining_count_fp": f"{kw['count'] - n}.00"})
+        return {"order": {"order_id": kw["client_order_id"], "status": "executed" if n else "resting",
+                          "fill_count_fp": f"{n}.00"}}
 
     def __getattr__(self, name):
         if name.startswith("_") or not any(m in name for m in self.MUTATORS):
@@ -233,10 +235,6 @@ def test_edge_of_exactly_three_cents_is_accepted():
     assert len(_scan(_market(last="0.05", hours=10), yes_bid="0.04")) == 1
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    f"{SRC}:601-602 edge = true - ask is float subtraction compared with `< 0.03`: a true 3c "
-    "edge computes as 0.0299999 and is rejected (14 yes_last/horizon/bid combos). "
-    "Example: yes_last .05, 400h, YES bid .08 -> est .95, ask .92, edge 2.9999c. Misses a valid trade."))
 def test_float_drift_does_not_reject_an_exact_three_cent_edge():
     assert len(_scan(_market(last="0.05", hours=400), yes_bid="0.08")) == 1
 
@@ -254,8 +252,8 @@ def test_orderbook_fp_takes_precedence_over_the_v1_orderbook_key():
     assert opp["lowest_no_ask"] == pytest.approx(0.90)
 
 
-def test_v1_one_cent_yes_bid_fails_safe_as_a_dollar_so_no_order_results():
-    # ambiguity: a v1 bid of 1 (cent) is read as $1.00 -> NO ask $0.00 -> below the 80c floor
+def test_v1_one_cent_yes_bid_implies_a_ninety_nine_cent_no_ask():
+    assert float(sc._book_levels({"yes": [[1, 100]]}, "yes")[0][0]) == 0.01
     assert _scan(_market(), book={"orderbook": {"yes": [[1, 100]], "no": [[80, 100]]}}) == []
 
 
@@ -268,6 +266,20 @@ def test_best_ask_uses_the_highest_yes_bid_and_best_bid_the_highest_no_bid():
 
 def test_unparseable_yes_bid_means_no_ask_and_no_order():
     book = {"orderbook_fp": {"yes_dollars": [["??", "100"]], "no_dollars": [["0.80", "100"]]}}
+    assert _scan(_market(), book=book) == []
+
+
+@pytest.mark.parametrize("level", [
+    [], [0.1], ["NaN", "5"], ["0.10", "0.00"], ["0.101", "1.00"],
+    ["0.10", "-1"], ["0.1", "0.001"], ["10", "2"], ["0.1", "Infinity"],
+])
+def test_bad_ask_or_unsupported_tick_cannot_create_a_candidate(level):
+    book = {"orderbook_fp": {"yes_dollars": [level], "no_dollars": [["0.80", "100"]]}}
+    assert _scan(_market(), book=book) == []
+
+
+def test_crossed_book_cannot_create_a_candidate():
+    book = {"orderbook_fp": {"yes_dollars": [["0.10", "2"]], "no_dollars": [["0.91", "1"]]}}
     assert _scan(_market(), book=book) == []
 
 
@@ -420,7 +432,7 @@ def test_dry_run_reports_the_same_size_and_cost_as_a_live_run():
 # 6. API errors mid-run: partial orders, no cancels, no in-process retries
 # =====================================================================================
 def test_one_rejected_order_does_not_stop_later_tickers_and_is_not_retried():
-    client = Exchange(fail={"KXA": [RuntimeError("insufficient funds")]})
+    client = Exchange(fail={"KXA": [KalshiAPIError("insufficient funds", status_code=400)]})
     stats = _place(client, [_opp("KXA"), _opp("KXB"), _opp("KXC")])
     assert [a["ticker"] for a in client.attempts] == ["KXA", "KXB", "KXC"]   # KXA tried exactly once
     assert [o["ticker"] for o in client.placed] == ["KXB", "KXC"]
@@ -428,13 +440,13 @@ def test_one_rejected_order_does_not_stop_later_tickers_and_is_not_retried():
 
 
 def test_failed_order_is_excluded_from_deployed_and_profit_totals():
-    client = Exchange(fail={"KXA": [RuntimeError("boom")]})
+    client = Exchange(fail={"KXA": [KalshiAPIError("rejected", status_code=400)]})
     stats = _place(client, [_opp("KXA"), _opp("KXB")])
     assert stats["total_deployed"] == pytest.approx(112 * 89)
 
 
 def test_every_attempt_uses_a_fresh_client_order_id():
-    client = Exchange(fail={"KXA": [RuntimeError("timeout")]})
+    client = Exchange(fail={"KXA": [KalshiAPIError("rejected", status_code=400)]})
     _place(client, [_opp("KXA"), _opp("KXB")])
     ids = [a["client_order_id"] for a in client.attempts]
     assert len(set(ids)) == len(ids) == 2
@@ -471,9 +483,9 @@ def test_fractional_or_missing_fill_fields_never_overcount_fills():
     class Odd(Exchange):
         async def place_order(self, **kw):
             self.placed.append(kw)
-            return {"order": {"status": "resting", "fill_count_fp": "0.60"}}
+            return {"order": {"order_id": "test", "status": "resting", "fill_count_fp": "0.60"}}
     stats = _place(Odd(), [_opp("KXA")])
-    assert stats["filled"] == 0 and stats["placed"] == 1
+    assert stats["filled"] == 0.60 and stats["placed"] == 1
 
 
 def test_instant_partial_fill_is_counted_and_the_full_order_is_still_booked():
@@ -487,17 +499,19 @@ def test_v2_fill_count_fp_is_preferred_over_the_v1_fill_count():
     class Both(Exchange):
         async def place_order(self, **kw):
             self.placed.append(kw)
-            return {"order": {"status": "executed", "fill_count_fp": "7.00", "fill_count": 99}}
+            return {"order": {"order_id": "test", "status": "executed", "fill_count_fp": "7.00", "fill_count": 99}}
     assert _place(Both(), [_opp("KXA")])["filled"] == 7
 
 
-def test_flat_response_without_an_order_wrapper_is_booked_as_resting():
+def test_missing_order_id_stops_the_run_without_inventing_a_resting_order():
     class Flat(Exchange):
         async def place_order(self, **kw):
             self.placed.append(kw)
             return {}
-    stats = _place(Flat(), [_opp("KXA")])
-    assert stats["placed"] == 1 and stats["filled"] == 0
+    client = Flat()
+    stats = _place(client, [_opp("KXA"), _opp("KXB")])
+    assert len(client.placed) == 1
+    assert stats["placed"] == 0 and stats["filled"] == 0 and stats["errors"] == 1
 
 
 def test_balance_failure_at_start_places_nothing_and_raises():
@@ -563,8 +577,8 @@ def test_rerun_after_an_instant_full_fill_is_blocked_by_the_position():
     assert _place(client, [_opp("KXA")])["placed"] == 0 and len(client.placed) == 1
 
 
-def test_rerun_retries_only_the_ticker_that_failed_the_first_time():
-    client = Exchange(fail={"KXA": [RuntimeError("503")]})
+def test_rerun_retries_only_the_ticker_that_was_definitively_rejected():
+    client = Exchange(fail={"KXA": [KalshiAPIError("rejected", status_code=400)]})
     opps = [_opp("KXA"), _opp("KXB")]
     _place(client, opps)
     again = _place(client, opps)
@@ -611,12 +625,19 @@ def test_positive_and_negative_positions_both_block():
     assert [o["ticker"] for o in client.placed] == ["KXC"]
 
 
-def test_legacy_v1_position_key_alone_is_not_read():
-    # v1 read FLAGGED: only position_fp is consulted. A row carrying just v1 `position`
-    # is treated as flat (documented here; the live API sends position_fp).
-    client = Exchange(positions=[{"ticker": "KXA", "position": 5}])
-    _place(client, [_opp("KXA")])
-    assert len(client.placed) == 1
+@pytest.mark.parametrize("fields", [{"position": 5}, {}, {"position_fp": True},
+                                    {"position_fp": "NaN"}, {"position_fp": None}])
+def test_unreadable_or_legacy_position_is_not_assumed_flat(fields):
+    client = Exchange(positions=[{"ticker": "KXA", **fields}])
+    stats = _place(client, [_opp("KXA")])
+    assert client.placed == [] and stats["errors"] == 1
+
+
+@pytest.mark.parametrize("ticker", [None, "", " ", 1])
+def test_resting_order_rejects_invalid_ticker(ticker):
+    client = Exchange(orders=[{"ticker": ticker}])
+    stats = _place(client, [_opp("KXA")])
+    assert client.placed == [] and stats["errors"] == 1
 
 
 def test_resting_order_row_with_no_ticker_fails_closed():
@@ -650,10 +671,12 @@ def _stack(tmp_path, monkeypatch, markets=None, cash=100_000, pv=0, halt_after_p
     async def fake(method, path, params=None, json_data=None, **kw):
         if method == "POST":
             client.posts.append(json_data)
-            client.rest.append({"ticker": json_data["ticker"], "order_id": "x"})
+            order_id = f"exchange-{len(client.posts)}"
+            client.rest.append({"ticker": json_data["ticker"], "order_id": order_id,
+                                "remaining_count_fp": json_data["count"]})
             if halt_after_posts is not None and len(client.posts) >= halt_after_posts:
                 (runtime / "TRADING_HALTED").write_text("operator stop mid-run")
-            return {"order": {"order_id": "x", "status": "resting", "fill_count": "0.00"}}
+            return {"order": {"order_id": order_id, "status": "resting", "fill_count": "0.00"}}
         assert method == "GET", f"unexpected {method} {path}"       # never DELETE/PUT
         client.gets.append(path)
         if path.endswith("/portfolio/balance"):
@@ -713,10 +736,6 @@ def test_clearing_the_kill_switch_resumes_ordering(tmp_path, monkeypatch):
     assert len(client.posts) == 1
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    f"{SRC}:303-370 run() never reads TRADING_HALTED itself; the kill switch is enforced only "
-    "inside KalshiClient.place_order. Any other client object (or a future place_order path) "
-    "bypasses it: with the flag set, a plain client still receives the order."))
 def test_run_itself_honours_the_kill_switch_regardless_of_the_client(tmp_path, monkeypatch):
     monkeypatch.setenv("KALSHI_RUNTIME_DIR", str(tmp_path))
     (tmp_path / "TRADING_HALTED").write_text("stop")

@@ -5,6 +5,7 @@ oversize sells, wrong-side sells, and any position read that cannot confirm the
 held size. The HTTP layer is mocked; POSTs are counted.
 """
 import asyncio
+from decimal import Decimal
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -136,6 +137,37 @@ def test_unparseable_position_sell_blocked():
     assert client.posts == []
 
 
+@pytest.mark.parametrize("malformed", [True, "1e6", "10.999", "5_000", "--5", 4])
+def test_invalid_fixed_point_holdings_cannot_authorize_a_sale(malformed):
+    client = _client(_pos(malformed))
+    with _gov(LIMIT_HALT), pytest.raises(KalshiAPIError):
+        _place(client, "sell", "yes", 1)
+    assert client.posts == []
+
+
+@pytest.mark.parametrize("second", [{"market_positions": _pos("5.00")}, {}, {"market_positions": None}])
+def test_later_duplicate_or_missing_page_prevents_halt_exemption(second):
+    client = _client()
+    client.get_positions = AsyncMock(side_effect=[
+        {"market_positions": _pos("5.00"), "cursor": "more"}, second,
+    ])
+    with _gov(LIMIT_HALT), pytest.raises(KalshiAPIError):
+        _place(client, "sell", "yes", 1)
+    assert client.get_positions.await_count == 2
+    assert client.posts == []
+
+
+def test_complete_later_position_page_can_confirm_a_fractional_exit():
+    client = _client()
+    client.get_positions = AsyncMock(side_effect=[
+        {"market_positions": [], "cursor": "more"}, {"market_positions": _pos("-0.15")},
+    ])
+    with _gov(LIMIT_HALT):
+        _place(client, "sell", "no", 0.15)
+    assert client.get_positions.await_count == 2
+    assert len(client.posts) == 1 and client.posts[0]["reduce_only"] is True
+
+
 def test_wrong_side_sell_blocked():
     client = _client(_pos("10.00"))  # hold YES, try to sell NO
     with _gov(LIMIT_HALT), pytest.raises(KalshiAPIError):
@@ -199,10 +231,15 @@ def test_non_finite_position_sell_blocked(fp):
 
 
 def test_fractional_held_allows_int_count_within_it():
-    client = _client(_pos("1.006"))
+    client = _client(_pos("1.01"))
     with _gov(LIMIT_HALT):
         _place(client, "sell", "yes", 1)
     assert len(client.posts) == 1
+
+
+def test_held_comparison_floors_and_never_rounds_up():
+    assert KalshiClient._within_held(1, Decimal("1.006"))
+    assert not KalshiClient._within_held(2, Decimal("1.996"))
 
 
 def test_fractional_held_below_count_blocked():

@@ -23,5 +23,6 @@ def test_sell_flat_position_is_noop():
     assert resolve_sell(0.0, None) == (None, 0)
 
 
-def test_sell_rounds_fractional_holding():
-    assert resolve_sell(-48.7, None) == ("no", 49)
+def test_whole_contract_close_never_exceeds_fractional_holding():
+    assert resolve_sell(-48.7, None) == ("no", 48)
+    assert resolve_sell("0.99", None) == ("yes", 0)

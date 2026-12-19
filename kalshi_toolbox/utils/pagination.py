@@ -1,0 +1,61 @@
+"""Bounded reads of cursor-paginated Kalshi lists."""
+
+from typing import Any, AsyncIterator, Callable
+
+PAGE_LIMIT = 200
+MAX_PAGES = 50
+
+
+class PaginationError(RuntimeError):
+    """An incomplete or ambiguous page sequence."""
+
+
+class PageLimitReached(PaginationError):
+    """The page budget ended before the final cursor."""
+
+
+async def iter_pages(
+    fetch: Callable,
+    key: str,
+    *,
+    allow_null: bool = False,
+    page_size: int | None = PAGE_LIMIT,
+    max_pages: int = MAX_PAGES,
+    **kw,
+) -> AsyncIterator[list[dict[str, Any]]]:
+    """Require an explicit list and exhaust the cursor or fail the read.
+
+    Only callers with independent proof for every record (fills) may opt into
+    treating a null list as empty. A short page can still have a successor.
+    """
+    seen = set()
+    if page_size is not None:
+        kw.update(limit=page_size, cursor=None)
+    for _ in range(max_pages):
+        response = await fetch(**kw)
+        if not isinstance(response, dict) or key not in response:
+            raise PaginationError(f"malformed {key} page")
+        page = response[key]
+        if page is None and allow_null:
+            page = []
+        if not isinstance(page, list):
+            raise PaginationError(f"malformed {key} page")
+        yield page
+        cursor = response.get("cursor")
+        if cursor is None or cursor == "":
+            return
+        if not isinstance(cursor, str) or not cursor.strip():
+            raise PaginationError(f"malformed cursor while paging {key}")
+        if cursor in seen:
+            raise PaginationError(f"repeated cursor while paging {key}")
+        seen.add(cursor)
+        kw["cursor"] = cursor
+    raise PageLimitReached(f"more than {max_pages} pages of {key}")
+
+
+async def fetch_all_pages(fetch: Callable, key: str, **kw) -> list[dict[str, Any]]:
+    """Return rows only after the final page. Use this for all exposure checks."""
+    rows = []
+    async for page in iter_pages(fetch, key, **kw):
+        rows.extend(page)
+    return rows

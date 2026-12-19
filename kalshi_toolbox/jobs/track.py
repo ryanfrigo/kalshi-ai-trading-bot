@@ -9,42 +9,25 @@ This job monitors open positions and implements smart exit strategies:
 - Confidence-based exits
 """
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Optional
 
+from kalshi_toolbox.config.trading_mode import run_blocks_write
 from kalshi_toolbox.utils.database import DatabaseManager, Position, TradeLog
-from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.utils.logging_setup import setup_logging, get_trading_logger
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
 from kalshi_toolbox.utils.market_prices import get_market_prices
+from kalshi_toolbox.utils.settlement import final_settlement, final_yes_value
 
 _warned_unresolved: set = set()
 
 
 def _settlement_price(side: str, result, settlement_value, status: str) -> Optional[float]:
-    """The held side's settlement price from get-market, or None if undetermined.
-
-    `result` 'yes'/'no' (any case) is authoritative; otherwise
-    `settlement_value_dollars` (the YES side's value, populated only after
-    determination; https://docs.kalshi.com/api-reference/market/get-market) covers
-    scalar markets, but only at determined/finalized: on a closed market it can
-    still hold a "0.0000" default. Anything else, including '' and 'scalar' alone,
-    is None.
-    """
-    if str(status or '').strip().lower() == 'disputed':
-        return None  # a dispute can still flip the result
-    r = str(result or '').strip().lower()
-    if r in ('yes', 'no'):
-        return 1.0 if r == str(side).lower() else 0.0
-    if str(status or '').lower() not in ('determined', 'finalized'):
+    """Only final payouts are authoritative. Earlier results may be disputed."""
+    yes = final_yes_value(status, result, settlement_value)
+    if yes is None or side not in ("YES", "NO", "yes", "no"):
         return None
-    try:
-        yes_value = float(settlement_value)
-    except (TypeError, ValueError):
-        return None
-    if not 0.0 <= yes_value <= 1.0:
-        return None
-    return yes_value if str(side).upper() == "YES" else 1.0 - yes_value
+    return float(yes if side.upper() == "YES" else 1 - yes)
 
 
 async def should_exit_position(
@@ -187,6 +170,9 @@ async def run_tracking(db_manager: Optional[DatabaseManager] = None, live: bool 
             and records real sells.
     """
     logger = get_trading_logger("position_tracking")
+    if type(live) is not bool or (live and run_blocks_write()):
+        logger.error("Invalid tracking mode. No exit work performed.")
+        return
     logger.info("Starting enhanced position tracking job with sell limit orders.")
 
     if db_manager is None:
@@ -253,6 +239,16 @@ async def run_tracking(db_manager: Optional[DatabaseManager] = None, live: bool 
                     logger.warning(f"Could not retrieve market data for {position.market_id}. Skipping.")
                     continue
 
+                if market_data.get('ticker', position.market_id) != position.market_id:
+                    logger.warning("Mismatched market response. Leaving the position open.")
+                    continue
+                evidence = None
+                if str(market_data.get('status') or '').strip().lower() == 'finalized':
+                    evidence = final_settlement(market_data, position.market_id, position.timestamp)
+                    if evidence is None or evidence.yes_value is None:
+                        logger.warning("Final settlement could not be verified. Position left open.")
+                        continue
+
                 # Current prices in dollars: the bid, since that is what a sell fills at
                 yes_bid, _, no_bid, _ = get_market_prices(market_data)
                 current_yes_price = yes_bid
@@ -314,7 +310,7 @@ async def run_tracking(db_manager: Optional[DatabaseManager] = None, live: bool 
                             exit_sell_failures += 1
                             continue
 
-                        from kalshi_toolbox.jobs.execute import (place_sell_limit_order, reconcile_exit_fill,
+                        from kalshi_toolbox.jobs.execute import (place_sell_limit_order,
                                                       log_paper_exit)
                         if not live:
                             if log_paper_exit(position, exit_price, exit_reason):
@@ -323,18 +319,15 @@ async def run_tracking(db_manager: Optional[DatabaseManager] = None, live: bool 
                                 exit_sell_failures += 1
                             continue
                         order = {}
-                        sell_ok = await place_sell_limit_order(
+                        await place_sell_limit_order(
                             position=position,
                             limit_price=exit_price,
                             db_manager=db_manager,
                             kalshi_client=kalshi_client,
                             order_out=order,
                             live=live,
+                            reason=exit_reason,
                         )
-                        # Close only what the fill count says sold; a resting sell
-                        # stays open and the sellable guard stops a second one.
-                        await reconcile_exit_fill(
-                            position, order, sell_ok, exit_price, db_manager, exit_reason)
                         if order:
                             exit_sell_orders_placed += 1
                         else:
@@ -349,7 +342,13 @@ async def run_tracking(db_manager: Optional[DatabaseManager] = None, live: bool 
                     # Calculate PnL
                     pnl = (exit_price - position.entry_price) * position.quantity
 
-                    # Create trade log
+                    if evidence is None:
+                        logger.warning("Missing settlement evidence. Keeping the position open.")
+                        continue
+                    # Use the ledger's original timezone convention for older local entries.
+                    exit_time = evidence.at.astimezone(position.timestamp.tzinfo)
+                    if position.timestamp.tzinfo is None:
+                        exit_time = exit_time.replace(tzinfo=None)
                     trade_log = TradeLog(
                         market_id=position.market_id,
                         side=position.side,
@@ -358,13 +357,18 @@ async def run_tracking(db_manager: Optional[DatabaseManager] = None, live: bool 
                         quantity=position.quantity,
                         pnl=pnl,
                         entry_timestamp=position.timestamp,
-                        exit_timestamp=datetime.now(),
-                        rationale=f"{position.rationale} | EXIT: {exit_reason}"
+                        exit_timestamp=exit_time,
+                        rationale=f"{position.rationale} | EXIT: {exit_reason}",
+                        # A strategy label by itself cannot establish order ownership.
+                        strategy=None,
                     )
 
                     # Only market resolution reaches here: Kalshi settles it, no sell.
-                    await db_manager.add_trade_log(trade_log)
-                    await db_manager.update_position_status(position.id, 'closed')
+                    if not await db_manager.record_partial_exit(
+                        position.id, trade_log, position.quantity, status="closed", expected=position,
+                    ):
+                        logger.warning("Position changed during settlement. Recheck before booking.")
+                        continue
 
                     if is_resolution:
                         resolution_exits += 1

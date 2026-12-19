@@ -1,12 +1,8 @@
-"""Tests for the risk governor — the realized-P&L kill switch.
-
-The governor is the one component that stands between the autonomous loop and a
-drained account. It must HALT new buys when the account is down past the daily
-loss limit or the drawdown-from-peak limit, while always allowing exits, and it
-must honor a manual kill-switch file the owner can drop at any time.
-"""
+"""Risk governor tests for marked equity, shared state and the manual halt."""
 import asyncio
 import os
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -105,6 +101,67 @@ def _gov(tmp_path, **kw):
     )
 
 
+def test_two_governors_cannot_overwrite_a_new_high_with_an_older_read(tmp_path):
+    slow = _gov(tmp_path)
+    high = _gov(tmp_path)
+    asyncio.run(slow.check(100_000))
+    read = Event()
+    high_saved = Event()
+    save = slow.save_state
+
+    def delayed(state):
+        # Without read-modify-write locking, the high reading could commit
+        # here and then be silently replaced by our older, smaller peak.
+        read.set()
+        high_saved.wait(0.15)
+        save(state)
+
+    def second():
+        assert read.wait(3)
+        asyncio.run(high.check(150_000))
+        high_saved.set()
+
+    slow.save_state = delayed
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first = workers.submit(asyncio.run, slow.check(101_000))
+        other = workers.submit(second)
+        first.result(timeout=5)
+        other.result(timeout=5)
+    assert high.load_state()["peak_equity_cents"] == 150_000
+    assert asyncio.run(high.check(120_000)).halted
+
+
+@pytest.mark.parametrize("limit", [True, 0, -1, 101, float("nan"), float("inf")])
+def test_invalid_limits_halt_without_resetting_state(tmp_path, limit):
+    gov = _gov(tmp_path, max_drawdown_pct=limit)
+    decision = asyncio.run(gov.check(100_000))
+    assert decision.halted and decision.reasons[0].startswith("INVALID_LIMITS")
+    assert not gov.state_path.exists()
+
+
+def test_inclusive_threshold_even_when_float_multiply_would_undershoot():
+    assert 100 * (1 - 34 / 100) < 66
+    assert len(evaluate_risk(66, 100, 100, 34, 34).reasons) == 2
+    assert not evaluate_risk(67, 100, 100, 34, 34).halted
+
+
+@pytest.mark.parametrize("invalid", [True, float("nan"), float("inf"), "12000", 123.4])
+def test_equity_requires_integer_cents(tmp_path, invalid):
+    gov = _gov(tmp_path)
+    assert asyncio.run(gov.check(invalid)).halted
+    assert not gov.state_path.exists()
+
+
+def test_broken_halt_and_state_links_fail_closed(tmp_path):
+    gov = _gov(tmp_path)
+    gov.halt_flag_path.symlink_to(tmp_path / "missing-stop")
+    assert asyncio.run(gov.check(10_000)).reasons[0].startswith("MANUAL_HALT")
+    gov.state_path.unlink()
+    gov.state_path.symlink_to(tmp_path / "missing-state")
+    assert asyncio.run(gov.check(10_000)).reasons[0].startswith("STATE_CORRUPT")
+    assert gov.state_path.is_symlink()
+
+
 def test_check_with_injected_equity_halts_on_loss(tmp_path):
     gov = _gov(tmp_path)
     # First call establishes SOD baseline at 100_000.
@@ -189,7 +246,7 @@ def test_failed_replace_leaves_previous_state_byte_identical(tmp_path, monkeypat
     monkeypatch.undo()
 
     assert gov.state_path.read_bytes() == before
-    assert [p.name for p in tmp_path.iterdir()] == ["state.json"]  # tmp cleaned up
+    assert {p.name for p in tmp_path.iterdir()} == {"state.json", "state.json.lock"}
 
 
 def test_unserializable_state_leaves_previous_state_byte_identical(tmp_path):
@@ -201,7 +258,7 @@ def test_unserializable_state_leaves_previous_state_byte_identical(tmp_path):
         gov.save_state({"date": "2026-06-18", "sod_equity_cents": object(), "peak_equity_cents": 1})
 
     assert gov.state_path.read_bytes() == before
-    assert [p.name for p in tmp_path.iterdir()] == ["state.json"]
+    assert {p.name for p in tmp_path.iterdir()} == {"state.json", "state.json.lock"}
 
 
 # --- schema validation ------------------------------------------------------
@@ -221,6 +278,11 @@ def test_valid_written_state_loads(tmp_path):
     '{"date": "2026-06-18", "sod_equity_cents": "abc", "peak_equity_cents": 1}',
     '{"date": "2026-06-18", "sod_equity_cents": -5, "peak_equity_cents": 1}',
     '{"date": "2026-06-18", "sod_equity_cents": 1, "peak_equity_cents": true}',
+    '{"date": "2026-02-29", "sod_equity_cents": 1, "peak_equity_cents": 1}',
+    '{"date": "2026-06-19", "sod_equity_cents": 1, "peak_equity_cents": 1}',
+    '{"date": "2026-06-18", "sod_equity_cents": 2, "peak_equity_cents": 1}',
+    '{"date": "2026-06-18", "sod_equity_cents": 1.5, "peak_equity_cents": 2}',
+    '{"date": "2026-06-18", "sod_equity_cents": "10", "peak_equity_cents": 20}',
 ])
 def test_schema_invalid_state_halts_and_leaves_file_untouched(tmp_path, payload):
     gov = _gov(tmp_path)
@@ -376,3 +438,19 @@ def test_explicit_limits_still_override_settings():
 
     gov = RiskGovernor(max_daily_loss_pct=10.0, max_drawdown_pct=25.0)
     assert (gov.max_daily_loss_pct, gov.max_drawdown_pct) == (10.0, 25.0)
+
+
+@pytest.mark.parametrize("bad", [True, None, "0.1", float("nan"), -0.2, 1.1])
+async def test_unreadable_limit_halts_without_replacing_baseline(tmp_path, monkeypatch, bad):
+    from kalshi_toolbox.config import settings as cfg
+    monkeypatch.setattr(cfg, "max_drawdown", bad)
+    gov = _gov(tmp_path)
+    decision = await gov.check(10000)
+    assert decision.halted and decision.reasons[0].startswith("INVALID_LIMITS")
+    assert not gov.state_path.exists()
+
+
+def test_fractional_setting_does_not_shift_exact_threshold(monkeypatch):
+    from kalshi_toolbox.config import settings as cfg
+    monkeypatch.setattr(cfg, "max_drawdown", 0.07)
+    assert RiskGovernor().max_drawdown_pct == 7.0
