@@ -46,7 +46,9 @@ The CLI and MCP `trade` and `close` helpers require a matching [market response]
 
 For an adapter, use [fixed-point strings](https://docs.kalshi.com/getting_started/fixed_point_migration) for all four dollar prices and both YES sizes. Include the event, active status, binary contract type, $1 notional and timezone-aware close and expiration. The [test market](../tests/market_fixtures.py) shows the expected shape. Keep legacy cent fields out unless they agree exactly.
 
-A 60-second local time budget includes waiting for market data. A supplied quote timestamp must also be within that window. Market metadata alone cannot establish the age of every order. Visible size can disappear and a position can include manual trades. These checks establish neither ownership nor sufficient depth for a full fill.
+A 60-second local time budget includes waiting for market data, checking risk and saving the journal. A supplied quote timestamp must also be within that window. The standard client rechecks the quote after signing. A local `MARKET_STALE` veto sends no order. If the journal still shows a pending request, review it before trying again. Market metadata alone cannot establish the age of every order. Visible size can disappear and a position can include manual trades. These checks establish neither ownership nor sufficient depth for a full fill.
+
+Custom clients used with the Python helpers need to accept the keyword-only `guarded_quote` argument, compare its ticker with the request and check `current()` just before dispatch. Keep it local. Never serialize it in an exchange request, receipt or log.
 
 Historical replays use the [in-memory exchange](../kalshi_toolbox/sim/exchange.py) and the time of each snapshot. The guarded helper refuses a simulation label on any other client. Use the replay commands for historical trials.
 

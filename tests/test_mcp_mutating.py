@@ -171,6 +171,33 @@ async def test_trade_confirm_false_explicitly_is_still_dry(ex):
     assert out["dry"] is True and ex.posts == []
 
 
+@pytest.mark.parametrize("action", ["trade", "close"])
+async def test_expiry_after_the_last_account_check_prevents_dispatch(ex, monkeypatch, action):
+    from types import SimpleNamespace
+    from kalshi_toolbox.utils import market_quote
+
+    clock = 1000.0
+    monkeypatch.setattr(market_quote, "time", SimpleNamespace(monotonic=lambda: clock))
+
+    def sign(self, timestamp, method, endpoint):
+        nonlocal clock
+        if method == "POST":
+            clock += market_quote.FRESH_SECONDS + 1
+        return "sig"
+
+    ex.positions["T-A"] = "5.00"
+    args = {"side": "yes"} if action == "trade" else {}
+    # Restore the fixture's test double before the fixture restores the client.
+    with patch.object(KalshiClient, "_sign_request", sign), pytest.raises(
+        KalshiAPIError, match="MARKET_STALE"
+    ):
+        await getattr(server, action)(ticker="T-A", count=1, confirm=True, **args)
+    assert not ex.posts and ex.gets_only()
+    outcome = json.loads(_journal_lines()[0])
+    assert outcome["status"] == "rejected" and not outcome.get("order_id")
+    assert not any("historical" in path for _, path, _ in ex.log)
+
+
 async def test_trade_confirm_true_places_exactly_one_gated_order(ex):
     out = await server.trade(ticker="T-A", side="yes", count=10, confirm=True)
     assert out["ok"] is True and out["dry"] is False and out["order_id"] == "O-1"
@@ -180,6 +207,7 @@ async def test_trade_confirm_true_places_exactly_one_gated_order(ex):
     assert len(_journal_lines()) == 1
     assert json.loads(_journal_lines()[0])["submission_route"] == "mcp"
     assert "submission_route" not in p
+    assert "guarded_quote" not in p and "guarded_quote" not in _journal_lines()[0]
 
 
 async def test_trade_buy_no_maps_to_yes_leg_ask(ex):

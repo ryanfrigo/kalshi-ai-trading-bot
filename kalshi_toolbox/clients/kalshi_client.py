@@ -22,6 +22,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.config.trading_mode import run_blocks_write
 from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin
+from kalshi_toolbox.utils.market_quote import MarketQuote
 from kalshi_toolbox.utils.direct_receipts import verify_acknowledgement
 from kalshi_toolbox.utils.order_evidence import (
     find_order_by_request, identifier, order_path_id, position_size, verify_submission,
@@ -278,7 +279,9 @@ class KalshiClient(TradingLoggerMixin):
         params: Optional[Dict] = None,
         json_data: Optional[Dict] = None,
         require_auth: bool = True,
-        ambiguous_order_create: bool = False
+        ambiguous_order_create: bool = False,
+        *,
+        guarded_quote: Optional[MarketQuote] = None,
     ) -> Dict[str, Any]:
         """
         Make authenticated request to Kalshi API with retry logic.
@@ -333,6 +336,14 @@ class KalshiClient(TradingLoggerMixin):
             await asyncio.sleep(0.2)
             if mutating and run_blocks_write():
                 raise KalshiOrderBlocked("Bot mode changed before dispatch")
+            try:
+                self.logger.debug(
+                    "Preparing API request", method=method, has_auth=require_auth, attempt=attempt + 1
+                )
+            except Exception:
+                if order_create:
+                    raise KalshiOrderBlocked("Request preparation failed") from None
+                raise KalshiAPIError("Request preparation failed") from None
             # A retry is a new read. Sign the original path again after the
             # wait, keeping query parameters out of the signed bytes.
             if require_auth:
@@ -344,14 +355,16 @@ class KalshiClient(TradingLoggerMixin):
                 })
             if mutating and run_blocks_write():
                 raise KalshiOrderBlocked("Bot mode changed before dispatch")
+            # Keep this check after the rate limit and signing work, outside
+            # ambiguous-response recovery. No create request has left yet.
+            if guarded_quote is not None and (
+                not order_create
+                or type(guarded_quote) is not MarketQuote
+                or guarded_quote.ticker != json_data["ticker"]
+                or not guarded_quote.current()
+            ):
+                raise KalshiOrderBlocked("MARKET_STALE")
             try:
-                self.logger.debug(
-                    "Making API request",
-                    method=method,
-                    has_auth=require_auth,
-                    attempt=attempt + 1
-                )
-                
                 response = await self.client.request(
                     method=method,
                     url=url,
@@ -634,7 +647,9 @@ class KalshiClient(TradingLoggerMixin):
         type_: str = "market",
         yes_price: Optional[int] = None,
         no_price: Optional[int] = None,
-        expiration_ts: Optional[int] = None
+        expiration_ts: Optional[int] = None,
+        *,
+        guarded_quote: Optional[MarketQuote] = None,
     ) -> Dict[str, Any]:
         """
         Place a trading order.
@@ -649,6 +664,7 @@ class KalshiClient(TradingLoggerMixin):
             yes_price: Yes price in cents (for limit orders)
             no_price: No price in cents (for limit orders)
             expiration_ts: Order expiration timestamp
+            guarded_quote: Local quote check for the guarded helpers. Never serialized.
         
         Returns:
             Order response
@@ -734,9 +750,10 @@ class KalshiClient(TradingLoggerMixin):
             )
         # ----------------------------------------------------------------------
 
+        opts = {"guarded_quote": guarded_quote} if guarded_quote is not None else {}
         resp = await self._make_authenticated_request(
             "POST", "/trade-api/v2/portfolio/events/orders", json_data=payload,
-            ambiguous_order_create=True,
+            ambiguous_order_create=True, **opts,
         )
         # Backward-compat: legacy callers read resp["order"]["order_id"]. The v2
         # response is flat ({order_id, fill_count, ...}), so expose it both ways.

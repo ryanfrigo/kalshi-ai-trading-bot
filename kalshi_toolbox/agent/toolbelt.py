@@ -28,7 +28,7 @@ from kalshi_toolbox.utils.balances import (
     amount_cents, balance_cents, fixed_amount, fixed_count, signed_count,
 )
 from kalshi_toolbox.utils.fees import affordable_contracts
-from kalshi_toolbox.utils.market_quote import fetch_active_quote
+from kalshi_toolbox.utils.market_quote import MarketQuote, fetch_active_quote
 from kalshi_toolbox.utils.exposure import holding_cost, matches_market, position_for, resting_cost, resting_terms
 from kalshi_toolbox.utils.order_evidence import position_size
 from kalshi_toolbox.utils.records import RecordError
@@ -118,7 +118,8 @@ def _acknowledged_order(resp: dict, request: dict) -> tuple[str, float | None]:
 
 
 async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
-                            decision: dict, result: dict, *, policy_check=None) -> dict:
+                            decision: dict, result: dict, *, quote: MarketQuote | None,
+                            policy_check=None) -> dict:
     """Persist intent before one dispatch. Cancellation deliberately leaves it pending."""
     coid = request["client_order_id"]
     try:
@@ -136,7 +137,13 @@ async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
 
     unknown = dict(result, ok=False, reason="outcome_unknown", client_order_id=coid, journaled=True)
     try:
-        response = await client.place_order(**request)
+        # Reserving the journal may have waited for another local writer.
+        opts = {}
+        if quote is not None:
+            if quote.ticker != request["ticker"] or not quote.current():
+                raise KalshiOrderBlocked("MARKET_STALE")
+            opts["guarded_quote"] = quote
+        response = await client.place_order(**request, **opts)
     except Exception as exc:
         if not order_definitely_rejected(exc):
             return unknown
@@ -146,7 +153,8 @@ async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
             return unknown
         if isinstance(exc, KalshiOrderBlocked):
             # Keep the typed risk veto without exposing a private halt note or balance.
-            codes = ("RISK_HALT: MANUAL_HALT", "RISK_HALT", "RISK_GATE_UNAVAILABLE", "POSITION_CAP")
+            codes = ("RISK_HALT: MANUAL_HALT", "RISK_HALT", "RISK_GATE_UNAVAILABLE",
+                     "POSITION_CAP", "MARKET_STALE")
             code = next((c for c in codes if str(exc).startswith(c)), "ORDER_BLOCKED")
             raise KalshiOrderBlocked(code) from None
         return dict(unknown, reason="order_rejected")
@@ -488,7 +496,7 @@ async def place_guarded_order(
         method=method, policy_note=policy_note,
     )
     return await _submit_journaled(
-        kalshi_client, journal, kwargs, record, result, policy_check=policy_check
+        kalshi_client, journal, kwargs, record, result, quote=quote, policy_check=policy_check
     )
 
 
@@ -591,4 +599,4 @@ async def close_position(
         ticker=ticker, side=side, count=n, price=price_cents / 100.0, action="sell",
         rationale=rationale, submission_route=submission_route,
     )
-    return await _submit_journaled(kalshi_client, journal, kwargs, record, result)
+    return await _submit_journaled(kalshi_client, journal, kwargs, record, result, quote=quote)

@@ -16,6 +16,66 @@ def no_wait(monkeypatch):
     monkeypatch.setattr(kc.KalshiClient, "_sign_request", lambda self, *args: "mock")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["wrong_ticker", "untyped", "slow_log"])
+async def test_local_market_guard_precedes_transport_and_recovery(case, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from kalshi_toolbox.utils import market_quote
+    from tests.market_fixtures import active_market
+    from tests.test_order_post_retry import BODY, POST_PATH
+
+    tick = 5.0
+    monkeypatch.setattr(market_quote, "time", SimpleNamespace(monotonic=lambda: tick))
+    ticker = "OTHER" if case == "wrong_ticker" else BODY["ticker"]
+    check = market_quote.active_quote(active_market(ticker), ticker)
+    calls = []
+
+    def record(req):
+        calls.append(req.method)
+        return httpx.Response(400)
+
+    def delay(*args, **kwargs):
+        nonlocal tick
+        if case == "slow_log":
+            tick += market_quote.FRESH_SECONDS + 1
+
+    client = _client(record)
+    client.logger = Mock(debug=delay)
+    try:
+        with pytest.raises(kc.KalshiOrderBlocked, match="MARKET_STALE"):
+            await client._make_authenticated_request(
+                "POST", POST_PATH, json_data=BODY.copy(),
+                guarded_quote={} if case == "untyped" else check,
+            )
+    finally:
+        await client.close()
+    assert calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["GET", "POST"])
+async def test_failed_preparation_never_triggers_a_retry_or_history_search(method):
+    from unittest.mock import Mock
+
+    from tests.test_order_post_retry import BODY, POST_PATH
+
+    calls = []
+    client = _client(lambda req: calls.append(req.method))
+    client.logger = Mock()
+    client.logger.debug.side_effect = RuntimeError("private exception")
+    expected = kc.KalshiOrderBlocked if method == "POST" else kc.KalshiAPIError
+    try:
+        with pytest.raises(expected, match="^Request preparation failed$"):
+            await client._make_authenticated_request(
+                method, POST_PATH, json_data=BODY.copy() if method == "POST" else None
+            )
+    finally:
+        await client.close()
+    assert not calls
+
+
 @pytest.mark.parametrize(
     "path, payload",
     [

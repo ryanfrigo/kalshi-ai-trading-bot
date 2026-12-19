@@ -53,6 +53,7 @@ def _size(row: dict, name: str, opposite: str) -> Decimal:
 
 @dataclass(frozen=True)
 class MarketQuote:
+    ticker: str
     yes_bid: Decimal
     yes_ask: Decimal
     no_bid: Decimal
@@ -118,6 +119,7 @@ def active_quote(row: dict, ticker: str, *, started: float | None = None) -> Mar
     if yb >= ya or math.add(yb, na) != 1 or math.add(ya, nb) != 1 or min(ya, na) >= Decimal("0.99"):
         raise ValueError("Inconsistent or unavailable dollar quotes")
     quote = MarketQuote(
+        ticker,
         yb,
         ya,
         nb,

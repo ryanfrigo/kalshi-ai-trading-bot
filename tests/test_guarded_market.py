@@ -189,6 +189,32 @@ def test_low_host_precision_cannot_hide_a_conflicting_price():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["buy", "sell"])
+async def test_expired_during_journal_lock_never_reaches_client(action, monkeypatch, tmp_path):
+    from kalshi_toolbox.agent.submissions import SubmissionJournal
+    from kalshi_toolbox.clients.kalshi_client import KalshiOrderBlocked
+    from kalshi_toolbox.utils import market_quote
+
+    tick = 0.0
+    monkeypatch.setattr(market_quote, "time", SimpleNamespace(monotonic=lambda: tick))
+    original = SubmissionJournal.reserve
+
+    def reserve(*args, **kwargs):
+        nonlocal tick
+        original(*args, **kwargs)
+        tick += market_quote.FRESH_SECONDS + 1
+
+    monkeypatch.setattr(SubmissionJournal, "reserve", reserve)
+    client = fake({"market": active_market()})
+    with pytest.raises(KalshiOrderBlocked, match="MARKET_STALE"):
+        await request(client, tmp_path, action)
+    client.place_order.assert_not_awaited()
+    rows = SubmissionJournal.snapshot(str(tmp_path / "decisions.jsonl")).before
+    assert len(rows) == 1 and rows[0]["status"] == "rejected"
+    assert "guarded_quote" not in rows[0] and "quoted_at" not in rows[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["buy", "sell"])
 async def test_simulation_route_cannot_mislabel_an_actual_client(action, tmp_path):
     client = fake({"market": active_market()})
     args = dict(
