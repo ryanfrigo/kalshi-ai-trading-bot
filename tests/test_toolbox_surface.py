@@ -128,9 +128,12 @@ def test_readme_cli_commands_exist():
     commands = set(sub.choices)
     named = set(re.findall(r"python cli\.py ([a-z-]+)", readme))
     assert named and named <= commands, named - commands
-    table = set(re.findall(r"`([a-z-]+)`", readme.split("## Use it from the command line")[1]
-                           .split("## Use it from an agent")[0]))
-    assert commands <= table | named, commands - (table | named)
+    section = readme.split("## Use it from the command line")[1].split("## Use it from an agent")[0]
+    # Every command needs its own entry in the first column, even when a
+    # quickstart or another row also mentions it in an example.
+    cells = re.findall(r"^\| ([^|]+) \|", section, re.MULTILINE)
+    table = {name for cell in cells for name in re.findall(r"`([a-z-]+)`", cell)}
+    assert commands == table
 
 
 def test_readme_paths_exist():

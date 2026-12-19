@@ -113,6 +113,7 @@ pip install -e ".[dev,mcp]"
 python cli.py self-test
 python cli.py demo --quiet --html
 python cli.py attribution --demo --html
+python cli.py depth --demo --html
 ```
 
 The rest of this page writes commands as `python cli.py ...`; with the installer, type `~/kalshi-ai-trading-bot/bot ...`.
@@ -183,11 +184,13 @@ Seven runnable scripts live in [`examples/`](examples/):
 
 | Command | What it does |
 |---|---|
+| `self-test` | Check the local installation and bundled examples without keys. Use `--json` for a short diagnostic |
 | `setup` | Configure local keys and test account access with a read-only request |
 | `health` | Check keys, API connection, database |
 | `checkup` | Read account and local risk state. Print review flags without balances, tickers or IDs |
 | `attribution` | [Check shared-account fills by order ID](docs/STRATEGY_REVIEW.md#review-a-shared-account). Try `python cli.py attribution --demo --html` offline |
 | `quote` | Estimate break-even probability and payoff after fees and extra costs, offline |
+| `depth` | [Explore partial fills and fee rounding](docs/DEPTH.md) offline with `python cli.py depth --demo --html` |
 | `equity` | [Check an offline portfolio ledger](docs/STRATEGY_REVIEW.md#reconcile-a-portfolio-offline). Try `python cli.py equity --demo` without keys |
 | `status`, `brief` | Balance and positions; `brief` adds the governor verdict as JSON |
 | `trade`, `close` | One guarded order, or one guarded exit |
