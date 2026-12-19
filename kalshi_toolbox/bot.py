@@ -32,7 +32,7 @@ from kalshi_toolbox.utils.database import DatabaseManager
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
 from kalshi_toolbox.clients.xai_client import XAIClient
 from kalshi_toolbox.config.settings import settings
-from kalshi_toolbox.config.trading_mode import trading_scope
+from kalshi_toolbox.config.trading_mode import entry_mode, trading_scope
 
 from kalshi_toolbox.strategies.unified_trading_system import run_unified_trading_system, TradingSystemConfig
 
@@ -202,8 +202,15 @@ class TradingBot:
         
         while not self.shutdown_event.is_set():
             try:
+                if entry_mode() is None:
+                    self.logger.error("Trading cycles stopped. Review outstanding requests.")
+                    return
                 # Check daily AI cost limits before starting cycle
-                if not await self._check_daily_ai_limits():
+                budget_available = await self._check_daily_ai_limits()
+                if entry_mode() is None:
+                    self.logger.error("Trading cycles stopped during the budget check.")
+                    return
+                if not budget_available:
                     # Sleep until next day if limits reached
                     await self._sleep_until_next_day()
                     continue

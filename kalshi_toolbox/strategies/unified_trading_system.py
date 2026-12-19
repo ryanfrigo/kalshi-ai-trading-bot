@@ -348,6 +348,9 @@ class UnifiedAdvancedTradingSystem:
                 return results
             
             for market_id, allocation_fraction in allocation.allocations.items():
+                if entry_mode() is not live_mode:
+                    self.logger.error("Run stopped. Remaining allocations skipped. Review receipts.")
+                    break
                 try:
                     # Find the corresponding opportunity first to determine intended side
                     opportunity = next((opp for opp in opportunities if opp.market_id == market_id), None)

@@ -126,6 +126,7 @@ class TestIssue9PriceFieldFix(unittest.IsolatedAsyncioTestCase):
         from tests.market_fixtures import active_market, bid_book
 
         self.mock_db_manager.begin_entry.return_value = True
+        self.mock_db_manager.finish_entry.return_value = True
         market = active_market("TEST-MARKET", bid="0.40", ask="0.45")
         self.mock_kalshi_client.get_market.return_value = {"market": market}
         self.mock_kalshi_client.get_orderbook.return_value = bid_book(market)

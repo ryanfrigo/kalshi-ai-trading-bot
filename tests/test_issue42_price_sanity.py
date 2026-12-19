@@ -120,6 +120,7 @@ def _mock_clients(market_prices: dict):
 
     kalshi_mock = Mock()
     db_mock.begin_entry.return_value = True
+    db_mock.finish_entry.return_value = True
     market = active_market("TEST-MARKET", **{k: str(v) for k, v in market_prices.items()})
     kalshi_mock.get_market = AsyncMock(return_value={"market": market})
     kalshi_mock.get_orderbook = AsyncMock(return_value=bid_book(market))

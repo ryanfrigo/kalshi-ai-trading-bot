@@ -26,6 +26,8 @@ If an exchange write has an uncertain response, the example bot revokes writes i
 
 A definite refusal is different from a timeout, conflicting ID, interrupted request or unreadable acknowledgment. Never resend a request just because the connection ended. Verify the exchange record before considering a new run. The in-memory stop ends with that run. SQLite holds survive it. Independent clients outside the run need their own controls.
 
+An interrupted or unconfirmed local write also stops the run. The bot skips remaining allocations and future trading cycles. If you use a custom database adapter, `begin_entry`, `finish_entry`, `begin_exit` and `finish_exit` must return the boolean `True` only after committing. Previously `finish_entry` returned nothing. A successful commit confirms the local record. The receipt itself can still say `review`, which keeps the hold in place.
+
 ## Gross price thresholds
 
 The profit and stop helpers compare a held-side bid to the entry price times one plus the signed threshold. They use the same exact comparison in preview and live modes. At a 40-cent entry and a 20% profit target, a 48-cent bid qualifies. A sell limit below 48 cents could give back part of that gain. The old profit path discounted its floor by 2%. The new limit preserves the triggering bid. Fees can still turn a gross gain into a net loss.

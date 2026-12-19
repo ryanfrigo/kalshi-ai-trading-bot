@@ -1202,8 +1202,8 @@ class DatabaseManager(TradingLoggerMixin):
 
     async def finish_entry(self, position_id: int, client_order_id: str, receipt: EntryReceipt,
                            *, expected: Optional[Position] = None,
-                           limit_cents: Optional[int] = None) -> None:
-        """Commit against the original claim. Changed evidence leaves a pending hold."""
+                           limit_cents: Optional[int] = None) -> bool:
+        """Acknowledge only after commit. Changed evidence leaves a pending hold."""
         if expected is None:
             if receipt.state in ("partial", "filled") or limit_cents is not None:
                 raise ValueError("A fill needs the original entry proposal and limit")
@@ -1243,6 +1243,7 @@ class DatabaseManager(TradingLoggerMixin):
                 if cursor.rowcount != 1:
                     raise RuntimeError("Entry position changed while awaiting confirmation")
             await db.commit()
+            return True
 
     async def void_stale_entry(self, position_id: int) -> bool:
         """A flat snapshot alone cannot resolve an interrupted order submission."""

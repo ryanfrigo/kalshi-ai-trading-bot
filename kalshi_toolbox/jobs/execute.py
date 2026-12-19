@@ -3,15 +3,18 @@ Trade Execution Job
 
 This job takes a position and executes it as a trade.
 """
+import asyncio
 import math
 import uuid
 from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 from fractions import Fraction
-from typing import Optional, Dict
+from typing import Awaitable, Optional, Dict
 
-from kalshi_toolbox.config.trading_mode import entry_mode, run_blocks_write, trading_scope
+from kalshi_toolbox.config.trading_mode import (
+    entry_mode, run_blocks_write, stop_current_run, trading_scope,
+)
 from kalshi_toolbox.utils.database import DatabaseManager, Position, TradeLog
 from kalshi_toolbox.jobs.exit_review import legacy_sale_proceeds, read_exit_order, reconcile_claim
 from kalshi_toolbox.utils.logging_setup import EXIT_READ_ALERT, RESTING_UNVERIFIED, get_trading_logger
@@ -57,6 +60,17 @@ def _entry_candidate(position: Position, *, reserved: bool) -> bool:
     except ValueError:
         return False
     return True
+
+
+async def _record_order_change(write: Awaitable[bool]) -> bool:
+    """A cancelled write might still commit. Require an explicit confirmation."""
+    confirmed = False
+    try:
+        confirmed = await write is True
+        return confirmed
+    finally:
+        if not confirmed:
+            stop_current_run()
 
 
 async def process_candidate(
@@ -128,7 +142,7 @@ async def execute_position(
             submitted = build_order_v2_payload(**request)
             if (run_blocks_write() or not ask.quote.current()
                     or position != snapshot or not _entry_candidate(position, reserved=True)
-                    or await db_manager.begin_entry(snapshot, client_id, cents) is not True):
+                    or not await _record_order_change(db_manager.begin_entry(snapshot, client_id, cents))):
                 logger.warning("Entry has changed or is already claimed. Check receipts.")
                 return False
         except Exception:
@@ -143,18 +157,27 @@ async def execute_position(
                 raise KalshiOrderBlocked("Entry changed or quote expired before dispatch")
             response = await kalshi_client.place_order(**request, guarded_quote=ask.quote)
             receipt = entry_receipt(response, submitted=submitted)
+        except asyncio.CancelledError:
+            stop_current_run()
+            raise
         except Exception as exc:
             receipt = EntryReceipt("rejected" if order_definitely_rejected(exc) else "review")
 
+        if receipt.state == "review":
+            stop_current_run()
         try:
-            await db_manager.finish_entry(
+            if not await _record_order_change(db_manager.finish_entry(
                 snapshot.id, client_id, receipt, expected=snapshot, limit_cents=cents,
-            )
+            )):
+                logger.error("Entry receipt not confirmed. Review the original request.")
+                return False
         except Exception:
+            stop_current_run()
             logger.error("Entry receipt could not be committed. Reconcile before retrying.")
             return False
         if receipt.state in ("partial", "filled"):
             if position != snapshot or not _entry_candidate(position, reserved=True):
+                stop_current_run()
                 logger.error("Fill recorded for the original claim. Reload the changed position.")
                 return False
             position.quantity = float(receipt.fill_count)
@@ -250,7 +273,7 @@ async def place_sell_limit_order(
         submitted = build_order_v2_payload(**request)
         if fixed_count(submitted["count"]) != count:
             return False
-        if run_blocks_write() or await db_manager.begin_exit(snapshot, intent) is not True:
+        if run_blocks_write() or not await _record_order_change(db_manager.begin_exit(snapshot, intent)):
             logger.warning("Exit refused. Position changed or already claimed.")
             return False
     except Exception:
@@ -264,22 +287,29 @@ async def place_sell_limit_order(
             raise KalshiOrderBlocked("Expired before exit dispatch")
         opts = {"guarded_quote": bid.quote} if bid is not None else {}
         response = await kalshi_client.place_order(**request, **opts)
+    except asyncio.CancelledError:
+        stop_current_run()
+        raise
     except Exception as exc:
         if order_definitely_rejected(exc):
             try:
-                await db_manager.finish_exit(pending, intent, ExitReceipt.rejected())
+                if not await _record_order_change(db_manager.finish_exit(pending, intent, ExitReceipt.rejected())):
+                    logger.error("Exit refusal not confirmed. Review the original request.")
             except Exception:
+                stop_current_run()
                 logger.error("Exit refusal could not be recorded. Review the pending request.")
         else:
+            stop_current_run()
             logger.error("Exit acknowledgement uncertain. The original request stays pending.")
         return False
 
     try:
         receipt = direct_exit(response, submitted)
-        if await db_manager.finish_exit(pending, intent, receipt, reason) is not True:
+        if not await _record_order_change(db_manager.finish_exit(pending, intent, receipt, reason)):
             logger.warning("Position changed before exit confirmation. Review the ledger.")
             return False
     except Exception:
+        stop_current_run()
         logger.error("Exit could not be verified or committed. Check the original request.")
         return False
 

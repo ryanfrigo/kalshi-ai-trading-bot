@@ -55,7 +55,7 @@ def _db(positions=()):
     d.get_open_live_positions = AsyncMock(return_value=list(positions))
     d.update_position_to_live = AsyncMock()
     d.begin_entry = AsyncMock(return_value=True)
-    d.finish_entry = AsyncMock()
+    d.finish_entry = AsyncMock(return_value=True)
     d.begin_exit = AsyncMock(return_value=True)
     d.finish_exit = AsyncMock(return_value=True)
     return d
