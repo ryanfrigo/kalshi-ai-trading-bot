@@ -380,11 +380,10 @@ tests/          the suite
 ## Development
 
 ```bash
-pytest -q                          # no credentials needed; live tests are skipped
-black kalshi_toolbox tests
+python -m pytest -q -m "not live"
 ```
 
-Tests marked `live` talk to the real API and stay skipped unless you set `RUN_LIVE_TESTS=1` and pass `-m live`. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Use a clean checkout without keys or account data. Some tests marked `live` can place real orders. The command above excludes them. Read [test safety](SECURITY.md#test-suite-safety) and [contributor setup](CONTRIBUTING.md) before changing exchange code.
 
 ## Troubleshooting
 

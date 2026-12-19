@@ -1,19 +1,12 @@
-#!/usr/bin/env python3
-"""
-Direct Order Placement Test
-Bypasses AI evaluation and directly tests real order placement on Kalshi.
-This ensures we can place REAL orders 100% of the time.
-"""
+"""Direct order integration test. These tests can spend real money."""
+
+if __name__ == "__main__":
+    raise SystemExit("Standalone execution disabled. Use the offline suite for development.")
 
 import asyncio
 import uuid
 import logging
-import sys
-import os
 from datetime import datetime
-
-# Add parent directory to path for imports
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 
@@ -188,10 +181,3 @@ async def test_direct_order_placement():
     
     finally:
         await kalshi_client.close()
-
-if __name__ == "__main__":
-    result = asyncio.run(test_direct_order_placement())
-    if result:
-        print("🎉 DIRECT ORDER TEST PASSED! Real orders are being placed on Kalshi.")
-    else:
-        print("💥 DIRECT ORDER TEST FAILED! Orders are still not being placed properly.") 

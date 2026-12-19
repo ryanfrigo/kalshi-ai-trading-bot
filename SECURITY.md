@@ -11,19 +11,27 @@ unintended order placement, credential exposure, or position oversizing is in sc
 
 ## Handling Your Credentials
 
-- **Never commit** `.env`, `kalshi_private_key`, or any `*.pem` file. They are
-  gitignored, and CI runs a secret scan (gitleaks) on every push — but the scan
-  is a backstop, not a license to be careless.
+- **Never commit** `.env`, `kalshi_private_key`, or any `*.pem` file. Inspect
+  your staged diff before pushing. [CI](.github/workflows/ci.yml) includes a
+  secret scan on pull requests and pushes to main.
 - If a key ever lands in a commit (even one you amended away), **rotate it
   immediately** in your Kalshi account settings. Public git history is forever.
 - Use [Kalshi's demo environment](https://demo.kalshi.co) for development and
   experiments before pointing anything at production.
-- Live orders need an explicit `--live` flag (or `confirm=true` over MCP). Everything
-  defaults to dry-run. Read the execution path and test in demo/paper mode first.
+- Review the exact entry point before using it. CLI flags, MCP permissions and
+  direct client calls have different safeguards. Separate paper work from live
+  credentials and state. A manual position can share the same market as a bot.
 
 ## Test Suite Safety
 
-A plain `pytest` run is safe: tests that touch the real Kalshi API or spend LLM
-credits are marked `live` and skipped unless you explicitly opt in with
-`RUN_LIVE_TESTS=1 pytest -m live`. Some live tests **place real orders** — only
-run them against an account whose losses you accept.
+For development, use a clean environment without credentials and run
+`python -m pytest -q -m "not live"`. Tests marked `live` can **place or cancel
+real orders** or spend model credits. Never use them to check installation.
+
+The preview requires both a literal `RUN_LIVE_TESTS=1` and an explicit
+`-m live` selection in the pytest invocation. Inherited marker expressions,
+broader selections, collection and setup previews leave real tests disabled.
+The [guard](tests/conftest.py) also disables dotenv loading during ordinary
+test collection. The three order integration tests refuse standalone execution.
+Pytest cannot isolate credentials already exported in the shell or protect
+arbitrary scripts. Use only invented inputs in fixtures.

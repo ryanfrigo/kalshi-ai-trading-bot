@@ -1,18 +1,11 @@
-#!/usr/bin/env python3
-"""
-Test Real Order Placement
-Comprehensive test to verify our order placement functionality actually works.
-Based on Kalshi API documentation: https://trading-api.readme.io/reference/createorder-1
-"""
+"""Order placement and synchronization integration tests. These tests can spend real money."""
+
+if __name__ == "__main__":
+    raise SystemExit("Standalone execution disabled. Use the offline suite for development.")
 
 import asyncio
 import uuid
 import logging
-import sys
-import os
-
-# Add parent directory to path for imports
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 
@@ -202,24 +195,3 @@ async def test_database_sync():
     
     finally:
         await kalshi_client.close()
-
-if __name__ == "__main__":
-    async def run_all_tests():
-        logger = logging.getLogger("main")
-        logger.info("🧪 Running order placement and sync tests...")
-        
-        # Test 1: Order placement
-        placement_success = await test_order_placement_flow()
-        
-        # Test 2: Database sync
-        sync_success = await test_database_sync()
-        
-        if placement_success and sync_success:
-            print("🎉 ALL TESTS PASSED! Order placement is working correctly.")
-            return True
-        else:
-            print("💥 TESTS FAILED! Order placement system needs fixing.")
-            return False
-    
-    result = asyncio.run(run_all_tests())
-    exit(0 if result else 1) 

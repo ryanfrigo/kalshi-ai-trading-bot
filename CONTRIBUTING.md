@@ -13,16 +13,16 @@ A new strategy is welcome as an example if it is small, uses the guarded order p
 
 ## Setup
 
+Start in a clean checkout of the branch you are reviewing. For this preview, follow the [preview checkout instructions](README.md#try-this-preview). Leave credentials and private files out of the checkout and environment.
+
 ```bash
-git clone https://github.com/<you>/kalshi-ai-trading-bot.git
-cd kalshi-ai-trading-bot
 python3.12 -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev,mcp]"
+python -m pip install -e ".[dev,mcp]"
 kalshi-bot self-test
-pytest -q
+python -m pytest -q -m "not live"
 ```
 
-The suite needs no credentials. Tests marked `live` reach the real Kalshi API and some place orders; they stay skipped unless you set `RUN_LIVE_TESTS=1` and pass `-m live`. Don't run them on an account you can't afford to lose money in.
+The offline suite needs no credentials. Tests marked `live` can spend money. Keep them out of routine development and CI. The [test safety checks](tests/test_live_opt_in.py) exercise opt-in behavior in an isolated dummy project. See [the safety policy](SECURITY.md#test-suite-safety).
 
 ## A first contribution
 
@@ -34,7 +34,7 @@ The [tour](docs/TOUR.md#updating-the-exercises) bundles three fictional exercise
 
 1. One change per pull request. Keep the diff small.
 2. Add or update a test. For a bug, the test should fail on `main`.
-3. Run `pytest -q` and `black kalshi_toolbox tests` (line length 100) before you push.
+3. Run the offline suite above. Format the Python files you changed with Black (line length 100). Keep unrelated formatting out of the patch.
 4. Never commit keys, `.env`, account data or anything under `data/`.
 5. Anything that can place an order must default to a dry run and go through `KalshiClient.place_order`, so the risk governor sees it. `tests/test_paper_live_boundary.py` lists every order call site; a new one fails that test until it is reviewed.
 6. Use conventional commit prefixes: `feat:`, `fix:`, `docs:`, `test:`, `refactor:`.

@@ -1,17 +1,11 @@
-#!/usr/bin/env python3
-"""
-Test Immediate Trading Fix
-Verify our fix for immediate trading actually places real orders on Kalshi.
-"""
+"""Immediate execution integration test. These tests can spend real money."""
+
+if __name__ == "__main__":
+    raise SystemExit("Standalone execution disabled. Use the offline suite for development.")
 
 import asyncio
 import logging
-import sys
-import os
 from datetime import datetime
-
-# Add parent directory to path for imports
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 
@@ -169,10 +163,3 @@ async def test_immediate_trading_fix():
     
     finally:
         await kalshi_client.close()
-
-if __name__ == "__main__":
-    result = asyncio.run(test_immediate_trading_fix())
-    if result:
-        print("🎉 IMMEDIATE TRADING FIX SUCCESSFUL! Real orders are being placed.")
-    else:
-        print("💥 IMMEDIATE TRADING FIX FAILED! Orders still not being placed properly.") 

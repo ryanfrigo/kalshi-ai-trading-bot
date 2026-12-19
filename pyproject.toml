@@ -96,5 +96,5 @@ ignore_missing_imports = true
 asyncio_mode = "auto"
 testpaths = ["tests"]
 markers = [
-    "live: hits the real Kalshi API and may place REAL orders / spend LLM credits; skipped unless RUN_LIVE_TESTS=1 (see tests/conftest.py)",
+    "live: real exchange orders or model charges possible. Requires both explicit opt-ins (see tests/conftest.py).",
 ]
