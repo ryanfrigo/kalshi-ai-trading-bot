@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from kalshi_toolbox.agent.journal import compatible_with_account, is_rejection
-from kalshi_toolbox.utils.balances import fixed_count
+from kalshi_toolbox.utils.balances import exact_amounts, fixed_count
 from kalshi_toolbox.utils.order_evidence import (
     direction as _direction,
     identifier as _identifier,
@@ -60,6 +60,7 @@ def _fill(row: dict) -> _Fill:
     return _Fill(_identifier(row["order_id"]), ticker, exchange, _direction(row), qty)
 
 
+@exact_amounts()
 def _classify(parts: list[_Fill], decisions: list[dict], manual: bool) -> str:
     first = parts[0]
     if len({(p.ticker, p.exchange, p.direction) for p in parts}) != 1 or len(decisions) > 1:

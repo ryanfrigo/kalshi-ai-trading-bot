@@ -258,8 +258,12 @@ For an individual [REST market](https://docs.kalshi.com/api-reference/market/get
 The journal compares every new claim, including a single buy, with the settled position. It requires distinct order IDs, resolved buys on the held side, matching contract quantities and matching total entry cost. The comparison allows a billionth of a dollar for floating-point noise in historical averages. An extra purchase, partial close, price improvement missing from the journal, pending request, conflicting sale or two-sided settlement can prevent allocation. Check the original receipts. Keep a copy of the journal before any repair.
 
 - `position_match` means one buy accounts for the position by those checks. A matching total alone cannot prove who traded. Review all fills, including earlier sales and replacement orders, before making strategy claims.
-- `allocated_settlement` estimates each buy’s proceeds by quantity. The last buy receives the rounding remainder so the total agrees with the settlement. Multiple rows for the same event are correlated.
+- `allocated_settlement` estimates each buy’s proceeds by quantity after subtracting that buy's entry cost. Multiple rows for the same event are correlated.
 - `unassigned_settlements` in `learnings` and `improve` counts binary markets with journal buys still awaiting attribution. The policy can retain an unassigned settlement once as account evidence without the strategy forecast or method. A hypothetical hold on the opposite side cannot count as realized strategy P&L.
+
+**How rounding works.** For new outcomes, the reviewer checks the binary payout, cost, fees and net amount together. It uses exact receipt costs for guarded buys. Each order's estimate rounds down to a millionth of a dollar, including for losses. Leftover millionths go to the largest fractional remainders, with ascending order ID breaking ties. This keeps every order's estimate stable when the file is reordered. In a fictional $1.26 net settlement, two entries may now receive $0.686667 and $0.573333. Those are estimates of the split. The statement establishes only the total.
+
+Earlier versions rounded estimates to four places and assigned the accumulated difference to the final row. Existing outcomes are preserved. Review prior allocations separately before comparing periods. See the [permutation, small-loss and randomized checks](../tests/test_settlement_allocation.py).
 
 Existing saved outcomes remain in historical summaries. Recheck them separately, especially those from earlier versions. Identical aggregate costs and quantities can hide offsetting trades. The order-source check is a separate diagnostic and never changes the journal or grants permission to execute.
 

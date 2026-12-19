@@ -26,12 +26,13 @@ from __future__ import annotations
 
 import json
 from collections import Counter, defaultdict
-from decimal import Decimal
+from fractions import Fraction
 from typing import Any, Dict, List, Tuple
 
 from kalshi_toolbox.agent.journal import compatible_with_account, is_pending
 from kalshi_toolbox.agent.order_terms import verify_saved_terms
 from kalshi_toolbox.agent.settle import settlement_pnl, verify_settlement_scope
+from kalshi_toolbox.agent.settlement_math import estimated_cost, split_cash
 
 from kalshi_toolbox.risk.risk_governor import runtime_file
 from kalshi_toolbox.utils.balances import fixed_count
@@ -106,19 +107,10 @@ def _allocate_position(records: list[dict], settlement: dict, occurrences: Count
     """Split one settlement only when journal buys explain its size and cost.
 
     The exchange reports position-level dollars. Attribute entry cost to each
-    distinct buy and split net proceeds by quantity. Keep the rounding residual
-    on the last record. This is an estimate of per-order fees. Any ambiguity
-    leaves the position for settlement-only reporting and manual reconciliation.
+    distinct buy and split net proceeds by quantity. Per-order fees are
+    estimates. A discrepancy leaves the position for separate review.
     """
-    if (settlement.get("mixed_sides") or settlement.get("result") not in ("yes", "no")
-            or settlement.get("held_side") not in ("yes", "no")):
-        return {}
     try:
-        count = fixed_count(str(settlement["count"]))
-        cost = Decimal(str(settlement["cost"]))
-        pnl = Decimal(str(settlement["pnl"]))
-        if not all(x.is_finite() for x in (count, cost, pnl)) or count <= 0 or cost <= 0:
-            return {}
         lots = {}
         for row in records:
             require_primary(row)
@@ -129,27 +121,12 @@ def _allocate_position(records: list[dict], settlement: dict, occurrences: Count
                     or row.get("outcome") or is_pending(row) or row.get("action") != "buy"
                     or not compatible_with_account(row) or row["side"] != settlement["held_side"]):
                 return {}
-            verify_saved_terms(row)
-            qty, price = fixed_count(str(row["count"])), Decimal(str(row["price"]))
-            if not price.is_finite() or qty <= 0 or not 0 < price < 1:
+            cost = verify_saved_terms(row)
+            qty = Fraction(fixed_count(str(row["count"])))
+            if qty <= 0:
                 return {}
-            lots[oid] = (qty, qty * price)
-        # Historical journals stored averages as floats. Allow a binary rounding
-        # residual well below the smallest exchange dollar unit (one microdollar).
-        entry_cost = sum(c for _, c in lots.values())
-        if sum(q for q, _ in lots.values()) != count or abs(entry_cost - cost) > Decimal("1e-9"):
-            return {}
-        # Carry the exchange total at full precision to the last lot, including
-        # the common single-entry case. Split estimates alone use four places.
-        remaining = pnl
-        parts = {}
-        for oid, (qty, entry) in lots.items():
-            part = round((cost + pnl) * qty / count - entry, 4)
-            if len(parts) + 1 == len(lots):
-                part = remaining
-            parts[oid] = float(part)
-            remaining -= part
-        return parts
+            lots[oid] = (qty, estimated_cost(row, qty) if cost is None else cost)
+        return split_cash(settlement, lots)
     except (KeyError, TypeError, ArithmeticError, ValueError, OSError):
         return {}
 

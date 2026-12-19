@@ -392,7 +392,10 @@ def test_different_entry_costs_and_rounding_reconcile_to_exact_total():
     buys = [_buy("KXA-1", oid="a", count=1, price=0.3), _buy("KXA-1", oid="b", count=2, price=0.7)]
     records, newly = reconcile_outcomes(buys, [s])
     assert newly == 2
-    assert [r["outcome"]["pnl"] for r in records] == [0.6867, 0.5733]
+    # New estimates keep six decimal places. The older four-place presentation still agrees.
+    shares = [r["outcome"]["pnl"] for r in records]
+    assert shares == [0.686667, 0.573333]
+    assert [round(value, 4) for value in shares] == [0.6867, 0.5733]
     assert all(r["outcome"]["pnl_source"] == "allocated_settlement" for r in records)
     assert edge_breakdown(records)["by_category"]["KXA"]["pnl"] == s["pnl"]
     assert reconcile_outcomes(records, [s]) == (records, 0)

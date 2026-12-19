@@ -166,11 +166,12 @@ def apply_terminal(rec: dict, order: dict, *, pending: bool) -> tuple[dict, Deci
     return updated, filled
 
 
-def verify_saved_terms(rec: dict) -> None:
+def verify_saved_terms(rec: dict) -> Fraction | None:
     """Require a terminal receipt for a guarded order before attributing a result.
 
     Older journals lack order_type and retain the legacy quantity/cost test.
-    Rechecking a stored copy detects inconsistencies, not forged evidence.
+    Return the original execution cost for guarded purchases. Rechecking
+    a stored copy can detect inconsistencies but cannot prove authorship.
     """
     receipt = rec.get("terminal_receipt")
     if "order_type" not in rec:
@@ -182,3 +183,8 @@ def verify_saved_terms(rec: dict) -> None:
     _, filled = apply_terminal(rec, receipt, pending=False)
     if not filled:
         raise ValueError("Guarded order did not fill")
+    if rec["action"] == "buy":
+        return Fraction(fixed_amount(receipt["taker_fill_cost_dollars"])) + Fraction(
+            fixed_amount(receipt["maker_fill_cost_dollars"])
+        )
+    return None
