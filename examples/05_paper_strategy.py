@@ -36,7 +36,7 @@ async def main() -> None:
     client = KalshiClient()
     try:
         market = (await client.get_market(args.ticker))["market"]
-        book = best_book(await client.get_orderbook(args.ticker, depth=10))
+        book = best_book(await client.get_orderbook(args.ticker, depth=10), ticker=args.ticker)
     finally:
         await client.close()
 
@@ -49,7 +49,7 @@ async def main() -> None:
             print(f"  {side.upper()}: no ask on the book")
             continue
         edge = net_edge(p_win, ask, args.count)
-        print(f"  {side.upper()}: net edge {edge:+.3f} per contract at {ask:.2f}")
+        print(f"  {side.upper()}: net edge {edge:+.4f} per contract at {ask:.4f}")
         if edge >= args.min_edge:
             signal_id = log_signal(
                 market_id=args.ticker,

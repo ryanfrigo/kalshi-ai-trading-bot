@@ -147,7 +147,7 @@ from kalshi_toolbox import KalshiClient, best_book, place_guarded_order, taker_f
 async def main():
     client = KalshiClient()
     try:
-        book = best_book(await client.get_orderbook("SOME-TICKER", depth=10))
+        book = best_book(await client.get_orderbook("SOME-TICKER", depth=10), ticker="SOME-TICKER")
         print(book["yes_ask"], book["no_ask"])
         print(taker_fee(count=10, price=0.65))     # 0.16: dollars for the whole order
 
@@ -354,7 +354,7 @@ For account issues, `python cli.py health` reads your configuration, contacts Ka
 
 `get_markets` also returns multi-leg combo tickers (`KXMVE...`). To list single markets, page through `get_events(with_nested_markets=True)`.
 
-Snapshot prices on market objects can be stale. Price off the order book (`best_book`) before you act.
+`best_book` preserves sub-cent prices from the [fixed-point book](https://docs.kalshi.com/api-reference/market/get-market-orderbook). It requires both bid arrays in ascending price order. Each price and positive quantity must be a fixed-point string. An empty side supplies no opposite ask, even on a successful request. A missing side, mixed formats, duplicate levels, locked or crossed book or contradictory ticker raises `ValueError`. The optional `ticker` checks any supplied identifiers. An anonymous response cannot prove market identity. Depth counts price levels. Verify size, market status and freshness separately. The guarded order example still requires whole-cent limits.
 
 ## Disclaimer
 

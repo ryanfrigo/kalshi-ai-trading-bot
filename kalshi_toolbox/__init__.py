@@ -18,7 +18,7 @@ _EXPORTS = {
     "place_guarded_order": "kalshi_toolbox.agent.toolbelt",
     "close_position": "kalshi_toolbox.agent.toolbelt",
     "edge_report": "kalshi_toolbox.agent.edge",
-    "best_book": "kalshi_toolbox.data.scan",
+    "best_book": "kalshi_toolbox.utils.orderbook",
     "taker_fee": "kalshi_toolbox.utils.fees",
 }
 

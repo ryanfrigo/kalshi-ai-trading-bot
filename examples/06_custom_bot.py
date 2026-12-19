@@ -58,7 +58,7 @@ async def cycle(client: KalshiClient, watchlist: dict, live: bool) -> None:
         if ticker in busy:
             print(f"  {ticker}: already held or resting, skip")
             continue
-        book = best_book(await client.get_orderbook(ticker, depth=10))
+        book = best_book(await client.get_orderbook(ticker, depth=10), ticker=ticker)
         order = decide(ticker, book, prob)
         if order is None:
             print(f"  {ticker}: pass (YES ask {book['yes_ask']}, NO ask {book['no_ask']})")
@@ -69,7 +69,7 @@ async def cycle(client: KalshiClient, watchlist: dict, live: bool) -> None:
                                                         and not result.get("journaled")):
             raise SystemExit("Reconcile the request with the exchange before restarting.")
         outcome = "ok" if result.get("ok") else f"refused: {result.get('reason')}"
-        print(f"  {ticker}: {order['side'].upper()} {result.get('count', 0)} at {order['price']:.2f} "
+        print(f"  {ticker}: {order['side'].upper()} {result.get('count', 0)} at {order['price']:.4f} "
               f"({'LIVE' if live else 'dry run'}) -> {outcome}")
 
 

@@ -27,7 +27,7 @@ async def main() -> None:
             ticker = markets[0]["ticker"]
 
         market = (await client.get_market(ticker))["market"]
-        book = best_book(await client.get_orderbook(ticker, depth=10))
+        book = best_book(await client.get_orderbook(ticker, depth=10), ticker=ticker)
         print(f"{ticker}: {market.get('title', '')}")
         print(f"  status      {market.get('status')}")
         print(f"  closes      {market.get('close_time')}")

@@ -29,10 +29,9 @@ import argparse
 import asyncio
 import json
 import re
-import sys
 from datetime import datetime, timezone
 
-from kalshi_toolbox.clients.kalshi_client import KalshiClient
+from kalshi_toolbox.utils.orderbook import best_book
 
 # numeric-distribution buckets = the loser category (real continuous distribution; a
 # "narrow bucket" can quietly carry 10-20%). Exclude from the longshot-NO hunt.
@@ -56,23 +55,6 @@ def _days_to(close, now):
         return round((dt - now).total_seconds() / 86400, 1)
     except Exception:
         return None
-
-
-def best_book(ob):
-    """Parse orderbook_fp into best executable yes/no prices ($)."""
-    o = ob.get("orderbook_fp", {}) or {}
-    yes = [(_f(p), _f(s)) for p, s in (o.get("yes_dollars") or [])]
-    no = [(_f(p), _f(s)) for p, s in (o.get("no_dollars") or [])]
-    yb = max((p for p, _s in yes), default=None)  # best yes bid
-    nb = max((p for p, _s in no), default=None)    # best no bid
-    return {
-        "yes_ask": round(1 - nb, 2) if nb is not None else None,
-        "yes_bid": yb,
-        "no_ask": round(1 - yb, 2) if yb is not None else None,
-        "no_bid": nb,
-        "depth_yes": len(yes),
-        "depth_no": len(no),
-    }
 
 
 async def fetch_events(client, max_pages=160):
@@ -131,13 +113,15 @@ def scan(events, now):
 async def enrich(client, rows):
     """Attach live executable book prices to each candidate row."""
     for r in rows:
+        for key in ("yes_ask", "yes_bid", "no_ask", "no_bid", "book_err"):
+            r.pop(key, None)
         try:
             ob = await client.get_orderbook(r["ticker"], depth=10)
-            b = best_book(ob)
+            b = best_book(ob, ticker=r["ticker"])
             r["yes_ask"], r["no_ask"] = b["yes_ask"], b["no_ask"]
             r["yes_bid"], r["no_bid"] = b["yes_bid"], b["no_bid"]
-        except Exception as ex:  # noqa: BLE001
-            r["book_err"] = str(ex)[:60]
+        except Exception:
+            r["book_err"] = "unavailable"
         await asyncio.sleep(0.04)
     return rows
 
@@ -145,8 +129,10 @@ async def enrich(client, rows):
 def _print(title, rows, books):
     print(f"\n=== {title} (n={len(rows)}) ===")
     for r in rows:
-        if books and r.get("no_ask") is not None:
-            px = f"live YES_ask={r['yes_ask']:.2f} NO_ask={r['no_ask']:.2f}"
+        if books:
+            asks = ["unavailable" if r.get(key) is None else f"{r[key]:.4f}"
+                    for key in ("yes_ask", "no_ask")]
+            px = f"book YES_ask={asks[0]} NO_ask={asks[1]}"
         else:
             px = f"snap YES_ask={r['snap_yes_ask']:.2f} NO_ask={r['snap_no_ask']:.2f}"
         print(f"  {r['ticker']:<40} {px}  vol24={r['vol24']:>9} dtc={r['dtc']}  [{r['cat']}]")
@@ -154,6 +140,8 @@ def _print(title, rows, books):
 
 
 async def main():
+    from kalshi_toolbox.clients.kalshi_client import KalshiClient
+
     ap = argparse.ArgumentParser(description="Broad Kalshi candidate scanner")
     ap.add_argument("--top", type=int, default=25, help="how many of each bucket to live-price")
     ap.add_argument("--no-books", action="store_true", help="skip live orderbook enrichment")
