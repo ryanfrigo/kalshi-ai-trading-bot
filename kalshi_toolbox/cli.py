@@ -1590,15 +1590,10 @@ def _best_bid_cents(book_resp: dict, side: str) -> int | None:
 
 
 def cmd_close_all(args: argparse.Namespace) -> None:
-    """Place sell orders to close every open position on Kalshi.
+    """Owner-controlled preview or best-effort reduce-only IOC exits.
 
-    Use this AFTER stopping the bot (Ctrl-C). It queries Kalshi directly
-    rather than the local DB, so it works even if local state is stale.
-    Each position gets a limit sell at the current best bid for its side
-    — marketable, but no guaranteed fill if the book is thin.
-
-    Exits 1 if the positions can't be read, or any position wasn't sold: a
-    stop that silently left something open is worse than one that says so.
+    Scope includes manual positions. An exact order receipt describes this
+    request only. Verify residual positions and resting orders separately.
     """
     import uuid
 
@@ -1612,7 +1607,8 @@ def cmd_close_all(args: argparse.Namespace) -> None:
     if not live_mode:
         print("  DRY RUN — no orders will be sent. Pass --live to actually sell.")
     print()
-    print("  WARNING: this places sell orders at the current best bid.")
+    print("  Each sale uses a reduce-only immediate-or-cancel limit.")
+    print("  Do not use on mixed accounts. This cannot identify position ownership.")
     print("  You may realize a loss on positions trading below entry.")
     print("  Stop the bot first (Ctrl-C) before running this command.")
     print()
@@ -1625,8 +1621,11 @@ def cmd_close_all(args: argparse.Namespace) -> None:
 
     async def _close() -> int:
         """Returns how many positions it could not sell or could not read."""
-        from kalshi_toolbox.clients.kalshi_client import KalshiClient
-        from kalshi_toolbox.jobs.execute import _filled_count, _order_outcome, _sellable_contracts
+        from kalshi_toolbox.clients.kalshi_client import (
+            KalshiClient, KalshiOrderBlocked, build_order_v2_payload, order_definitely_rejected,
+        )
+        from kalshi_toolbox.jobs.execute import _order_outcome, _sellable_contracts
+        from kalshi_toolbox.utils.exit_receipts import direct_exit
         from kalshi_toolbox.utils.pagination import fetch_all_pages
         client = KalshiClient()
         rows: list = []
@@ -1640,6 +1639,7 @@ def cmd_close_all(args: argparse.Namespace) -> None:
             return resp
 
         try:
+            receipts: set[str] = set()
             placed = 0
             failed = 0
             market_positions = []
@@ -1721,6 +1721,7 @@ def cmd_close_all(args: argparse.Namespace) -> None:
                     "action": "sell",
                     "count": quantity,
                     "type_": "limit",
+                    "reduce_only": True,
                 }
                 if side == "yes":
                     order_params["yes_price"] = best_bid_cents
@@ -1728,25 +1729,44 @@ def cmd_close_all(args: argparse.Namespace) -> None:
                     order_params["no_price"] = best_bid_cents
 
                 try:
-                    resp = await client.place_order(**order_params)
-                    order = resp.get("order") if isinstance(resp, dict) else None
-                    if not isinstance(order, dict) or not order.get("order_id"):
-                        print(f"  ❌ {ticker}: unexpected response. Verify the order on Kalshi.")
-                        failed += 1
-                    elif resp.get("reduce_only_ioc") and _filled_count(order) != quantity:
-                        print(f"  ❌ {ticker}: IOC full fill unconfirmed "
-                              f"({_filled_count(order):g} confirmed of {quantity:g}). "
-                              f"Check order_id={order['order_id']} before retrying.")
-                        failed += 1
-                    else:
-                        print(
-                            f"  ✅ {ticker}: sell {quantity} {side.upper()} "
-                            f"@ {best_bid_cents}¢ — order_id={order['order_id']}"
-                        )
-                        placed += 1
-                except Exception as exc:
-                    print(f"  ❌ {ticker}: order failed — {exc}")
+                    sent = build_order_v2_payload(**order_params)
+                except (ValueError, TypeError, OverflowError):
+                    print("  Invalid order terms. No request sent.")
                     failed += 1
+                    continue
+
+                try:
+                    resp = await client.place_order(**order_params)
+                except Exception as exc:
+                    failed += 1
+                    if isinstance(exc, KalshiOrderBlocked):
+                        print("  Risk check blocked dispatch. Further attempts stopped.")
+                        break
+                    if order_definitely_rejected(exc):
+                        print("  Exchange refused the order.")
+                        continue
+                    print("  Order outcome unverified. Further attempts stopped. Check Kalshi.")
+                    break
+
+                try:
+                    receipt = direct_exit(resp, sent)
+                    if receipt.order_id in receipts:
+                        raise ValueError("Repeated receipt")
+                except (ValueError, TypeError, ArithmeticError, KeyError):
+                    print("  Order outcome unverified. Further attempts stopped. Check Kalshi.")
+                    failed += 1
+                    break
+                receipts.add(receipt.order_id)
+                if receipt.filled != Decimal(sent["count"]):
+                    result = "partial fill" if receipt.filled else "no fill"
+                    print(f"  IOC reported {result}. Review remaining inventory.")
+                    failed += 1
+                elif receipt.filled != Decimal(str(abs(contracts))):
+                    print("  Only part of the listed holding was available. Review remaining inventory.")
+                    failed += 1
+                else:
+                    print("  Full quantity reported for this request.")
+                    placed += 1
 
             print()
             # A resting order on the held side can fill after the sell and rebuild the
@@ -1772,10 +1792,10 @@ def cmd_close_all(args: argparse.Namespace) -> None:
                 print(f"  ❌ Couldn't check for resting orders that add back — {exc}")
                 failed += 1
 
-            print(f"  {'Placed' if live_mode else 'Would place'}: {placed} | Failed: {failed}")
+            print(f"  {'Full receipts' if live_mode else 'Would place'}: {placed} | Failed: {failed}")
             print()
-            print("  Sell orders are limit-priced — they may rest unfilled if the book")
-            print("  moves. Check Kalshi or `python cli.py status` after a minute.")
+            print("  Verify fills, fees and remaining positions independently.")
+            print("  Existing orders stay in place. A full receipt cannot prove a flat account.")
             if failed:
                 print(f"  ❌ {failed} failure(s): a position may still be open. See the lines above.")
             return failed
@@ -2452,11 +2472,12 @@ def build_parser() -> argparse.ArgumentParser:
     # --- close-all ---
     p_close = subparsers.add_parser(
         "close-all",
-        help="Place limit sell orders to close every open position on Kalshi",
+        help="Preview account-wide exits. Includes manual positions.",
+        allow_abbrev=False,
         description=(
-            "Best-effort liquidation: query Kalshi for open positions and place "
-            "a limit sell at the current best bid for each. Run this AFTER stopping "
-            "the bot. Defaults to dry-run; pass --live to actually send orders."
+            "Preview all holdings after stopping every writer. Live requests are "
+            "price-limited reduce-only immediate-or-cancel sales. Existing orders "
+            "are left in place. Avoid on mixed accounts. Verify every fill independently."
         ),
     )
     p_close.add_argument(

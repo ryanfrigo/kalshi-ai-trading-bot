@@ -46,6 +46,7 @@ class Exchange:
 
     def __init__(self):
         self.log = []                 # (method, path)
+        self.submitted = []
         self.held = {}                # ticker -> position_fp
         self.markets = {"T-A": dict(MARKET)}
         self.market_list = []         # GET /markets (list)
@@ -61,6 +62,7 @@ class Exchange:
         if method != "GET":
             if method == "POST" and path == ORDERS:
                 body = json.loads(request.content)
+                self.submitted.append(body)
                 immediate = body["time_in_force"] == "immediate_or_cancel"
                 return httpx.Response(201, json={
                     "order_id": "O-1", "fill_count": "0.00",
@@ -203,10 +205,20 @@ def test_cli_close_all_default_is_dry(wire):
     assert_clean(wire)
 
 
-def test_cli_close_all_live_control_posts(wire):
-    wire.held.update({"T-A": "5.00"})
-    run_cli("close-all", "--live", "--yes")
-    assert [m for m, _ in wire.mutations] == ["POST"], wire.log
+@pytest.mark.parametrize("amount,direction", [("5.00", "ask"), ("-0.50", "bid")])
+def test_cli_close_all_posts_one_reduction_and_reports_zero_fill(wire, amount, direction, capsys):
+    wire.held.update({"T-A": amount})
+    args = cli.build_parser().parse_args(["close-all", "--live", "--yes"])
+    with pytest.raises(SystemExit) as failure:
+        args.func(args)
+    assert failure.value.code == 1
+    assert wire.mutations == [("POST", ORDERS)], wire.log
+    body, = wire.submitted
+    assert body["time_in_force"] == "immediate_or_cancel" and body["reduce_only"] is True
+    assert body["count"] == amount.lstrip("-") and body["side"] == direction
+    assert "expiration_time" not in body and body["self_trade_prevention_type"] == "taker_at_cross"
+    out = capsys.readouterr().out
+    assert "IOC reported no fill" in out and "Full receipts: 0" in out
 
 
 def test_cli_close_all_live_without_yes_needs_typed_confirmation(wire, monkeypatch):

@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.exit_fixtures import sell_response
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from kalshi_toolbox.cli import open_positions_from_v2  # noqa: E402
@@ -70,7 +72,7 @@ class _FakeKalshiClient:
 
     async def place_order(self, **kwargs):
         self.placed.append(kwargs)
-        return {"order": {"order_id": "test-order"}}
+        return sell_response(kwargs)
 
     async def close(self):
         pass

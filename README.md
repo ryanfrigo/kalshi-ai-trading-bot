@@ -194,7 +194,7 @@ Seven runnable scripts live in [`examples/`](examples/):
 | `equity` | [Check aggregate cash flows](docs/STRATEGY_REVIEW.md#reconcile-a-portfolio-offline) or [find a loss hidden by transfers](docs/ACTIVITY.md). Try `python cli.py equity --demo-ledger --html` without keys |
 | `status`, `brief` | Balance and positions; `brief` adds the governor verdict as JSON |
 | `trade`, `close` | One guarded order, or one guarded exit |
-| `close-all` | Attempt account-wide limit exits. This can affect manual positions. Check the exchange for unfilled quantities |
+| `close-all` | [Preview account-wide exits](docs/EXIT_RECEIPTS.md#account-wide-command). Includes manual positions. Avoid on mixed accounts |
 | `settle`, `fills` | Pull recent primary-subaccount settlements and reconcile journal entries against terminal order evidence |
 | `edge` | Score your settled, journaled trades against the book |
 | `learnings`, `policy`, `improve` | Derive and apply the Edge Policy from your record |

@@ -8,6 +8,14 @@ Stop every writer and preserve a private, consistent database backup. Test the m
 
 **Existing exits can remain open.** Previous versions could cancel an older resting order and try to replace it when a lower exit price was requested. The sale helper now stops at any stored exit ID, including a pending marker. It cannot determine who owns that order. A stop or profit threshold can therefore pass without a new sale. Keep the position under owner review. Verify outstanding orders, history, fills and remaining inventory independently. A missing reply or an unrelated price change cannot establish that the old order is gone.
 
+## Account-wide command
+
+`close-all` reads the account even in preview mode. Its scope includes **every holding**, including manual trades and other systems. Keep it out of unattended workflows and shared accounts. A request can realize a loss. The command has no persistent execution journal and cannot establish who owns inventory.
+
+The live option now requires each request to be a price-limited [reduce-only immediate-or-cancel order](https://docs.kalshi.com/api-reference/orders/create-order-v2). Unfilled quantity cannot become a new resting order. Existing orders remain untouched and may change exposure later.
+
+The old `Placed` count could include an acknowledgement without a fill. `Full receipts` counts only complete matching responses covering the listed quantity. A partial execution, zero fill, smaller available holding or unverifiable response gives exit code 1. A local veto or ambiguous submission stops further attempts. Check the exchange for fills, fees, positions and open orders before taking any further action. Never rerun the command to resolve an unknown outcome. A successful response cannot establish that the account is flat.
+
 ## Check a database copy offline
 
 Use an inactive, consistent SQLite backup made after stopping every writer. Preserve all original files, including sidecars. Never delete a write-ahead log to make a check pass.

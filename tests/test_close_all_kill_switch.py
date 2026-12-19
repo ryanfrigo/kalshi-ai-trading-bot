@@ -4,9 +4,12 @@ from argparse import Namespace
 
 import pytest
 
+from tests.exit_fixtures import sell_response
+
 from kalshi_toolbox import cli
 from kalshi_toolbox.clients import kalshi_client as kc
 
+FULL = object()
 V2_BOOK = {"orderbook_fp": {"yes_dollars": [["0.40", "9"], ["0.48", "5"]],
                             "no_dollars": [["0.50", "5"]]}}
 
@@ -15,7 +18,7 @@ class Fake:
     pages: list = []      # replies to get_positions, in order, or an exception to raise
     books: dict = {}      # ticker -> reply, or an exception to raise
     default_book = V2_BOOK
-    place_reply = {"order": {"order_id": "o"}}
+    place_reply = FULL
     resting: dict = {}    # ticker -> rows, or a whole reply when it isn't a list
     all_resting: dict = {"orders": []}   # reply to the account-wide resting read
     held_override = None  # a value for _held_on_side to return, or an exception to raise
@@ -66,6 +69,10 @@ class Fake:
         Fake.placed.append(kw)
         if isinstance(Fake.place_reply, Exception):
             raise Fake.place_reply
+        if Fake.place_reply is FULL:
+            return sell_response(kw, oid=f"order-{len(Fake.placed)}")
+        if callable(Fake.place_reply):
+            return Fake.place_reply(kw)
         return Fake.place_reply
 
     async def close(self):
@@ -76,7 +83,7 @@ class Fake:
 def run(monkeypatch, capsys):
     Fake.pages, Fake.books, Fake.position_calls, Fake.placed = [], {}, [], []
     Fake.resting, Fake.held_override, Fake.all_resting = {}, None, {"orders": []}
-    Fake.default_book, Fake.place_reply, Fake.closed = V2_BOOK, {"order": {"order_id": "o"}}, 0
+    Fake.default_book, Fake.place_reply, Fake.closed = V2_BOOK, FULL, 0
     monkeypatch.setattr(kc, "KalshiClient", Fake)
 
     def _run(*pages, live=True):
@@ -104,6 +111,7 @@ def test_v2_book_sells_yes_at_the_best_yes_bid(run):
     assert [(o["ticker"], o["side"], o["action"], o["count"], o["yes_price"])
             for o in Fake.placed] == [("A", "yes", "sell", 5.0, 48)]
     assert "no_price" not in Fake.placed[0]
+    assert Fake.placed[0]["reduce_only"] is True
 
 
 def test_v2_book_sells_no_at_the_best_no_bid(run):
@@ -111,6 +119,7 @@ def test_v2_book_sells_no_at_the_best_no_bid(run):
     assert code == 0
     assert [(o["side"], o["count"], o["no_price"]) for o in Fake.placed] == [("no", 3.0, 50)]
     assert "yes_price" not in Fake.placed[0]
+    assert Fake.placed[0]["reduce_only"] is True
 
 
 def test_old_book_shape_still_sells(run):
@@ -265,22 +274,22 @@ def test_helper_raises_on_a_row_that_may_be_a_position(row):
 # ---- the exit code tells the truth ----
 
 def test_a_rejected_order_exits_1_and_the_rest_are_tried(run):
-    Fake.place_reply = RuntimeError("refused")
+    Fake.place_reply = kc.KalshiAPIError("refused", status_code=400)
     code, out = run(_rows(("A", "1.00"), ("B", "1.00")))
     assert code == 1 and len(Fake.placed) == 2
-    assert "Placed: 0 | Failed: 2" in out and "2 failure(s)" in out
+    assert "Full receipts: 0 | Failed: 2" in out and "2 failure(s)" in out
 
 
 @pytest.mark.parametrize("reply", [None, {}, {"error": "no"}])
 def test_an_unexpected_order_reply_exits_1(run, reply):
     Fake.place_reply = reply
     code, out = run(_rows(("A", "1.00")))
-    assert code == 1 and "unexpected response" in out
+    assert code == 1 and "unverified" in out
 
 
 def test_all_sold_exits_0_and_names_no_failure(run):
     code, out = run(_rows(("A", "1.00"), ("B", "-1.00")))
-    assert code == 0 and "Placed: 2 | Failed: 0" in out and "failure(s)" not in out
+    assert code == 0 and "Full receipts: 2 | Failed: 0" in out and "failure(s)" not in out
 
 
 def test_the_client_closes_on_every_path(run):
@@ -300,7 +309,7 @@ def _sell_yes(n, ticker="A"):
 def test_resting_sells_shrink_the_sell_to_what_is_left(run):
     Fake.resting = {"A": [_sell_yes("3.00")]}
     code, _ = run(_rows(("A", "5.00")))
-    assert code == 0 and Fake.placed[0]["count"] == 2.0
+    assert code == 1 and Fake.placed[0]["count"] == 2.0
 
 
 def test_unsupported_precision_in_a_resting_order_blocks_the_exit(run):
@@ -413,7 +422,7 @@ def test_a_failed_add_back_read_exits_1_and_the_sells_still_stand(run, reply):
     code, out = run(_rows(("A", "1.00")))
     assert code == 1 and len(Fake.placed) == 1
     assert "Couldn't check for resting orders" in out
-    assert "Placed: 1 | Failed: 1" in out
+    assert "Full receipts: 1 | Failed: 1" in out
 
 
 @pytest.mark.parametrize("filled", ["5.00", 0, None, True, "nan", "bad", "101.00"])
@@ -421,15 +430,14 @@ def test_ioc_without_an_exact_fill_is_not_success(run, filled):
     Fake.place_reply = {"reduce_only_ioc": True, "order": {"order_id": "abc", "fill_count_fp": filled}}
     code, out = run(_rows(("A", "100.00")))
     assert code == 1 and len(Fake.placed) == 1
-    assert "IOC full fill unconfirmed" in out and "order_id=abc" in out
-    assert "Placed: 0 | Failed: 1" in out
+    assert "unverified" in out and "order_id=abc" not in out
+    assert "Full receipts: 0 | Failed: 1" in out
 
 
-@pytest.mark.parametrize("field", ["fill_count_fp", "fill_count"])
-def test_fractional_ioc_full_fill_is_success(run, field):
-    Fake.place_reply = {"reduce_only_ioc": True, "order": {"order_id": "abc", field: "2.50"}}
+def test_fractional_ioc_full_fill_is_success(run):
     code, out = run(_rows(("A", "-2.50")))
-    assert code == 0 and "Placed: 1 | Failed: 0" in out
+    assert code == 0 and "Full receipts: 1 | Failed: 0" in out
+    assert "may rest" not in out
 
 
 def test_a_resting_order_it_cant_read_on_a_held_ticker_exits_1(run):
@@ -459,3 +467,51 @@ def test_dry_run_exits_1_when_a_live_run_would_leave_something_open(run):
     Fake.default_book = {}
     code, out = run(_rows(("A", "2.00")), live=False)
     assert code == 1 and Fake.placed == [] and "Would place: 0 | Failed: 1" in out
+
+
+@pytest.mark.parametrize("quantity", [0, 0.50, 2])
+def test_accurate_incomplete_receipt_never_implies_fully_closed(run, quantity):
+    Fake.place_reply = lambda req: sell_response(req, filled=quantity)
+    code, out = run(_rows(("A", "3.00")))
+    assert code == 1 and "Full receipts: 0 | Failed: 1" in out
+    assert ("no fill" if not quantity else "partial fill") in out
+    assert "unverified" not in out
+
+
+@pytest.mark.parametrize("field,value", [
+    ("ticker", "private-marker"), ("client_order_id", "private-marker"),
+    ("remaining_count", "0.01"), ("time_in_force", "good_till_canceled"),
+    ("fill_count_fp", "0"), ("average_fill_price", "0.01"),
+    ("status", "resting"), ("reduce_only", False),
+])
+def test_inconsistent_reply_stops_further_attempts(run, field, value):
+    def answer(request):
+        result = sell_response(request)
+        result["order"][field] = value
+        return result
+
+    Fake.place_reply = answer
+    code, out = run(_rows(("A", "1.00"), ("B", "1.00")))
+    assert code == 1 and len(Fake.placed) == 1
+    assert "unverified" in out and "private-marker" not in out
+    assert "Full receipts: 0" in out and Fake.closed == 1
+
+
+@pytest.mark.parametrize("reply", [
+    RuntimeError("private-marker"), kc.KalshiOrderOutcomeUnknown("private-marker"),
+    kc.KalshiAPIError("private-marker", status_code=409),
+    kc.KalshiOrderBlocked("private-marker"),
+    {"order": {"order_id": "private-marker"}},
+    lambda request: sell_response(request, ioc=False),
+])
+def test_local_halt_and_unknown_outcome_stop_the_entire_run(run, reply):
+    Fake.place_reply = reply
+    code, out = run(_rows(("A", "1.00"), ("B", "1.00")))
+    assert code == 1 and len(Fake.placed) == 1
+    assert "stopped" in out and "private-marker" not in out and "Full receipts: 0" in out
+
+
+def test_reused_order_identity_stops_the_run(run):
+    Fake.place_reply = lambda request: sell_response(request, oid="reused")
+    code, out = run(_rows(("A", "1.00"), ("B", "1.00"), ("C", "1.00")))
+    assert code == 1 and "unverified" in out and len(Fake.placed) == 2
