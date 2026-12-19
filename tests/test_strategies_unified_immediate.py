@@ -31,6 +31,7 @@ from kalshi_toolbox.strategies.portfolio.immediate import (
 from kalshi_toolbox.strategies.portfolio.models import MarketOpportunity, PortfolioAllocation
 from kalshi_toolbox.strategies.unified_trading_system import UnifiedAdvancedTradingSystem
 from kalshi_toolbox.utils.database import DatabaseManager, Position
+from tests.market_fixtures import active_market, bid_book
 
 
 # ---------------------------------------------------------------- helpers
@@ -62,6 +63,9 @@ class FakeKalshi:
 
     async def get_market(self, ticker):
         return self.market
+
+    async def get_orderbook(self, ticker, depth):
+        return bid_book(self.market["market"])
 
     async def get_balance(self):
         return {"balance": self.balance_cents, "portfolio_value": self.portfolio_cents}
@@ -412,9 +416,10 @@ def test_halted_client_refuses_order_and_marks_nothing_live(db):
     pos = Position(market_id="MKT-1", side="NO", entry_price=0.30, quantity=10,
                    timestamp=datetime.now())
     pos.id = run(db.add_position(pos))
-    kalshi = FakeKalshi(v2_market(0.68, 0.70, 0.28, 0.30))
+    kalshi = FakeKalshi({"market": active_market("MKT-1", bid="0.70", ask="0.72")})
     kalshi.place_order = AsyncMock(side_effect=KalshiAPIError("RISK_HALT: MANUAL_HALT"))
     ok = run(execute_position(pos, True, db, kalshi))
+    kalshi.place_order.assert_awaited_once()
     assert ok is False
     row = run(db.get_position_by_market_and_side("MKT-1", "NO"))
     assert row.live is False or row.live == 0
@@ -424,7 +429,7 @@ def test_live_buy_no_sends_no_price_not_yes_price(db):
     pos = Position(market_id="MKT-1", side="NO", entry_price=0.30, quantity=10,
                    timestamp=datetime.now())
     pos.id = run(db.add_position(pos))
-    kalshi = FakeKalshi(v2_market(0.68, 0.70, 0.28, 0.30))
+    kalshi = FakeKalshi({"market": active_market("MKT-1", bid="0.70", ask="0.72")})
     assert run(execute_position(pos, True, db, kalshi)) is True
     sent = kalshi.orders[0]
     assert sent["side"] == "no" and sent["no_price"] == 30 and "yes_price" not in sent
@@ -685,7 +690,8 @@ def _accepted_then_4xx(kalshi):
 
 
 def test_immediate_keeps_row_open_when_order_reached_exchange_then_raised(db, fake_order_mode):
-    kalshi = FakeKalshi(legacy_market(40, 60))
+    kalshi = FakeKalshi({"market": active_market("MKT-1", bid="0.39", ask="0.41",
+                                                  yes_ask_size_fp="1000.00")})
     _accepted_then_4xx(kalshi)
     opp = make_opp(0.40, 0.60)
     with patch("kalshi_toolbox.utils.position_limits.check_can_add_position",
@@ -699,7 +705,8 @@ def test_immediate_keeps_row_open_when_order_reached_exchange_then_raised(db, fa
 
 
 def test_allocation_keeps_row_open_when_order_reached_exchange_then_raised(db, fake_order_mode):
-    kalshi = FakeKalshi(legacy_market(40, 60))
+    kalshi = FakeKalshi({"market": active_market("MKT-1", bid="0.39", ask="0.41",
+                                                  yes_ask_size_fp="1000.00")})
     _accepted_then_4xx(kalshi)
     s = make_system(db, kalshi)
     with patch("kalshi_toolbox.utils.position_limits.check_can_add_position",

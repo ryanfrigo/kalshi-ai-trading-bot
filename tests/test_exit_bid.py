@@ -109,3 +109,32 @@ async def test_bad_market_path_or_side_cannot_trigger_reads(ticker, side):
         await fetch_exit_bid(client, ticker, side)
     client.get_market.assert_not_called()
     client.get_orderbook.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "side,cents,size",
+    [("yes", 56, "20.25"), ("no", 52, "12.50")],
+)
+async def test_entry_asks_use_the_opposite_bid_and_quantity(side, cents, size):
+    from kalshi_toolbox.utils.market_quote import fetch_entry_ask
+
+    client = market(ask="0.5600")
+    client.get_orderbook.return_value["orderbook_fp"]["no_dollars"] = [["0.44", "20.25"]]
+    with localcontext() as context:
+        context.prec = 1
+        context.traps[Inexact] = True
+        ask = await fetch_entry_ask(client, "T-A", side)
+    assert (ask.cents, ask.size) == (cents, Decimal(size))
+    client.get_orderbook.assert_awaited_once_with("T-A", depth=1)
+
+
+@pytest.mark.parametrize("side", ["yes", "no", "invalid"])
+async def test_an_inconsistent_or_unknown_entry_side_cannot_use_the_book(side):
+    from kalshi_toolbox.utils.market_quote import fetch_entry_ask
+
+    client = market()
+    client.get_orderbook.return_value["orderbook_fp"] = {"yes_dollars": [], "no_dollars": []}
+    with pytest.raises(ValueError):
+        await fetch_entry_ask(client, "T-A", side)
+    if side == "invalid":
+        client.get_market.assert_not_called()

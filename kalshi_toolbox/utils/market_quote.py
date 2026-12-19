@@ -192,3 +192,22 @@ async def confirm_exit_bid(client, quote: MarketQuote, side: str) -> ExitBid:
     if not bids or bids[-1] != (price, size) or not quote.current():
         raise ValueError("Bid unavailable or changed during review")
     return ExitBid(quote, cents, size)
+
+
+@dataclass(frozen=True)
+class EntryAsk:
+    quote: MarketQuote
+    cents: int
+    size: Decimal
+
+
+async def fetch_entry_ask(client, ticker: str, side: str) -> EntryAsk:
+    """A binary ask is the opposite bid, with exactly the same quantity.
+
+    The market reader already requires both quotes to sum to a dollar.
+    Confirm the bid against depth before complementing it in integer cents.
+    """
+    if side not in ("yes", "no"):
+        raise ValueError("Invalid entry side")
+    bid = await fetch_exit_bid(client, ticker, "no" if side == "yes" else "yes")
+    return EntryAsk(bid.quote, 100 - bid.cents, bid.size)

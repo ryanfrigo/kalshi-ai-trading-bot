@@ -123,13 +123,18 @@ class TestIssue9PriceFieldFix(unittest.IsolatedAsyncioTestCase):
         """Test that execute_position function uses the fix correctly"""
         
         # Mock the kalshi client to return market data
-        self.mock_kalshi_client.get_market.return_value = self.mock_market_data
+        from tests.market_fixtures import active_market, bid_book
+
+        self.mock_db_manager.begin_entry.return_value = True
+        market = active_market("TEST-MARKET", bid="0.40", ask="0.45")
+        self.mock_kalshi_client.get_market.return_value = {"market": market}
+        self.mock_kalshi_client.get_orderbook.return_value = bid_book(market)
         self.mock_kalshi_client.get_balance.return_value = {"balance": 1000}
         self.mock_kalshi_client.place_order.return_value = {"order": {
             "order_id": "test_order_123", "fill_count": "1.00", "remaining_count": "0.00",
             "average_fill_price": "0.45",
         }}
-        
+
         # Create test position
         position = Position(
             market_id="TEST-MARKET",

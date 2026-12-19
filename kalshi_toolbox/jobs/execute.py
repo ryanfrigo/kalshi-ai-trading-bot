@@ -18,8 +18,9 @@ from kalshi_toolbox.utils.logging_setup import EXIT_READ_ALERT, RESTING_UNVERIFI
 from kalshi_toolbox.clients.kalshi_client import (
     KalshiClient, KalshiOrderBlocked, build_order_v2_payload, order_definitely_rejected,
 )
-from kalshi_toolbox.utils.market_prices import get_market_prices, is_tradeable_market
-from kalshi_toolbox.utils.market_quote import ExitBid, confirm_exit_bid, fetch_active_quote
+from kalshi_toolbox.utils.market_quote import (
+    ExitBid, confirm_exit_bid, fetch_active_quote, fetch_entry_ask,
+)
 from kalshi_toolbox.utils.balances import amount_cents, fixed_count, money_math, whole_cent_limit
 from kalshi_toolbox.utils.entry_receipts import EntryReceipt, entry_receipt
 from kalshi_toolbox.utils.exit_receipts import (
@@ -84,20 +85,12 @@ async def execute_position(
         side = position.side.lower()
         client_id = str(uuid.uuid4())
         try:
-            market = (await kalshi_client.get_market(position.market_id))["market"]
-            if market.get("status") not in ("active", "open") or not is_tradeable_market(market):
+            ask = await fetch_entry_ask(kalshi_client, position.market_id, side)
+            cents = ask.cents
+            if (cents > money_math().multiply(Decimal(str(position.entry_price)), 100)
+                    or position.quantity > ask.size):
+                logger.warning("Entry no longer fits the evaluated price or displayed size")
                 return False
-            if market.get("ticker", position.market_id) != position.market_id:
-                return False
-            _, yes_ask, _, no_ask = get_market_prices(market)
-            ask = Decimal(str(yes_ask if side == "yes" else no_ask))
-            # A refreshed ask is not permission to spend above the evaluated
-            # price. This path only supports whole-cent limits.
-            if (not 0 < ask < 1 or ask > Decimal(str(position.entry_price))
-                    or ask * 100 != int(ask * 100)):
-                logger.warning("Entry ask no longer fits the evaluated limit")
-                return False
-            cents = int(ask * 100)
             cash = amount_cents(await kalshi_client.get_balance(), "balance")
             if position.quantity > affordable_contracts(cash, cents):
                 logger.warning("Entry exceeds available cash including estimated fee")
@@ -107,7 +100,8 @@ async def execute_position(
                 count=position.quantity, type_="market", **{side + "_price": cents},
             )
             submitted = build_order_v2_payload(**request)
-            if run_blocks_write() or not await db_manager.begin_entry(position, client_id, cents):
+            if (run_blocks_write() or not ask.quote.current()
+                    or await db_manager.begin_entry(position, client_id, cents) is not True):
                 logger.warning("Entry has changed or is already claimed. Check receipts.")
                 return False
         except Exception:
@@ -117,7 +111,9 @@ async def execute_position(
         try:
             if run_blocks_write():
                 raise KalshiOrderBlocked("Mode changed before entry dispatch")
-            response = await kalshi_client.place_order(**request)
+            if not ask.quote.current():
+                raise KalshiOrderBlocked("Entry quote expired before dispatch")
+            response = await kalshi_client.place_order(**request, guarded_quote=ask.quote)
             receipt = entry_receipt(response, submitted=submitted)
         except Exception as exc:
             receipt = EntryReceipt("rejected" if order_definitely_rejected(exc) else "review")

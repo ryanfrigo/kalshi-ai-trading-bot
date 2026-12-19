@@ -12,7 +12,8 @@ from kalshi_toolbox.clients.kalshi_client import KalshiClient, KalshiOrderBlocke
 from kalshi_toolbox.jobs.execute import process_candidate, place_sell_limit_order
 from kalshi_toolbox.jobs.track import run_tracking
 from kalshi_toolbox.strategies.market_making import LimitOrder
-from tests.test_strategies_unified_immediate import _mm, FakeKalshi, legacy_market
+from tests.test_strategies_unified_immediate import _mm, FakeKalshi
+from tests.market_fixtures import active_market
 from tests.test_order_post_retry import POST_PATH, BODY
 from tests.test_preview_isolation import entry, rows
 from kalshi_toolbox.utils.database import DatabaseManager
@@ -148,7 +149,7 @@ async def test_stop_during_a_durable_buy_claim_marks_it_refused_before_dispatch(
     manager,
 ):
     configure(True)
-    client = FakeKalshi(legacy_market(40, 60))
+    client = FakeKalshi({"market": active_market("MKT-1", bid="0.39", ask="0.41")})
     real_begin = manager.begin_entry
 
     async def change(*args):
@@ -168,7 +169,7 @@ async def test_stop_before_a_live_claim_keeps_a_nonlive_row_and_never_dispatches
     manager,
 ):
     configure(True)
-    client = FakeKalshi(legacy_market(40, 60))
+    client = FakeKalshi({"market": active_market("MKT-1", bid="0.39", ask="0.41")})
     original = client.get_balance
 
     async def change():

@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, Mock
 
 from kalshi_toolbox.utils.market_prices import is_tradeable_market
 from kalshi_toolbox.utils.database import Position
+from tests.market_fixtures import active_market, bid_book
 
 
 
@@ -118,7 +119,10 @@ def _mock_clients(market_prices: dict):
     db_mock.update_position_to_live = AsyncMock(return_value=None)
 
     kalshi_mock = Mock()
-    kalshi_mock.get_market = AsyncMock(return_value={"market": {"status": "active", **market_prices}})
+    db_mock.begin_entry.return_value = True
+    market = active_market("TEST-MARKET", **{k: str(v) for k, v in market_prices.items()})
+    kalshi_mock.get_market = AsyncMock(return_value={"market": market})
+    kalshi_mock.get_orderbook = AsyncMock(return_value=bid_book(market))
     kalshi_mock.place_order = AsyncMock(return_value={"order": {
         "order_id": "ord-test-42", "fill_count": "5.00", "remaining_count": "0.00",
         "average_fill_price": "0.52",
@@ -233,8 +237,8 @@ async def test_execute_allows_normal_market():
     normal_market = {
         "yes_bid_dollars": 0.48,
         "yes_ask_dollars": 0.52,
-        "no_bid_dollars": 0.46,
-        "no_ask_dollars": 0.50,
+        "no_bid_dollars": 0.48,
+        "no_ask_dollars": 0.52,
     }
     db_mock, kalshi_mock = _mock_clients(normal_market)
     position = _make_position(side="YES")

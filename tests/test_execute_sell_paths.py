@@ -239,8 +239,8 @@ async def test_stop_loss_halt_rejection_counts_no_order():
 
 # ------------------------------------------------------ execute_position guards
 def _market(yes_ask=0.60, no_ask=0.42):
-    return {"status": "active", "yes_bid_dollars": 0.58, "yes_ask_dollars": yes_ask,
-            "no_bid_dollars": 0.40, "no_ask_dollars": no_ask}
+    return active_market("T-1", bid="0.58", ask="0.60",
+                         yes_ask_dollars=str(yes_ask), no_ask_dollars=str(no_ask))
 
 
 def _entry(side="YES", qty=10):

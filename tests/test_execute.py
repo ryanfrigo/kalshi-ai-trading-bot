@@ -7,6 +7,7 @@ from datetime import datetime
 from kalshi_toolbox.jobs.execute import execute_position
 from kalshi_toolbox.utils.database import DatabaseManager, Position
 from tests.test_database import TEST_DB
+from tests.market_fixtures import active_market, bid_book
 
 # Mark all tests in this file as async
 pytestmark = pytest.mark.asyncio
@@ -45,15 +46,9 @@ async def test_execute_position_places_live_order():
     }})
     mock_kalshi_client.close = AsyncMock()
     # execute_position fetches live prices before ordering (issue #42 sanity guards)
-    mock_kalshi_client.get_market = AsyncMock(return_value={
-        "market": {
-            "status": "active",
-            "yes_bid_dollars": 0.58,
-            "yes_ask_dollars": 0.60,
-            "no_bid_dollars": 0.40,
-            "no_ask_dollars": 0.42,
-        }
-    })
+    market = active_market(test_position.market_id, bid="0.58", ask="0.60")
+    mock_kalshi_client.get_market = AsyncMock(return_value={"market": market})
+    mock_kalshi_client.get_orderbook = AsyncMock(return_value=bid_book(market))
     # execute_position verifies balance before ordering (fail-closed guard)
     mock_kalshi_client.get_balance = AsyncMock(return_value={"balance": 100_000})  # $1,000 in cents
 
@@ -115,15 +110,9 @@ async def test_execute_position_skips_order_when_balance_insufficient():
     mock_kalshi_client = Mock()
     mock_kalshi_client.place_order = AsyncMock()
     mock_kalshi_client.close = AsyncMock()
-    mock_kalshi_client.get_market = AsyncMock(return_value={
-        "market": {
-            "status": "active",
-            "yes_bid_dollars": 0.58,
-            "yes_ask_dollars": 0.60,
-            "no_bid_dollars": 0.40,
-            "no_ask_dollars": 0.42,
-        }
-    })
+    market = active_market(test_position.market_id, bid="0.58", ask="0.60")
+    mock_kalshi_client.get_market = AsyncMock(return_value={"market": market})
+    mock_kalshi_client.get_orderbook = AsyncMock(return_value=bid_book(market))
     # Order needs 10 contracts @ 60¢ = 600¢; only 500¢ available.
     mock_kalshi_client.get_balance = AsyncMock(return_value={"balance": 500})
 
@@ -134,6 +123,7 @@ async def test_execute_position_skips_order_when_balance_insufficient():
             db_manager=db_manager,
             kalshi_client=mock_kalshi_client
         )
+        mock_kalshi_client.get_balance.assert_awaited_once()
         assert result == False, "Execution should be refused when balance is insufficient"
         mock_kalshi_client.place_order.assert_not_called()
     finally:

@@ -12,6 +12,8 @@ from kalshi_toolbox.clients.kalshi_client import KalshiAPIError, KalshiOrderOutc
 from kalshi_toolbox.jobs.execute import execute_position, reconcile_stale_failed_rows
 from kalshi_toolbox.utils.database import DatabaseManager, Position
 from kalshi_toolbox.utils.entry_receipts import EntryReceipt
+from kalshi_toolbox.utils.market_quote import MarketQuote
+from tests.market_fixtures import active_market, bid_book
 
 
 def order(**changes):
@@ -43,15 +45,9 @@ async def account(tmp_path):
     pos.id = await db.add_position(pos)
     client = AsyncMock()
     client.get_balance.return_value = {"balance_dollars": "100.00"}
-    client.get_market.return_value = {
-        "market": {
-            "status": "active",
-            "ticker": "DEMO",
-            "yes_bid_dollars": "0.53",
-            "yes_ask_dollars": "0.54",
-            "no_ask_dollars": "0.47",
-        }
-    }
+    market = active_market("DEMO", bid="0.5300", ask="0.5400")
+    client.get_market.return_value = {"market": market}
+    client.get_orderbook.return_value = bid_book(market)
     client.get_positions.return_value = {"market_positions": []}
     client.get_orders.return_value = {"orders": []}
     client.place_order.return_value = {"order": order()}
@@ -117,6 +113,10 @@ async def test_partial_ioc_uses_received_quantity_and_side_price(account, side, 
     client.place_order.return_value = order(fill_count="3.25", average_fill_price=yes)
     assert await execute_position(pos, True, db, client)
     row = receipt(db)
+    sent = client.place_order.await_args.kwargs
+    quote = sent["guarded_quote"]
+    assert type(quote) is MarketQuote and quote.ticker == "DEMO" and quote.current()
+    assert sent[side.lower() + "_price"] == (54 if side == "YES" else 47)
     assert row["state"] == "partial" and row["requested_count"] == 10
     assert row["fill_count"] == "3.25"
     saved = await db.get_position_by_market_and_side("DEMO", side)
@@ -269,3 +269,90 @@ async def test_only_a_pending_claim_with_matching_id_can_finish(account):
     with pytest.raises(RuntimeError):
         await db.finish_entry(pos.id, "first", EntryReceipt("rejected"))
     assert receipt(db)["order_id"] == "exchange-id"
+
+
+async def test_changed_depth_at_the_same_price_blocks_the_entry(account):
+    db, pos, client = account
+    client.get_orderbook.return_value["orderbook_fp"]["no_dollars"][0][1] = "20.24"
+    assert not await execute_position(pos, True, db, client)
+    client.get_orderbook.assert_awaited_once_with("DEMO", depth=1)
+    client.place_order.assert_not_awaited()
+    with sqlite3.connect(db.db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM entry_receipts").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("stage", ["balance", "claim"])
+async def test_expired_refresh_through_the_entry_claim_never_sends(account, monkeypatch, stage):
+    db, pos, client = account
+    begin = db.begin_entry
+
+    def expire():
+        monkeypatch.setattr(MarketQuote, "current", lambda self: False)
+
+    async def balance():
+        if stage == "balance":
+            expire()
+        return {"balance": 10000}
+
+    async def claim(*args):
+        result = await begin(*args)
+        if stage == "claim":
+            expire()
+        return result
+
+    client.get_balance.side_effect = balance
+    db.begin_entry = AsyncMock(side_effect=claim)
+    assert not await execute_position(pos, True, db, client)
+    client.place_order.assert_not_awaited()
+    if stage == "balance":
+        db.begin_entry.assert_not_awaited()
+    else:
+        assert receipt(db)["state"] == "rejected"
+        assert not (await db.get_position_by_market_and_side("DEMO", "YES")).live
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"market_ticker": "WRONG"},
+        {"event_ticker": ""},
+        {"ticker": None},
+        {"status": "open"},
+        {"market_type": "scalar"},
+        {"notional_value_dollars": "10.00"},
+        {"close_time": "2001-01-01T00:00:00Z"},
+        {"quote_time": "2001-01-01T00:00:00Z"},
+        {"mve_collection_ticker": "COLLECTION"},
+        {"yes_ask": 53},
+        {"no_bid_size_fp": "20.00"},
+        {"yes_ask_size_fp": "9.99"},
+        {"yes_ask_size_fp": "0.00"},
+        {"yes_ask_dollars": "0.5301", "no_bid_dollars": "0.4699"},
+        {"yes_ask_dollars": "0.5600", "no_bid_dollars": "0.4400"},
+    ],
+)
+async def test_only_matching_whole_cent_asks_with_enough_size_are_eligible(account, change):
+    db, pos, client = account
+    market = client.get_market.return_value["market"]
+    market.update(change)
+    client.get_orderbook.return_value = bid_book(market)
+    assert not await execute_position(pos, True, db, client)
+    client.get_balance.assert_not_awaited()
+    client.place_order.assert_not_awaited()
+
+
+@pytest.mark.parametrize("reply", [None, 1, "pending", {}, {"ok": True}])
+async def test_only_explicit_claim_success_allows_submission(account, reply):
+    db, pos, client = account
+    db.begin_entry = AsyncMock(return_value=reply)
+    assert not await execute_position(pos, True, db, client)
+    db.begin_entry.assert_awaited_once()
+    client.place_order.assert_not_awaited()
+
+
+async def test_do_not_assume_a_missing_ticker_is_the_requested_one(account):
+    db, pos, client = account
+    del client.get_market.return_value["market"]["ticker"]
+    assert not await execute_position(pos, True, db, client)
+    client.get_orderbook.assert_not_called()
+    client.place_order.assert_not_called()
