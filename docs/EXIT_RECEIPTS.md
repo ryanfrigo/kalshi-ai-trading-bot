@@ -6,6 +6,8 @@ This page covers the legacy position tracker in [jobs/execute.py](../kalshi_tool
 
 Stop every writer and preserve a private, consistent database backup. Test the migration on an isolated copy first. Do not downgrade a working database or mix old and new writers. The schema adds a nullable `positions.exit_request_id` and separate `exit_receipts` and `exit_fills` tables. It cannot reconstruct orders sent by older versions. The legacy `positions.live` flag was also used by simulation.
 
+**Existing exits can remain open.** Previous versions could cancel an older resting order and try to replace it when a lower exit price was requested. The sale helper now stops at any stored exit ID, including a pending marker. It cannot determine who owns that order. A stop or profit threshold can therefore pass without a new sale. Keep the position under owner review. Verify outstanding orders, history, fills and remaining inventory independently. A missing reply or an unrelated price change cannot establish that the old order is gone.
+
 ## Check a database copy offline
 
 Use an inactive, consistent SQLite backup made after stopping every writer. Preserve all original files, including sidecars. Never delete a write-ahead log to make a check pass.

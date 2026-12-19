@@ -198,10 +198,10 @@ async def place_sell_limit_order(
             return False
         identifier(position.market_id)
         if position.exit_order_id is not None:
-            if (position.exit_request_id is not None or _pending_coid(position.exit_order_id)
-                    or not await _cancel_exit_above(
-                        position, int(cents), kalshi_client, db_manager, logger)):
-                return False
+            # A stored ID cannot establish exclusive ownership. Reconciliation
+            # is a separate GET-only pass, never a side effect of selling.
+            logger.warning("Exit already tracked. Review the existing order before any new sale.")
+            return False
 
         snapshot = replace(position)
         sellable = await _sellable_contracts(kalshi_client, snapshot.market_id, snapshot.side)
@@ -256,60 +256,6 @@ async def place_sell_limit_order(
     if receipt.filled and not complete:
         logger.warning("Partial sale recorded. The unsold quantity remains open.")
     return complete if receipt.ioc else bool(receipt.filled or receipt.remaining)
-
-
-async def _cancel_exit_above(position: Position, limit_cents: int, kalshi_client: KalshiClient,
-                             db_manager: DatabaseManager, logger) -> bool:
-    """Cancel the tracked resting exit when it is priced above a new exit at ``limit_cents``.
-
-    A GTC exit the market moved away from never fills, and while its id is stored
-    every later exit is refused. Fills on it are booked first, then it is cancelled
-    and read again so a fill that raced the cancel is booked too. True only when the
-    order is gone, every fill is booked and the id is cleared; ``position`` is then
-    refreshed in place from the DB (the caller books the new sell against it). Any
-    read, cancel or booking problem returns False and leaves the id set.
-    """
-    oid = position.exit_order_id
-
-    async def refresh(expected_oid) -> bool:
-        fresh = await db_manager.get_position_by_market_and_side(position.market_id,
-                                                                 position.side)
-        if (fresh is None or fresh.id != position.id or fresh.exit_order_id != expected_oid
-                or fresh.exit_order_read_failures):
-            return False
-        vars(position).update(vars(fresh))
-        return True
-
-    try:
-        side = position.side.lower()
-        order = (await kalshi_client.get_order(identifier(oid)))["order"]
-        if verify_identity(order, position.market_id, side, "sell") != oid:
-            return False
-        baseline = fixed_count(str(
-            0 if position.exit_order_filled is None else position.exit_order_filled
-        ))
-        maximum = fixed_count(str(position.quantity)) + baseline
-        seen = verify_quantity(order, maximum, allow_resting=True)
-        if seen < baseline:
-            return False
-        price = side_limit(order, side)
-        cents = price * 100
-        if order["status"] != "resting" or cents <= limit_cents:
-            return False
-        if (await reconcile_resting_exit(position, kalshi_client, db_manager,
-                                         observed_limit=price, observed_count=seen)
-                not in ("unchanged", "shrunk") or not await refresh(oid)):
-            return False
-        if run_blocks_write():
-            return False
-        logger.info("Requesting replacement of an older exit.")
-        await kalshi_client.cancel_order(oid)
-        return (await reconcile_resting_exit(position, kalshi_client, db_manager,
-                                             observed_limit=price, observed_count=seen)
-                in ("cleared", "shrunk") and await refresh(None))
-    except Exception:
-        logger.error("Exit replacement stopped. Verify the existing order.")
-        return False
 
 
 def _order_outcome(o: Dict) -> Optional[str]:
