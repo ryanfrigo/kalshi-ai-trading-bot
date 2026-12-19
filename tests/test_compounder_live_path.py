@@ -15,6 +15,7 @@ from kalshi_toolbox.risk.risk_governor import GovernorDecision, RiskGovernor
 from kalshi_toolbox.strategies.safe_compounder import SafeCompounder
 
 from kalshi_toolbox import cli
+from tests.market_fixtures import active_market
 
 
 @pytest.fixture(autouse=True)
@@ -534,8 +535,7 @@ class TClient:
 
     async def get_market(self, ticker):
         self.market_calls += 1
-        return {"market": {"status": self.status, "yes_bid_dollars": 0.03, "yes_ask_dollars": 0.10,
-                           "no_bid_dollars": 0.88, "no_ask_dollars": 0.95}}
+        return {"market": active_market(ticker, bid="0.0500", ask="0.1000", status=self.status)}
 
     async def get_balance(self):
         return {"balance": self.cash, "portfolio_value": 0}

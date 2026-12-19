@@ -30,6 +30,7 @@ import pytest
 import kalshi_toolbox.mcp_server as server
 from kalshi_toolbox.clients import kalshi_client as kc_mod
 from kalshi_toolbox.clients.kalshi_client import KalshiAPIError, KalshiClient
+from tests.market_fixtures import active_market
 
 ORDERS = "/trade-api/v2/portfolio/events/orders"
 _IN_PLACE_ORDER = contextvars.ContextVar("in_place_order", default=False)
@@ -43,10 +44,7 @@ class Exchange:
     def __init__(self):
         self.balance = 100_000          # cents: $1,000 cash
         self.portfolio_value = 0
-        self.markets = {
-            "T-A": {"status": "active", "yes_bid_dollars": 0.48, "yes_ask_dollars": 0.50,
-                    "no_bid_dollars": 0.50, "no_ask_dollars": 0.52},
-        }
+        self.markets = {"T-A": active_market("T-A")}
         self.positions = {}             # ticker -> position_fp string
         self.resting = []
         self.posts = []
@@ -321,16 +319,15 @@ async def test_trade_non_finite_price_refused_before_any_order(ex, price):
 
 
 async def test_trade_with_empty_book_is_refused(ex):
-    ex.markets["T-A"] = {"status": "active", "yes_bid_dollars": 0, "yes_ask_dollars": 0,
-                         "no_bid_dollars": 0, "no_ask_dollars": 0}
+    ex.markets["T-A"] = active_market("T-A", bid="0.0000", ask="1.0000",
+                                     yes_bid_size_fp="0.00", yes_ask_size_fp="0.00")
     out = await server.trade(ticker="T-A", side="yes", count=1, confirm=True)
     assert out["ok"] is False and ex.posts == []
 
 
 @pytest.mark.parametrize("market", [
-    {"status": "closed", "yes_bid_dollars": 0.4, "yes_ask_dollars": 0.5, "no_ask_dollars": 0.5},
-    {"status": "active", "yes_bid_dollars": 0.0, "yes_ask_dollars": 1.0,
-     "no_ask_dollars": 1.0},  # collection ticker
+    active_market("T-A", status="closed"),
+    active_market("T-A", bid="0.0100", ask="0.9900"),  # collection ticker
 ])
 async def test_trade_on_untradeable_market_is_refused(ex, market):
     ex.markets["T-A"] = market
@@ -422,9 +419,19 @@ async def test_close_lowercase_or_padded_ticker_is_sent_uppercase(ex, ticker):
 
 @pytest.mark.parametrize("ticker", ["KXHIGHNY-26NOV02-B58.5", "A", "A" * 100])
 async def test_valid_ticker_shapes_pass_validation(ex, ticker):
-    ex.markets[ticker] = ex.markets["T-A"]
+    ex.markets[ticker] = active_market(ticker)
     out = await server.trade(ticker=ticker, side="yes", count=1)
     assert out["ok"] is True
+
+
+@pytest.mark.parametrize("helper", ["trade", "close"])
+async def test_even_confirm_cannot_submit_a_quote_for_another_market(ex, helper):
+    ex.positions["T-A"] = "5.00"
+    ex.markets["T-A"] = active_market("OTHER")
+    args = {"side": "yes", "count": 1} if helper == "trade" else {}
+    out = await getattr(server, helper)(ticker="T-A", price=0.48, confirm=True, **args)
+    assert not out["ok"] and "market_not_tradeable" in out["reason"]
+    assert ex.posts == []
 
 
 # ---------------------------------------------------------------------------
@@ -498,7 +505,7 @@ async def test_close_unrepresentable_price_is_refused(ex, price):
 
 async def test_close_with_no_bid_is_refused(ex):
     ex.positions["T-A"] = "2.00"
-    ex.markets["T-A"]["yes_bid_dollars"] = 0
+    ex.markets["T-A"] = active_market("T-A", bid="0.0000", yes_bid_size_fp="0.00")
     out = await server.close(ticker="T-A", confirm=True)
     assert out["ok"] is False and "no bid" in out["reason"] and ex.posts == []
 

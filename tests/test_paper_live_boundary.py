@@ -33,11 +33,11 @@ import pytest
 
 from kalshi_toolbox import cli
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
+from tests.market_fixtures import active_market
 
 REPO = Path(__file__).resolve().parent.parent
 ORDERS = "/trade-api/v2/portfolio/events/orders"
-MARKET = {"status": "active", "yes_bid_dollars": 0.48, "yes_ask_dollars": 0.50,
-          "no_bid_dollars": 0.50, "no_ask_dollars": 0.52}
+MARKET = active_market("T-A")
 
 
 class Exchange:
@@ -48,7 +48,6 @@ class Exchange:
         self.log = []                 # (method, path)
         self.held = {}                # ticker -> position_fp
         self.markets = {"T-A": dict(MARKET)}
-        self.default_market = dict(MARKET)
         self.market_list = []         # GET /markets (list)
 
     @property
@@ -83,7 +82,7 @@ class Exchange:
                 "orderbook_fp": {"yes_dollars": [["0.48", "100"]], "no_dollars": [["0.50", "100"]]}})
         if path.startswith("/trade-api/v2/markets/"):
             t = path.rsplit("/", 1)[-1]
-            return httpx.Response(200, json={"market": {"ticker": t, **self.markets.get(t, self.default_market)}})
+            return httpx.Response(200, json={"market": {"ticker": t, **self.markets.get(t, active_market(t))}})
         if path == "/trade-api/v2/markets":
             return httpx.Response(200, json={"markets": self.market_list, "cursor": ""})
         if path.endswith("/portfolio/orders"):

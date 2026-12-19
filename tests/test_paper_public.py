@@ -19,7 +19,7 @@ def example(**changes):
         close_time=stamp(86400), latest_expiration_time=stamp(90000), volume_fp="2500.00",
         notional_value_dollars="1.0000", yes_bid_dollars="0.5600", yes_ask_dollars="0.5900",
         no_bid_dollars="0.4100", no_ask_dollars="0.4400",
-        yes_ask_size_fp="4.00", yes_bid_size_fp="1.00", yes_ask=1, no_ask=99,
+        yes_ask_size_fp="4.00", yes_bid_size_fp="1.00",
     )
     return dict(market, **changes)
 
@@ -109,6 +109,16 @@ def test_v2_dollar_book_and_side_specific_capacity():
     assert not checked.has_unit("NO")
     checked = book(example(yes_ask_size_fp="0.10"), "DEMO-ABC")
     assert checked.has_unit("NO") and not checked.has_unit("YES")
+
+
+def test_rejects_conflicting_legacy_prices_and_sizes():
+    with pytest.raises(ValueError):
+        book(example(yes_ask=1, no_ask=99), "DEMO-ABC")
+    with pytest.raises(ValueError):
+        book(example(no_bid_size_fp="2.50"), "DEMO-ABC")
+    with pytest.raises(ValueError):
+        book(example(yes_ask_dollars="0.59000"), "DEMO-ABC")
+    assert book(example(yes_ask=59, no_ask=44), "DEMO-ABC").has_unit("YES")
 
 
 @pytest.mark.parametrize("change", [

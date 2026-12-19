@@ -40,6 +40,16 @@ Treat tool inputs and replies as visible to your MCP client and potentially its 
 - **The trading server can place orders.** Its two order tools default to preview. They require JSON booleans for `confirm` and `override_policy`. Strings such as `"yes"` and numeric flags are rejected. A JSON `true` can come from a model. Use the separate review server whenever execution belongs to a human.
 - **Preview has limits.** Recheck prices, fills, commitments and risk just before acting. A close preview skips the final order client gate. Only the exchange can establish execution.
 
+### When a market check refuses
+
+The CLI and MCP `trade` and `close` helpers require a matching [market response](https://docs.kalshi.com/api-reference/market/get-market) even with an explicit limit. A missing ticker, an inactive or expired contract, an inconsistent book or a conflicting legacy field can return `market_not_tradeable`. Check that the requested side has a visible bid for a sale or an ask for a purchase. The helpers accept whole-cent limits only. They never round a sub-cent price into a different order.
+
+For an adapter, use [fixed-point strings](https://docs.kalshi.com/getting_started/fixed_point_migration) for all four dollar prices and both YES sizes. Include the event, active status, binary contract type, $1 notional and timezone-aware close and expiration. The [test market](../tests/market_fixtures.py) shows the expected shape. Keep legacy cent fields out unless they agree exactly.
+
+A 60-second local time budget includes waiting for market data. A supplied quote timestamp must also be within that window. Market metadata alone cannot establish the age of every order. Visible size can disappear and a position can include manual trades. These checks establish neither ownership nor sufficient depth for a full fill.
+
+Historical replays use the [in-memory exchange](../kalshi_toolbox/sim/exchange.py) and the time of each snapshot. The guarded helper refuses a simulation label on any other client. Use the replay commands for historical trials.
+
 ## Install
 
 The `mcp` SDK is an **optional** dependency. Install it into your environment:

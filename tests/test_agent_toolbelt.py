@@ -12,6 +12,7 @@ import pytest
 from kalshi_toolbox.agent.toolbelt import (
     _normalize_ticker, cap_count, close_position, place_guarded_order,
 )
+from tests.market_fixtures import active_market
 
 
 def test_cap_count_allows_within_limits():
@@ -124,10 +125,8 @@ class _MarketClient:
         self._no_ask, self._yes_ask, self._cash = no_ask, yes_ask, cash
         self.placed = []
     async def get_market(self, ticker):
-        return {"market": {"status": "active",
-                           "yes_bid_dollars": 0.03, "yes_ask_dollars": self._yes_ask,
-                           "no_bid_dollars": round(1 - self._yes_ask - 0.02, 2),
-                           "no_ask_dollars": self._no_ask}}
+        bid = 1 - self._no_ask
+        return {"market": active_market(ticker, bid=f"{bid:.4f}", ask=f"{self._yes_ask:.4f}")}
     async def get_balance(self):
         return {"balance": self._cash, "portfolio_value": 0}
     async def get_positions(self, ticker=None):
@@ -424,7 +423,7 @@ def test_limit_units_cannot_expand_the_cap_or_reduce_committed_cost():
 
 class _FillClient(_MarketClient):
     def __init__(self, order):
-        super().__init__(no_ask=0.60)
+        super().__init__(no_ask=0.60, yes_ask=0.42)
         self.order = order
     async def get_positions(self, ticker=None):
         return {"market_positions": [{"ticker": ticker, "position_fp": "5.00"}]}

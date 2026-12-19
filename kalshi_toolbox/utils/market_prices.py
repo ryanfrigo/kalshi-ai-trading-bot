@@ -2,12 +2,12 @@
 Market price normalization utilities.
 
 Kalshi API v2 changed price fields from cent-based integers
-(yes_ask, yes_bid, no_ask, no_bid) to dollar-based floats
+(yes_ask, yes_bid, no_ask, no_bid) to fixed-point dollar strings
 (yes_ask_dollars, yes_bid_dollars, no_ask_dollars, no_bid_dollars).
 
-This module provides a single helper that normalizes both formats
-to dollar values (0.0–1.0), plus a guard for non-tradeable
-collection/aggregate tickers (issue #42).
+This compatibility helper supplies floats and defaults for older displays.
+Use utils.market_quote for guarded decisions that need verified identity,
+market state, side, exact prices and visible size.
 """
 from typing import Dict, Any, Tuple
 
@@ -47,7 +47,7 @@ def get_market_prices(market_info: Dict[str, Any]) -> Tuple[float, float, float,
 
     Supports both:
       - API v2: yes_bid_dollars / yes_ask_dollars / no_bid_dollars / no_ask_dollars
-                (float, already in dollars, e.g. 0.52 = $0.52)
+                (already in dollars, e.g. "0.5200" = $0.52)
       - Legacy: yes_bid / yes_ask / no_bid / no_ask
                 (integer cents, e.g. 52 = $0.52)
 

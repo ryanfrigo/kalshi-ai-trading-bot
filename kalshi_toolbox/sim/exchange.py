@@ -145,6 +145,20 @@ class SimExchange:
     async def get_balance(self) -> Dict[str, Any]:
         return {"balance": self.cash_cents, "portfolio_value": self.equity_cents() - self.cash_cents}
 
+    def replay_ask(self, ticker: str, side: str):
+        """Validate against the snapshot clock. The fill model checks available size."""
+        row = self.markets.get(ticker)
+        if (self.now is None or not row or row.get("ticker") != ticker
+                or row.get("market_ticker", ticker) != ticker or side not in ("yes", "no")
+                or parse_ts(row.get("close")) <= self.now):
+            raise ValueError("Invalid replay market")
+        yes = fixed_amount(str(row.get("yes_ask")))
+        no = fixed_amount(str(row.get("no_ask")))
+        ask = yes if side == "yes" else no
+        if not 0 < ask < 1 or min(yes, no) >= fixed_amount("0.99"):
+            raise ValueError("Invalid replay ask")
+        return ask
+
     async def get_market(self, ticker: str) -> Dict[str, Any]:
         row = self.markets.get(ticker)
         if row is None:

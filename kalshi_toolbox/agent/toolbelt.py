@@ -28,6 +28,7 @@ from kalshi_toolbox.utils.balances import (
     amount_cents, balance_cents, fixed_amount, fixed_count, signed_count,
 )
 from kalshi_toolbox.utils.fees import affordable_contracts
+from kalshi_toolbox.utils.market_quote import fetch_active_quote
 from kalshi_toolbox.utils.exposure import holding_cost, matches_market, position_for, resting_cost, resting_terms
 from kalshi_toolbox.utils.order_evidence import position_size
 from kalshi_toolbox.utils.records import RecordError
@@ -54,10 +55,11 @@ def _limit_cents(price) -> int | None:
     if isinstance(price, bool) or not isinstance(price, (int, float, Decimal)):
         return None
     raw = Decimal(str(price))
-    if not raw.is_finite() or not 0 < raw < 1:
+    if not raw.is_finite() or not Decimal("0.01") <= raw <= Decimal("0.99"):
         return None
-    cents = raw * 100
-    return int(cents) if cents == int(cents) else None
+    numerator, denominator = raw.as_integer_ratio()
+    cents, remainder = divmod(numerator * 100, denominator)
+    return None if remainder else cents
 
 
 def cap_count(
@@ -342,7 +344,6 @@ async def place_guarded_order(
     ``override_policy=True`` forces it through anyway.
     """
     from kalshi_toolbox.risk.risk_governor import RiskGovernor
-    from kalshi_toolbox.utils.market_prices import get_market_prices, is_tradeable_market
     from kalshi_toolbox.agent.policy import (load_policy, apply_policy, policy_matches,
                                   DEFAULT_POLICY_PATH)
     from kalshi_toolbox.agent.settle import series_category
@@ -378,6 +379,12 @@ async def place_guarded_order(
             journal = SubmissionJournal.snapshot(journal_path)
         except Exception as exc:
             return _journal_refusal(exc)
+    if submission_route == "simulation":
+        # Never relax exchange checks based on a caller-supplied route alone.
+        from kalshi_toolbox.sim.exchange import SimExchange
+
+        if type(kalshi_client) is not SimExchange:
+            return {"ok": False, "reason": "invalid submission route"}
     # Edge Policy gate — the settled record constrains the next decision.
     policy_note: Optional[Dict[str, Any]] = None
     haircut_applied = False
@@ -414,13 +421,19 @@ async def place_guarded_order(
             policy_note = {"haircut": verdict["reasons"],
                            "est_prob_shrunk_to": est_prob}
 
-    md = await kalshi_client.get_market(ticker)
-    m = md.get("market", {})
-    if m.get("status") != "active" or not is_tradeable_market(m):
-        return {"ok": False, "reason": f"market_not_tradeable(status={m.get('status')})"}
-
-    yb, ya, nb, na = get_market_prices(m)
-    chosen = price if price is not None else (na if side == "no" else ya)
+    quote = None
+    try:
+        if submission_route == "simulation":
+            # Replays use a historical clock and their own simulated depth model.
+            ask = kalshi_client.replay_ask(ticker, side)
+        else:
+            quote = await fetch_active_quote(kalshi_client, ticker)
+            ask = quote.at_touch(side, "buy")
+    except (ValueError, OverflowError):
+        return {"ok": False, "reason": "market_not_tradeable"}
+    if ask is None:
+        return {"ok": False, "reason": "no ask to buy from"}
+    chosen = price if price is not None else ask
     price_cents = _limit_cents(chosen)
     if price_cents is None:
         return {"ok": False, "reason": "price out of range 1..99 whole cents"}
@@ -434,6 +447,8 @@ async def place_guarded_order(
         committed = await _committed_cents(kalshi_client, ticker, price_cents)
     except Exception:
         return {"ok": False, "reason": "exposure_unreadable"}
+    if quote is not None and not quote.current():
+        return {"ok": False, "reason": "market_not_tradeable"}
     n, cap_reason = cap_count(count, price_cents, decision.current_equity_cents,
                               cash, max_position_pct, committed)
     if n < 1:
@@ -509,8 +524,6 @@ async def close_position(
     ``KalshiClient.place_order`` blocks the sell on MANUAL_HALT and allows a
     reduce-only IOC sell up to held on DAILY_LOSS / DRAWDOWN.
     """
-    from kalshi_toolbox.utils.market_prices import get_market_prices
-
     if submission_route not in SUBMISSION_ROUTES:
         return {"ok": False, "reason": "invalid submission route"}
     if type(dry) is not bool:
@@ -526,6 +539,8 @@ async def close_position(
             journal = SubmissionJournal.snapshot(journal_path)
         except Exception as exc:
             return _journal_refusal(exc)
+    if submission_route == "simulation":
+        return {"ok": False, "reason": "invalid submission route"}
     try:
         rows = await fetch_all_pages(kalshi_client.get_positions, "market_positions",
                                      ticker=ticker, page_size=None)
@@ -550,14 +565,18 @@ async def close_position(
         return {"ok": False, "reason": "nothing sellable (resting orders cover the holding)",
                 "ticker": ticker, "side": side}
 
-    m = (await kalshi_client.get_market(ticker)).get("market", {})
-    yb, ya, nb, na = get_market_prices(m)
-    bid = yb if side == "yes" else nb
+    try:
+        quote = await fetch_active_quote(kalshi_client, ticker)
+    except (ValueError, OverflowError):
+        return {"ok": False, "reason": "market_not_tradeable"}
+    bid = quote.at_touch(side, "sell")
+    if bid is None:
+        return {"ok": False, "reason": "no bid to sell into",
+                "ticker": ticker, "side": side, "count": n}
     sell_price = price if price is not None else bid
     price_cents = _limit_cents(sell_price)
     if price_cents is None:
-        reason = "no bid to sell into" if price is None and not bid else "price out of range 1..99 whole cents"
-        return {"ok": False, "reason": reason,
+        return {"ok": False, "reason": "price out of range 1..99 whole cents",
                 "ticker": ticker, "side": side, "count": n}
 
     result = {"ok": True, "dry": dry, "ticker": ticker, "side": side, "action": "sell",
