@@ -32,6 +32,26 @@ def test_all_month_lengths_and_utc_rollover(year, month, n):
     assert result["opening_equity_usd"] == result["closing_equity_usd"] == "150.000000"
 
 
+def test_current_month_stays_under_review_while_reading_the_previous_one(tmp_path, monkeypatch):
+    from kalshi_toolbox.agent import equity
+
+    current = tmp_path / "feb.csv"
+    prior = tmp_path / "jan.csv"
+    current.write_text(month_csv())
+    prior.write_text(month_csv(month=1))
+    original = equity.review_csv
+
+    def change_during_previous(data, *, month):
+        if month == "2028-01":
+            current.write_text("corrected after review")
+        return original(data, month=month)
+
+    monkeypatch.setattr(equity, "review_csv", change_during_previous)
+    with pytest.raises(ReviewError) as problem:
+        review_file(current, month="2028-02", previous=prior)
+    assert problem.value.code == "input"
+
+
 @pytest.mark.parametrize(
     "target",
     ["", "2028-2", "2028-00", "2028-13", "0000-01", "9999-12", "2027-02", "２０２８-０２", "file", 3],

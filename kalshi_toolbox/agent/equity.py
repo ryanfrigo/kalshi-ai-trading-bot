@@ -9,12 +9,13 @@ from __future__ import annotations
 import csv
 import io
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, DecimalException, localcontext
+from decimal import Context, Decimal, DecimalException, Underflow, localcontext
 from pathlib import Path
 
-from kalshi_toolbox.utils.records import RecordError, open_record
+from kalshi_toolbox.utils.records import RecordError, stable_copy
 
 HEADER = (
     "timestamp_utc,cash,marked_positions,flow_after,contract_cash,fees,rebates,other_net,verified"
@@ -33,7 +34,7 @@ _MONEY = re.compile(r"-?[0-9]{1,17}(?:\.[0-9]{1,6})?")
 _STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
 ISSUES = {
-    "input": "Use a readable UTF-8 CSV up to 8 MiB.",
+    "input": "Use a stable, readable UTF-8 CSV copy up to 8 MiB.",
     "schema": "Use the exact checkpoint header and one complete row per observation.",
     "time": "Use increasing UTC timestamps with no gap larger than 24 hours.",
     "verified": "Every checkpoint requires independently verified marks and activity.",
@@ -195,8 +196,10 @@ def review_csv(source: str, *, month: str | None = None) -> dict:
     if len(source.encode("utf-8")) > _MAX_BYTES:
         raise ReviewError("input")
     try:
-        with localcontext() as ctx:
-            ctx.prec = 48
+        # Return ratios can repeat. Keep bounded cash additions exact and
+        # isolate the ratio rounding and traps from the embedding application.
+        with localcontext(Context(prec=48)) as ctx:
+            ctx.traps[Underflow] = True
             return _calculate(csv.reader(io.StringIO(source, newline=""), strict=True), month)
     except csv.Error:
         raise ReviewError("schema") from None
@@ -204,13 +207,11 @@ def review_csv(source: str, *, month: str | None = None) -> dict:
         raise ReviewError("precision") from None
 
 
-def _read(path: Path) -> str:
+@contextmanager
+def _read(path: Path):
     try:
-        with open_record(path) as stream:
-            data = stream.read(_MAX_BYTES + 1)
-        if len(data) > _MAX_BYTES:
-            raise ReviewError("input")
-        return data.decode("utf-8-sig")
+        with stable_copy(path, _MAX_BYTES) as data:
+            yield data.decode("utf-8-sig")
     except (OSError, UnicodeError, RecordError):
         raise ReviewError("input") from None
 
@@ -219,16 +220,18 @@ def review_file(path: Path, *, month: str | None = None, previous: Path | None =
     """Validate an optional preceding month before allowing any totals to escape."""
     if previous is not None and month is None:
         raise ReviewError("month_options")
-    metrics = review_csv(_read(path), month=month)
-    if previous is not None:
-        try:
-            end = _month_window(month)[0] - timedelta(days=1)
-            prior = review_csv(_read(previous), month=f"{end.year:04d}-{end.month:02d}")
-        except (ReviewError, OverflowError):
-            raise ReviewError("previous") from None
-        if any(
-            prior[f"closing_{key}_usd"] != metrics[f"opening_{key}_usd"]
-            for key in ("cash", "marks")
-        ):
-            raise ReviewError("continuity")
+    with _read(path) as data:
+        metrics = review_csv(data, month=month)
+        if previous is not None:
+            try:
+                end = _month_window(month)[0] - timedelta(days=1)
+                with _read(previous) as earlier:
+                    prior = review_csv(earlier, month=f"{end.year:04d}-{end.month:02d}")
+            except (ReviewError, OverflowError):
+                raise ReviewError("previous") from None
+            if any(
+                prior[f"closing_{key}_usd"] != metrics[f"opening_{key}_usd"]
+                for key in ("cash", "marks")
+            ):
+                raise ReviewError("continuity")
     return metrics

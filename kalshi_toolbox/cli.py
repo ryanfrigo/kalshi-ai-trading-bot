@@ -299,7 +299,7 @@ def cmd_equity(args: argparse.Namespace) -> None:
             ]
         for label, field in amounts:
             value = Decimal(metrics[field])
-            amount = format(abs(value), ",.6f")
+            amount = format(value.copy_abs(), ",.6f")
             while amount.endswith("0") and len(amount.split(".")[1]) > 2:
                 amount = amount[:-1]
             print(f"  {label:<24} {'-' if value < 0 else ''}${amount}")

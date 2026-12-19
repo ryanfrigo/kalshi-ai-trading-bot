@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import io
 import json
-import os
 from pathlib import Path
 
 from kalshi_toolbox.agent.settle import verify_settlement_cash, verify_settlement_scope
 from kalshi_toolbox.utils.order_evidence import identifier
-from kalshi_toolbox.utils.records import open_record, same_records
+from kalshi_toolbox.utils.records import same_records, stable_copy
 from kalshi_toolbox.utils.strict_json import loads
 
 _LIMIT = 8 * 1024 * 1024
@@ -68,31 +67,13 @@ def _inspect(payload: bytes, source: str) -> dict:
     return _report(source, issues)
 
 
-def _version(info: os.stat_result) -> tuple:
-    return (
-        info.st_dev,
-        info.st_ino,
-        info.st_nlink,
-        info.st_size,
-        info.st_mtime_ns,
-        info.st_ctime_ns,
-    )
-
-
 def check_file(filename: str) -> dict:
     """Use one local snapshot. Never open the configured runtime or create a lock."""
     source = "local_unverified"
     try:
         path = Path(filename).expanduser()
-        with open_record(path) as stream:
-            info = os.fstat(stream.fileno())
-            before = _version(info)
-            payload = stream.read(_LIMIT + 1)
-            if len(payload) > _LIMIT or len(payload) != info.st_size:
-                raise ValueError("Incomplete copy")
+        with stable_copy(path, _LIMIT) as payload:
             report = _inspect(payload, source)
-            if before != _version(os.fstat(stream.fileno())) or before != _version(path.lstat()):
-                raise ValueError("Check a stable copy")
     except (OSError, ValueError, RuntimeError):
         return _report(source, [{"code": "file"}])
     return report

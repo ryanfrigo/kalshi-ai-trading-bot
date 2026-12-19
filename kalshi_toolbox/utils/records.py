@@ -60,6 +60,33 @@ def open_record(path: Path):
     return _open(path, os.O_RDONLY, "rb")
 
 
+def _version(info: os.stat_result) -> tuple:
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_nlink,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
+
+
+@contextmanager
+def stable_copy(path: Path, limit: int):
+    """Check a bounded local copy again after parsing and before releasing a result."""
+    before = _version(path.lstat())
+    with open_record(path) as stream:
+        info = os.fstat(stream.fileno())
+        if _version(info) != before or info.st_size > limit:
+            raise RecordError("Check a stable, bounded copy")
+        payload = stream.read(limit + 1)
+        if len(payload) != info.st_size:
+            raise RecordError("Incomplete copy")
+        yield payload
+        if before != _version(os.fstat(stream.fileno())) or before != _version(path.lstat()):
+            raise RecordError("Check a stable copy")
+
+
 def read_records(path: Path, *, strict: bool = True, exact_numbers: bool = False) -> list[dict]:
     """Use non-strict mode only for recovering the readable subset of a file."""
     try:

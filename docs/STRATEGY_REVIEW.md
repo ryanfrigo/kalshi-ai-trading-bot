@@ -114,6 +114,8 @@ The first period earns $10 on $100. A $90 deposit then brings equity to $200. A 
 
 For a private check, build the CSV outside the repository. Follow the header from `--example-csv` exactly, with one account scope and currency per file. Use a fixed mark policy throughout the period. Back up the source statements separately. The CLI reads the file once, makes no network request and writes no report.
 
+Use an inactive copy. The check rejects linked files and looks for changes to the open file and its path before returning any figures. During a monthly comparison the current file stays open while the earlier one is checked. This can catch a concurrent correction. It cannot certify what happened before the copy was made.
+
 ```bash
 python cli.py equity --file /private/path/month.equity.csv
 python cli.py equity --file /private/path/month.equity.csv --local-totals

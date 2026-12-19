@@ -3,7 +3,7 @@
 import json
 import random
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, localcontext
+from decimal import Context, Decimal, Inexact, ROUND_UP, localcontext
 from fractions import Fraction
 
 import pytest
@@ -153,6 +153,54 @@ def test_file_limits_and_bom(tmp_path, monkeypatch):
         review_file(path)
     with pytest.raises(ReviewError):
         review_file(tmp_path)
+
+
+def test_account_return_and_cli_totals_do_not_inherit_callers_decimal_settings(tmp_path, capsys):
+    data = HEADER + (
+        "\n2026-01-01T00:00:00Z,90,0,0,0,0,0,0,yes"
+        "\n2026-01-02T00:00:00Z,77.654321,0,0,-12.345678,0.000001,0,0,yes\n"
+    )
+    path = tmp_path / "account.csv"
+    path.write_text(data)
+    baseline = review_csv(data)
+    with localcontext(Context(prec=1, rounding=ROUND_UP)) as ctx:
+        ctx.traps[Inexact] = True
+        assert review_csv(data) == baseline
+        run("--file", str(path), "--local-totals")
+        assert not ctx.flags[Inexact]
+    output = capsys.readouterr().out
+    assert "-$12.345679" in output and "$0.000001" in output
+
+
+@pytest.mark.parametrize("change", ["rewrite", "replace", "remove", "link"])
+def test_a_changing_file_never_releases_earlier_totals(tmp_path, monkeypatch, capsys, change):
+    from kalshi_toolbox.agent import equity
+
+    path = tmp_path / "sensitive.csv"
+    path.write_text(DEMO)
+    other = tmp_path / "other"
+    original = equity.review_csv
+
+    def changing(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if change == "rewrite":
+            path.write_text("changed")
+        elif change == "replace":
+            other.write_text(DEMO)
+            other.replace(path)
+        elif change == "link":
+            other.hardlink_to(path)
+        else:
+            path.unlink()
+        return result
+
+    monkeypatch.setattr(equity, "review_csv", changing)
+    with pytest.raises(SystemExit) as error:
+        run("--file", str(path), "--local-totals", "--json")
+    assert error.value.code == 1
+    output, errors = capsys.readouterr()
+    assert not errors and "sensitive" not in output and "metrics" not in output
+    assert json.loads(output)["issue"] == "input"
 
 
 def test_cli_requires_one_explicit_input(capsys):
