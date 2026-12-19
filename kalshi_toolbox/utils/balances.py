@@ -5,7 +5,8 @@ https://docs.kalshi.com/api-reference/portfolio/get-balance
 
 import math
 import re
-from decimal import Context, Decimal, Inexact
+from contextlib import contextmanager
+from decimal import Context, Decimal, Inexact, localcontext
 
 _DOLLARS = re.compile(r"[0-9]{1,17}(?:\.[0-9]{1,6})?")
 _COUNT = re.compile(r"[0-9]{1,17}(?:\.[0-9]{1,2})?")
@@ -21,6 +22,13 @@ def money_math() -> Context:
     context = Context(prec=48)
     context.traps[Inexact] = True
     return context
+
+
+@contextmanager
+def exact_amounts():
+    """Isolate a synchronous calculation. Never hold this context across an await."""
+    with localcontext(money_math()):
+        yield
 
 
 def fixed_amount(raw: object) -> Decimal:

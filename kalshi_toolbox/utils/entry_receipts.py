@@ -4,7 +4,7 @@ https://docs.kalshi.com/api-reference/orders/create-order-v2
 """
 
 from dataclasses import dataclass
-from kalshi_toolbox.utils.balances import fixed_count
+from kalshi_toolbox.utils.balances import exact_amounts, fixed_count
 from kalshi_toolbox.utils.direct_receipts import verify_acknowledgement
 
 
@@ -17,6 +17,7 @@ class EntryReceipt:
     average_fee: str | None = None  # Per contract, unknown if missing
 
 
+@exact_amounts()
 def entry_receipt(response: object, *, submitted: dict) -> EntryReceipt:
     """Require explicit V2 counts and execution price, including for partial fills.
 

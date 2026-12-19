@@ -6,9 +6,11 @@ import aiosqlite
 from dataclasses import dataclass, asdict
 from datetime import datetime, timedelta
 from decimal import Decimal
+from fractions import Fraction
 from typing import Optional, List, Dict
 
 from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin
+from kalshi_toolbox.utils.balances import money_math
 from kalshi_toolbox.utils.entry_receipts import EntryReceipt
 from kalshi_toolbox.utils.exit_receipts import ExitIntent, ExitReceipt, contracts, validate_delta
 from kalshi_toolbox.utils.exit_fills import SaleFill, check_fills, persist_fills
@@ -575,7 +577,8 @@ class DatabaseManager(TradingLoggerMixin):
             else:
                 check_fills(dict(row), fills, receipt)
                 await persist_fills(db, intent.client_id, fills)
-            remaining = Decimal(str(position.quantity)) - sold
+            context = money_math()
+            remaining = context.subtract(Decimal(str(position.quantity)), sold)
             stored_qty = contracts(remaining or position.quantity)
             active = receipt.state == "resting"
             updated = await db.execute(f"""
@@ -605,10 +608,14 @@ class DatabaseManager(TradingLoggerMixin):
                     label = "partial IOC fill under risk halt"
                 elif remaining and receipt.state == "resting":
                     label = f"partial fill ({label})"
+                # Average prices can repeat indefinitely. Keep the ratio exact
+                # until the final conversion for the legacy REAL column.
+                average = Fraction(proceeds) / Fraction(sold)
+                cost = context.multiply(Decimal(str(position.entry_price)), sold)
                 await self._insert_trade(db, TradeLog(
                     market_id=position.market_id, side=position.side, entry_price=position.entry_price,
-                    exit_price=float(proceeds / sold), quantity=float(sold),
-                    pnl=float(proceeds - Decimal(str(position.entry_price)) * sold),
+                    exit_price=float(average), quantity=float(sold),
+                    pnl=float(context.subtract(proceeds, cost)),
                     entry_timestamp=position.timestamp, exit_timestamp=datetime.now(),
                     rationale=f"Gross sale, fees separate | EXIT: {label}", strategy=None,
                 ))

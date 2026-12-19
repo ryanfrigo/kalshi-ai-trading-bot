@@ -4,7 +4,7 @@ import json
 import re
 from decimal import Decimal
 
-from kalshi_toolbox.utils.balances import fixed_amount, fixed_count, signed_count
+from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_count, signed_count
 from kalshi_toolbox.utils.pagination import iter_pages
 
 TERMINAL = ("executed", "canceled", "expired")
@@ -88,6 +88,7 @@ def verify_identity(order: dict, ticker: str, side: str, action: str) -> str:
     return identifier(order["order_id"])
 
 
+@exact_amounts()
 def verify_quantity(order: dict, maximum: Decimal, *, allow_resting: bool = False) -> Decimal:
     """Reject inconsistent terminal states. A canceled order may have a partial fill."""
     status = order["status"]
@@ -115,6 +116,7 @@ def verify_quantity(order: dict, maximum: Decimal, *, allow_resting: bool = Fals
     return filled
 
 
+@exact_amounts()
 def side_limit(order: dict, side: str) -> Decimal:
     """Limit on the original leg, excluding fills with contradictory leg prices."""
     price = fixed_amount(order[f"{side}_price_dollars"])
@@ -169,6 +171,7 @@ async def find_order_by_request(coid: str, ticker: str, client) -> dict | None:
     return found
 
 
+@exact_amounts()
 def verify_submission(order: dict, submitted: dict) -> None:
     """Require a recovered GET to describe the exact YES-leg order sent."""
     if order["client_order_id"] != identifier(submitted["client_order_id"]):
@@ -191,6 +194,7 @@ def verify_submission(order: dict, submitted: dict) -> None:
         raise ValueError("unverified order quantity")
 
 
+@exact_amounts()
 def verify_progress(listing: dict, detail: dict, maximum: Decimal, total: Decimal, side: str) -> None:
     """A detail read can advance a resting order. It cannot rewrite a terminal one."""
     prior_status = listing.get("status")

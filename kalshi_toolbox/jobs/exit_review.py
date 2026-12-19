@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from kalshi_toolbox.clients.kalshi_client import KalshiAPIError
-from kalshi_toolbox.utils.balances import fixed_count
+from kalshi_toolbox.utils.balances import exact_amounts, fixed_count, money_math
 from kalshi_toolbox.utils.direct_receipts import verify_acknowledgement
 from kalshi_toolbox.utils.exit_fills import SaleFill, checked_sale, sale_fill
 from kalshi_toolbox.utils.exit_receipts import ExitIntent
@@ -133,6 +133,7 @@ class PrimaryHistory:
         return tuple(seen.values())
 
 
+@exact_amounts()
 def _check_order(order: dict, saved: dict, intent: ExitIntent, oid: str) -> bool:
     """Check both the listing and the direct reads against the frozen sell terms."""
     ticker, side = saved["market_id"], saved["side"].lower()
@@ -196,7 +197,7 @@ async def reconcile_claim(position, client, db) -> str:
     if fixed_count(listing["fill_count_fp"]) == total:
         checked_sale(listing, saved, fills, ioc)
     receipt = checked_sale(order, saved, fills, ioc)
-    delta = total - fixed_count(saved["filled"])
+    delta = money_math().subtract(total, fixed_count(saved["filled"]))
     if not await db.finish_exit(position, intent, receipt, "resting", fills=fills):
         return "stale"
     if delta:

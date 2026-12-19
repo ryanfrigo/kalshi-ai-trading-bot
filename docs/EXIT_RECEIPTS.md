@@ -19,6 +19,8 @@ Stop every writer and preserve a private, consistent database backup. Test the m
 
 A [direct reply](https://docs.kalshi.com/api-reference/orders/create-order-v2) must match the request ID, order identity, terms and fill quantities. A sale needs an execution price on the unified YES book. A NO sale uses its complement. The tracker records the actual filled quantity and the corresponding **gross** proceeds. `fees` stores the per-contract fee multiplied by the filled count when reported. Empty fees are unknown. The trade log records gross P&L and observation time. It cannot establish the net result, exact fill times, order ownership or attribution. Reconcile exchange fills, entry fees, exit fees, corrections, cash flows and open positions before reporting performance.
 
+The receipt and fill tables preserve decimal text. The older trade log stores approximate floating-point prices and gross P&L. For a sale at several prices, the tracker divides the total proceeds by the filled quantity only when constructing that display entry. Inspect the exact receipt totals when reconciling a statement. The [rounding tests](../tests/test_receipt_precision.py) exercise both sides under a host application with just one digit of decimal precision.
+
 ## What a restart can verify
 
 On a tracking pass, requests with a durable ID use a [GET-only review](../kalshi_toolbox/jobs/exit_review.py). It cannot place, replace or cancel an order. The surrounding legacy tracking job can submit orders in live mode. Never launch that job to inspect a private database.

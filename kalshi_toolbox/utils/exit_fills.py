@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from itertools import groupby
 
-from kalshi_toolbox.utils.balances import fixed_amount, fixed_count
+from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_count
 from kalshi_toolbox.utils.direct_receipts import reported_count
 from kalshi_toolbox.utils.exit_receipts import ExitReceipt, stored_total
 from kalshi_toolbox.utils.order_evidence import identifier, side_limit, verify_identity
@@ -24,6 +24,7 @@ class SaleFill:
     fee: Decimal
     is_taker: bool
 
+    @exact_amounts()
     def record(self, request_id: str) -> tuple:
         return (
             self.fill_id,
@@ -38,6 +39,7 @@ class SaleFill:
         )
 
 
+@exact_amounts()
 def sale_fill(row: dict, saved: dict, order_id: str, now: datetime) -> SaleFill:
     """Check the original sold leg, including price and quantity aliases."""
     side = saved["side"].lower()
@@ -83,6 +85,7 @@ def sale_fill(row: dict, saved: dict, order_id: str, now: datetime) -> SaleFill:
     )
 
 
+@exact_amounts()
 def check_fills(saved: dict, fills: tuple[SaleFill, ...], receipt: ExitReceipt) -> None:
     """Match cumulative execution totals and the whole previously credited prefix.
 
@@ -114,6 +117,7 @@ def check_fills(saved: dict, fills: tuple[SaleFill, ...], receipt: ExitReceipt) 
         raise ValueError("fill history cannot support the sale")
 
 
+@exact_amounts()
 def checked_sale(order: dict, saved: dict, fills: tuple[SaleFill, ...], ioc: bool) -> ExitReceipt:
     """Never derive a sale from a limit, purchase cost, or estimated fee."""
     quantity = fixed_count(order["fill_count_fp"])

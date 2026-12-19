@@ -8,7 +8,7 @@ https://docs.kalshi.com/api-reference/orders/create-order-v2
 from dataclasses import dataclass
 from decimal import Decimal
 
-from kalshi_toolbox.utils.balances import fixed_amount, fixed_count
+from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_count
 from kalshi_toolbox.utils.order_evidence import (
     TERMINAL,
     direction,
@@ -94,6 +94,7 @@ def _terms(row: dict, sent: dict, oid: str, count: Decimal, price: Decimal) -> N
             raise ValueError("conflicting price units")
 
 
+@exact_amounts()
 def verify_acknowledgement(data: object, submitted: dict) -> Acknowledgement:
     """Reject contradictory fields even when they are duplicated outside 'order'."""
     if not isinstance(data, dict) or not isinstance(order := data.get("order", data), dict):

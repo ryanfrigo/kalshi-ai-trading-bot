@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
-from kalshi_toolbox.utils.balances import fixed_count
+from kalshi_toolbox.utils.balances import exact_amounts, fixed_count
 from kalshi_toolbox.utils.direct_receipts import verify_acknowledgement
 from kalshi_toolbox.utils.order_evidence import identifier
 
@@ -77,6 +77,7 @@ class ExitReceipt:
         return cls("rejected", None, Decimal(0), Decimal(0), Decimal(0), None, None)
 
 
+@exact_amounts()
 def direct_exit(response: object, submitted: dict) -> ExitReceipt:
     """Only a matching V2 response can establish immediate sales and proceeds."""
     if not isinstance(response, dict):
@@ -122,6 +123,7 @@ def stored_total(value: str) -> Decimal:
     return Decimal(value)
 
 
+@exact_amounts()
 def validate_delta(
     position, saved: dict, intent: ExitIntent, receipt: ExitReceipt
 ) -> tuple[Decimal, Decimal]:
