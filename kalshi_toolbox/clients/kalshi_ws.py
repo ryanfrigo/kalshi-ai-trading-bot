@@ -147,6 +147,8 @@ class KalshiWebSocket(TradingLoggerMixin):
         self._ws: Optional[websockets.WebSocketClientProtocol] = None
         self._state: ConnectionState = ConnectionState.DISCONNECTED
         self._should_run: bool = False
+        self._reader_active = False
+        self._generation = 0
         self._msg_id_counter: int = 0
 
         # Subscription tracking (for resubscription after reconnect)
@@ -240,43 +242,64 @@ class KalshiWebSocket(TradingLoggerMixin):
             self.logger.warning("connect() called but already connected/connecting")
             return
 
+        if self._state is ConnectionState.CLOSING or (self._reader_active and not self._should_run):
+            raise RuntimeError("Wait for the WebSocket reader to stop before connecting")
+
+        generation = self._generation
         self._state = ConnectionState.CONNECTING
-
-        base_url = settings.api.kalshi_base_url.replace("https://", "wss://").replace("http://", "ws://")
-        ws_url = f"{base_url}{WS_PATH}"
-        headers = self._build_auth_headers()
-
         self.logger.info("Connecting to Kalshi WebSocket")
         try:
-            self._ws = await websockets.connect(
+            base_url = settings.api.kalshi_base_url.replace("https://", "wss://").replace("http://", "ws://")
+            ws_url = f"{base_url}{WS_PATH}"
+            headers = self._build_auth_headers()
+            socket = await websockets.connect(
                 ws_url,
                 additional_headers=headers,
                 ping_interval=None,   # we handle pings ourselves
                 ping_timeout=None,
                 close_timeout=5,
             )
-            # Subscription IDs are scoped to one connection, including a
-            # direct connect() after close().
-            self._books.clear()
-            self._awaiting_snapshot.clear()
-            self._sid_info.clear()
-            self._pending_acks.clear()
-            self._state = ConnectionState.CONNECTED
-            self.logger.info("WebSocket connected")
-        except Exception:
-            self._state = ConnectionState.DISCONNECTED
+        except (Exception, asyncio.CancelledError):
+            if generation == self._generation:
+                self._state = ConnectionState.DISCONNECTED
             self.logger.error("WebSocket connection failed")
             raise
+        if generation != self._generation:
+            # A concurrent close won. Never replace a newer socket.
+            await self._close_socket(socket)
+            return
+        self._ws = socket
+        self._state = ConnectionState.CONNECTED
+        self.logger.info("WebSocket connected")
+
+    async def _close_socket(self, socket) -> None:
+        try:
+            await socket.close()
+        except Exception:
+            self.logger.warning("Error closing WebSocket")
+
+    async def _release_transport(self) -> None:
+        """Detach before yielding. Keep subscription intent through reconnects."""
+        socket, self._ws = self._ws, None
+        self._books.clear()
+        self._awaiting_snapshot.clear()
+        self._sid_info.clear()
+        self._pending_acks.clear()
+        if socket is not None:
+            await self._close_socket(socket)
 
     async def _reconnect(self) -> None:
         """Reconnect with exponential backoff and resubscribe."""
         backoff = _INITIAL_BACKOFF_S
         self._state = ConnectionState.RECONNECTING
+        await self._release_transport()
 
         while self._should_run:
             self.logger.info("Attempting reconnect", backoff_s=backoff)
             try:
                 await self.connect()
+                if not self._should_run:
+                    return
 
                 # Resubscribe to exactly the (channel, tickers) pairs that were
                 # active, grouping channels that share the same ticker set.
@@ -289,6 +312,10 @@ class KalshiWebSocket(TradingLoggerMixin):
                 self.logger.info("Reconnected and resubscribed successfully")
                 return
             except Exception:
+                if not self._should_run:
+                    return
+                self._state = ConnectionState.RECONNECTING
+                await self._release_transport()
                 self.logger.warning(
                     "Reconnect attempt failed",
                     next_backoff_s=min(backoff * _BACKOFF_MULTIPLIER, _MAX_BACKOFF_S),
@@ -301,6 +328,15 @@ class KalshiWebSocket(TradingLoggerMixin):
     # ------------------------------------------------------------------
     # Subscribe / Unsubscribe
     # ------------------------------------------------------------------
+
+    async def _send_control(self, message: dict) -> None:
+        """Commit subscription changes only on the connection that sent the request."""
+        socket = self._ws
+        if socket is None or not self.is_connected:
+            raise RuntimeError("WebSocket is not connected")
+        await socket.send(json.dumps(message))
+        if socket is not self._ws:
+            raise RuntimeError("Connection changed during subscription")
 
     async def subscribe(
         self,
@@ -332,7 +368,11 @@ class KalshiWebSocket(TradingLoggerMixin):
             },
         }
         self._pending_acks[msg["id"]] = (set(channels), set(tickers))
-        await self._ws.send(json.dumps(msg))
+        try:
+            await self._send_control(msg)
+        except (Exception, asyncio.CancelledError):
+            self._pending_acks.pop(msg["id"], None)
+            raise
 
         # Track state for reconnection
         self._sub_state.tickers.update(tickers)
@@ -375,30 +415,30 @@ class KalshiWebSocket(TradingLoggerMixin):
                 partial.append((sid, sorted(hit)))
 
         if whole:
-            await self._ws.send(json.dumps({
+            await self._send_control({
                 "id": self._next_msg_id(),
                 "cmd": "unsubscribe",
                 "params": {"sids": whole},
-            }))
+            })
         for sid, hit in partial:
-            await self._ws.send(json.dumps({
+            await self._send_control({
                 "id": self._next_msg_id(),
                 "cmd": "update_subscription",
                 "params": {"sid": sid, "market_tickers": hit, "action": "delete_markets"},
-            }))
+            })
 
         unknown = sorted(wanted - known)
         if unknown:
             # No subscribed ack seen for these: keep the legacy message.
             self.logger.warning("Unsubscribe for tickers with unknown sid; sending legacy message", ticker_count=len(unknown))
-            await self._ws.send(json.dumps({
+            await self._send_control({
                 "id": self._next_msg_id(),
                 "cmd": "unsubscribe",
                 "params": {
                     "channels": list(self._sub_state.channels),
                     "market_tickers": unknown,
                 },
-            }))
+            })
 
         for sid in whole:
             self._forget_sid(sid)
@@ -545,7 +585,7 @@ class KalshiWebSocket(TradingLoggerMixin):
         if book is None or book.complete:
             return
         try:
-            await self._ws.send(json.dumps({
+            await self._send_control({
                 "id": self._next_msg_id(),
                 "cmd": "update_subscription",
                 "params": {
@@ -553,7 +593,7 @@ class KalshiWebSocket(TradingLoggerMixin):
                     "action": "get_snapshot",
                     "market_tickers": sorted(book.members - book.covered),
                 },
-            }))
+            })
             if sid in self._awaiting_snapshot:
                 self._awaiting_snapshot[sid].requested = True
         except Exception:
@@ -579,11 +619,11 @@ class KalshiWebSocket(TradingLoggerMixin):
                     waited_s=round(now - state.since, 1),
                 )
                 try:
-                    await self._ws.send(json.dumps({
+                    await self._send_control({
                         "id": self._next_msg_id(),
                         "cmd": "unsubscribe",
                         "params": {"sids": [sid]},
-                    }))
+                    })
                     state.unsubscribed_at = now
                 except Exception:
                     self.logger.warning("Fallback unsubscribe failed", sid=sid)
@@ -746,6 +786,9 @@ class KalshiWebSocket(TradingLoggerMixin):
         if not self.is_connected:
             raise RuntimeError("Must call connect() before run()")
 
+        if self._reader_active:
+            raise RuntimeError("WebSocket reader is already running")
+        self._reader_active = True
         self._should_run = True
         self.logger.info("WebSocket event loop started")
 
@@ -759,7 +802,8 @@ class KalshiWebSocket(TradingLoggerMixin):
                     # poll fast while a stale book is waiting on its snapshot
                     wait = _SNAPSHOT_TIMEOUT_S if self._awaiting_snapshot else _RECV_TIMEOUT_S
                     raw = await asyncio.wait_for(self._ws.recv(), timeout=wait)
-                    await self._dispatch(raw)
+                    if self._should_run:
+                        await self._dispatch(raw)
                 except asyncio.TimeoutError:
                     # No message received within 30s -- normal, the ping keeps
                     # the connection alive.
@@ -784,10 +828,12 @@ class KalshiWebSocket(TradingLoggerMixin):
         finally:
             ping_task.cancel()
             try:
-                await ping_task
-            except asyncio.CancelledError:
-                pass
-            self.logger.info("WebSocket event loop stopped")
+                if self._should_run:
+                    await self.close()
+            finally:
+                self._reader_active = False
+                await asyncio.gather(ping_task, return_exceptions=True)
+                self.logger.info("WebSocket event loop stopped")
 
     async def _keepalive_loop(self) -> None:
         """Send periodic WebSocket pings to keep the connection alive."""
@@ -809,16 +855,16 @@ class KalshiWebSocket(TradingLoggerMixin):
     async def close(self) -> None:
         """Gracefully shut down the WebSocket connection."""
         self.logger.info("Closing WebSocket connection")
+        if self._state is ConnectionState.CLOSING:
+            return
+        self._generation += 1
         self._should_run = False
         self._state = ConnectionState.CLOSING
-
-        if self._ws:
-            try:
-                await self._ws.close()
-            except Exception:
-                self.logger.warning("Error closing WebSocket")
-
-        self._state = ConnectionState.DISCONNECTED
+        self._sub_state = _SubscriptionState()
+        try:
+            await self._release_transport()
+        finally:
+            self._state = ConnectionState.DISCONNECTED
         self.logger.info("WebSocket connection closed")
 
     # ------------------------------------------------------------------

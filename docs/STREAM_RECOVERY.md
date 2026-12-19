@@ -31,6 +31,8 @@ After 5, the client requests snapshots for A and B. The skipped B update still c
 
 On a gap the client sends `update_subscription` with `get_snapshot` and the remaining market tickers. If recovery stalls, it tries to unsubscribe and resubscribe. The old subscription stops delivering while this is in progress. A reconnect clears the previous sequence state. A slow or rejected recovery can leave a market unavailable. Reconcile fills and orders from authoritative account records separately.
 
+Use one `run()` task per client. Cancelling that task closes its socket. An explicit `close()` also invalidates in-progress connections and clears subscription intent. Await the old task, then connect and subscribe again if needed. During automatic recovery the client keeps its requested channels and markets, releases a failed transport and opens a fresh one.
+
 ### Changes for existing consumers
 
 Unacknowledged, retired or unrequested book streams, missing tickers, invalid sequence numbers and deltas before a first snapshot are dropped. Provide complete acknowledgments and identified snapshots in your fixtures. Other channels retain their own callback behavior. The client tracks message continuity only. Its local status is independent of any custom order book you build.
