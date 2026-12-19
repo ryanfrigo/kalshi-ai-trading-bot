@@ -4,7 +4,7 @@ This page covers the legacy position tracker in [jobs/execute.py](../kalshi_tool
 
 ## Before an upgrade
 
-Stop every writer and preserve a private, consistent database backup. Test the migration on an isolated copy first. Do not downgrade a working database or mix old and new writers. The schema adds a nullable `positions.exit_request_id` and separate `exit_receipts` and `exit_fills` tables. It cannot reconstruct orders sent by older versions. The legacy `positions.live` flag was also used by simulation.
+Stop every writer and preserve a private, consistent database backup. Test the migration on an isolated copy first. Do not downgrade a working database or mix old and new writers. The schema adds a nullable `positions.exit_request_id`, separate `exit_receipts` and `exit_fills` tables and a `fill_evidence` field on each exit receipt. It cannot reconstruct orders sent by older versions. The legacy `positions.live` flag was also used by simulation.
 
 **SQLite entries also changed.** Directional candidates now reserve the market across both sides. An unresolved request can block a new entry even after its position row disappears. If you call `DatabaseManager.finish_entry` directly, partial and full fills require the original proposal as `expected=` and the submitted whole-cent `limit_cents=`. A different proposal or conflicting receipt leaves the original claim for review. An order can fill while the local commit fails. Never send it again on the strength of a false return value.
 
@@ -48,6 +48,16 @@ With `--database`, the command reads **only this copy** and skips the account, s
 | `database` | The named copy must exist, have the expected tables and remain stable. Links, journals and WAL sidecars require separate review. |
 | `entries` | Review request identity, order status, quantity, limit, execution price and fees. Account mode also uses this code for an unreadable default database. |
 | `exits` | Review pending and resting exits, position references, reused IDs, quantities, gross proceeds, fees and any saved fill details. |
+
+When the tracker saves individual fills, it stores their row count and a SHA-256 checksum with the receipt in the same transaction. A later reconciliation verifies the saved set before adding more fills. Reordered pages are fine. A changed fill identifier or the loss of **all** saved rows requires review, even when the totals still agree.
+
+| `fill_evidence` | What the checker can verify |
+| --- | --- |
+| `v1:…` | Compare the saved rows with the recorded count and checksum, then check the amounts against the sale. |
+| `aggregate` | This path has no saved individual fills. Check the receipt totals and obtain the original fills separately. |
+| `legacy` or an older schema | Check any rows still present. An empty set cannot establish whether details were previously saved. |
+
+The checker reads old copies without upgrading them. Initialization labels pre-existing receipts `legacy`. It cannot create missing evidence. The checksum catches local changes while the receipt survives. It cannot authenticate the database, detect someone rewriting both sides of the check or prove exchange coverage.
 
 An exact duplicate can still represent an invalid second claim. Only one request can claim an exchange order. A final receipt with a fill requires fees, including an explicit zero when appropriate. Confirm missing evidence from original records. A direct acknowledgment may contain only aggregate amounts. A clean check cannot prove that every individual fill was saved or that any activity belonged to a particular operator.
 

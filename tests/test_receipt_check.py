@@ -246,6 +246,10 @@ async def test_inconsistent_terminal_snapshot_requires_manual_review(tmp_path, c
 @pytest.mark.parametrize(
     "change",
     [
+        "DELETE FROM exit_fills",
+        "UPDATE exit_fills SET fill_id='other'",
+        "UPDATE exit_fills SET trade_id='substituted'",
+        "UPDATE exit_fills SET is_taker=1-is_taker",
         "UPDATE exit_fills SET fee='0.8888'",
         "UPDATE exit_fills SET quantity='9.99'",
         "UPDATE exit_fills SET price='0.5999'",
@@ -264,3 +268,36 @@ async def test_individual_fills_must_agree_with_their_cumulative_sale(tmp_path, 
     assert inspect(path) == []
     edit(path, change)
     assert inspect(path) == ["exits"]
+
+
+@pytest.mark.asyncio
+async def test_direct_acknowledgement_requires_no_fill_attachment(tmp_path):
+    db, _, _ = case = await open_case(tmp_path / "direct.db")
+    assert await run(case)
+    path = Path(db.db_path)
+    [row] = read(db)
+    assert row["fill_evidence"] == "aggregate"
+    assert launch(path, 0) == []
+    edit(path, "UPDATE exit_receipts SET fill_evidence='v1:1:unknown'")
+    assert launch(path, 1) == ["exits"]
+
+
+@pytest.mark.asyncio
+async def test_no_migration_or_backfill_during_legacy_copy_review(tmp_path):
+    db, held, src = await pending(tmp_path)
+    assert await review(db, held, src) == "closed"
+    path = Path(db.db_path)
+    [row] = read(db)
+    assert row["fill_evidence"].startswith("v1:1:")
+    if sqlite3.sqlite_version_info >= (3, 35):
+        edit(path, "ALTER TABLE exit_receipts DROP COLUMN fill_evidence")
+    else:
+        edit(path, "ALTER TABLE exit_receipts RENAME COLUMN fill_evidence TO unused")
+    assert launch(path, 0) == []
+    assert "fill_evidence" not in read(db)[0]
+    await db.initialize()
+    await db.initialize()
+    assert read(db)[0]["fill_evidence"] == "legacy"
+    assert launch(path, 0) == []
+    edit(path, "UPDATE exit_fills SET fee='1.00'")
+    assert launch(path, 1) == ["exits"]

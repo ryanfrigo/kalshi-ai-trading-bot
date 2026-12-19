@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_count
-from kalshi_toolbox.utils.exit_fills import SaleFill, check_fills
+from kalshi_toolbox.utils.exit_fills import FILL_ROWS, SaleFill, check_fills, verify_saved_fills
 from kalshi_toolbox.utils.exit_receipts import ExitReceipt, PENDING_EXIT_PREFIX, stored_total
 from kalshi_toolbox.utils.order_evidence import identifier
 from kalshi_toolbox.utils.sqlite_snapshot import read_snapshot
@@ -126,12 +126,9 @@ def _exit_complete(db: sqlite3.Connection, row: dict) -> bool:
         or fixed_count(row["remaining"])
     ):
         return False
-    # Historical direct acknowledgements can have only aggregate evidence.
-    # If individual fills were saved, require every amount to agree.
-    fills = tuple(
-        _fill(part, start, limit)
-        for part in db.execute("SELECT * FROM exit_fills WHERE client_order_id = ?", (request,))
-    )
+    parts = db.execute(FILL_ROWS, (request,)).fetchall()
+    verify_saved_fills(request, row["fill_evidence"], parts)
+    fills = tuple(_fill(part, start, limit) for part in parts)
     if row["state"] == "rejected":
         return (
             row["order_id"] is None
@@ -197,11 +194,13 @@ def _exits(db: sqlite3.Connection) -> bool:
     """
     ).fetchone():
         return False
+    columns = {col[1] for col in db.execute("PRAGMA table_info(exit_receipts)")}
+    evidence = "fill_evidence" if "fill_evidence" in columns else "'legacy' AS fill_evidence"
     rows = db.execute(
-        """
+        f"""
         SELECT client_order_id, position_id, market_id, side, entry_time, entry_price,
                starting_quantity, requested_count, limit_cents, state, order_id,
-               ioc, filled, remaining, proceeds, fees, created_at FROM exit_receipts
+               ioc, filled, remaining, proceeds, fees, created_at, {evidence} FROM exit_receipts
     """
     )
     return all(_exit_complete(db, dict(row)) for row in rows)

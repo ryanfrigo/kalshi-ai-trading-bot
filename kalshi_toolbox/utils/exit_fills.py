@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -150,17 +152,44 @@ def checked_sale(order: dict, saved: dict, fills: tuple[SaleFill, ...], ioc: boo
     return receipt
 
 
-async def persist_fills(db, request_id: str, fills: tuple[SaleFill, ...]) -> None:
-    """An existing observation must still be present, with the same immutable terms."""
+FILL_ROWS = """
+    SELECT fill_id, client_order_id, order_id, trade_id, created, quantity, price, fee, is_taker
+    FROM exit_fills WHERE client_order_id = ?
+"""
+
+
+def _fill_evidence(request_id: str, records) -> str:
+    """Stable across pagination and insertion order. Detect drift, not malicious edits."""
+    rows = sorted(tuple(record) for record in records)
+    payload = json.dumps([request_id, rows], separators=(",", ":"), allow_nan=False)
+    return f"v1:{len(rows)}:{hashlib.sha256(payload.encode('ascii')).hexdigest()}"
+
+
+def verify_saved_fills(request_id: str, evidence: str, records) -> None:
+    """A missing set of detailed fills must never look like a direct acknowledgement."""
+    if evidence == "legacy":
+        # Older databases had no way to distinguish a direct response from a lost set.
+        return
+    if evidence == "aggregate" and not records:
+        return
+    if evidence != _fill_evidence(request_id, records):
+        raise ValueError("previously saved fills changed or disappeared")
+
+
+async def persist_fills(
+    db, request_id: str, fills: tuple[SaleFill, ...] | None, previous: str
+) -> str:
+    """Compare the stored set before accepting additional exchange evidence."""
+    cursor = await db.execute(FILL_ROWS, (request_id,))
+    saved = await cursor.fetchall()
+    verify_saved_fills(request_id, previous, saved)
+    if fills is None:
+        if saved:
+            raise ValueError("direct receipt would discard fill evidence")
+        return "aggregate"
     expected = {part.fill_id: part.record(request_id) for part in fills}
-    cursor = await db.execute(
-        """
-        SELECT fill_id, client_order_id, order_id, trade_id, created, quantity, price, fee, is_taker
-        FROM exit_fills WHERE client_order_id = ?
-    """,
-        (request_id,),
-    )
-    for row in await cursor.fetchall():
+    evidence = _fill_evidence(request_id, expected.values())
+    for row in saved:
         if expected.pop(row[0], None) != tuple(row):
             raise ValueError("previous fill changed or disappeared")
     if expected:
@@ -172,3 +201,4 @@ async def persist_fills(db, request_id: str, fills: tuple[SaleFill, ...]) -> Non
         """,
             list(expected.values()),
         )
+    return evidence

@@ -203,6 +203,7 @@ class DatabaseManager(TradingLoggerMixin):
                 remaining TEXT,
                 proceeds TEXT NOT NULL DEFAULT '0',
                 fees TEXT,
+                fill_evidence TEXT NOT NULL DEFAULT 'legacy',
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
@@ -338,6 +339,12 @@ class DatabaseManager(TradingLoggerMixin):
             if 'strategy' not in column_names:
                 await db.execute("ALTER TABLE positions ADD COLUMN strategy TEXT")
                 self.logger.info("Added strategy column to positions table")
+
+            cursor = await db.execute("PRAGMA table_info(exit_receipts)")
+            if 'fill_evidence' not in [col[1] for col in await cursor.fetchall()]:
+                await db.execute(
+                    "ALTER TABLE exit_receipts ADD COLUMN fill_evidence TEXT NOT NULL DEFAULT 'legacy'"
+                )
 
             cursor = await db.execute("PRAGMA table_info(trade_logs)")
             if 'strategy' not in [col[1] for col in await cursor.fetchall()]:
@@ -553,8 +560,9 @@ class DatabaseManager(TradingLoggerMixin):
                 return False
             await db.execute("""
                 INSERT INTO exit_receipts (client_order_id, position_id, market_id, side,
-                    entry_time, entry_price, starting_quantity, requested_count, limit_cents, state, ioc)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 1)
+                    entry_time, entry_price, starting_quantity, requested_count, limit_cents, state, ioc,
+                    fill_evidence)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 1, 'aggregate')
             """, (intent.client_id, position.id, position.market_id, position.side,
                   position.timestamp.isoformat(), position.entry_price, str(position.quantity),
                   str(intent.requested), intent.limit_cents))
@@ -589,7 +597,7 @@ class DatabaseManager(TradingLoggerMixin):
                     raise ValueError("missing fills for a previously acknowledged order")
             else:
                 check_fills(dict(row), fills, receipt)
-                await persist_fills(db, intent.client_id, fills)
+            evidence = await persist_fills(db, intent.client_id, fills, row["fill_evidence"])
             context = money_math()
             remaining = context.subtract(Decimal(str(position.quantity)), sold)
             stored_qty = contracts(remaining or position.quantity)
@@ -608,11 +616,12 @@ class DatabaseManager(TradingLoggerMixin):
                 return False
             result = await db.execute("""
                 UPDATE exit_receipts SET state = ?, order_id = ?, ioc = COALESCE(?, ioc), filled = ?,
-                    remaining = ?, proceeds = ?, fees = ?, updated_at = CURRENT_TIMESTAMP
+                    remaining = ?, proceeds = ?, fees = ?, fill_evidence = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE client_order_id = ? AND state IN ('pending', 'resting')
             """, (receipt.state, receipt.order_id, receipt.ioc, format(receipt.filled, "f"),
                   format(receipt.remaining, "f"), format(receipt.proceeds, "f"),
-                  format(receipt.fees, "f") if receipt.fees is not None else None, intent.client_id))
+                  format(receipt.fees, "f") if receipt.fees is not None else None,
+                  evidence, intent.client_id))
             if result.rowcount != 1:
                 return False
             if sold:

@@ -455,3 +455,49 @@ async def test_terminal_history_may_omit_create_flags_but_cannot_rewrite_them(tm
     del src.order["time_in_force"], src.order["reduce_only"]
     assert await review(db, held, src) == "closed"
     assert read(db)[0]["ioc"] == 1
+
+
+@pytest.mark.parametrize("edit", ["delete", "replace", "role", "marker"])
+async def test_changed_local_details_cannot_be_silently_restored_on_next_read(tmp_path, edit):
+    db, held, src = await pending(tmp_path, legacy=True)
+    first = fill("a", 3)
+    src.pages["portfolio/fills"] = [[first]]
+    src.order.update(status="resting", fill_count_fp="3.00", remaining_count_fp="7.00")
+    assert await review(db, held, src) == "shrunk"
+    assert read(db)[0]["fill_evidence"].startswith("v1:1:")
+    [held] = await db.get_open_live_positions()
+    with sqlite3.connect(db.db_path) as conn:
+        conn.execute(
+            {
+                "delete": "DELETE FROM exit_fills",
+                "replace": "UPDATE exit_fills SET fill_id='changed'",
+                "role": "UPDATE exit_fills SET is_taker=1-is_taker",
+                "marker": "UPDATE exit_receipts SET fill_evidence='unknown'",
+            }[edit]
+        )
+    before = read(db, "SELECT * FROM exit_fills")
+    src.order.update(status="executed", fill_count_fp="10.00", remaining_count_fp="0.00")
+    src.pages["portfolio/fills"] = [[first, fill("b", 7)]]
+    await assert_held(db, held, src)
+    assert read(db, "SELECT * FROM exit_fills") == before
+
+
+async def test_reordered_pages_have_one_stable_record_and_can_grow(tmp_path):
+    db, held, src = await pending(tmp_path, legacy=True)
+    first = fill("a", 2)
+    second = fill("b", 1)
+    src.pages["portfolio/fills"] = [[second], [first]]
+    src.order.update(status="resting", fill_count_fp="3.00", remaining_count_fp="7.00")
+    assert await review(db, held, src) == "shrunk"
+    original = read(db)[0]["fill_evidence"]
+    assert original.startswith("v1:2:")
+    [held] = await db.get_open_live_positions()
+    src.pages["portfolio/fills"] = [[first, second]]
+    assert await review(db, held, src) == "unchanged"
+    assert read(db)[0]["fill_evidence"] == original
+    [held] = await db.get_open_live_positions()
+    src.order.update(status="executed", fill_count_fp="10.00", remaining_count_fp="0.00")
+    src.pages["portfolio/fills"] = [[fill("c", 7)], [first, second]]
+    assert await review(db, held, src) == "closed"
+    assert read(db)[0]["fill_evidence"].startswith("v1:3:")
+    assert [s.quantity for s in await db.get_all_trade_logs()] == [3, 7]
