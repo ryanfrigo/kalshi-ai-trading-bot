@@ -38,6 +38,18 @@ def fixed_amount(raw: object) -> Decimal:
     return Decimal(raw)
 
 
+def whole_cent_limit(price: object) -> int | None:
+    """Accept exact advertised whole-cent ticks independent of caller rounding."""
+    if type(price) not in (int, float, Decimal):
+        return None
+    raw = Decimal(str(price))
+    if not raw.is_finite() or not Decimal("0.01") <= raw <= Decimal("0.99"):
+        return None
+    numerator, denominator = raw.as_integer_ratio()
+    cents, remainder = divmod(numerator * 100, denominator)
+    return None if remainder else cents
+
+
 def fixed_count(raw: object) -> Decimal:
     """A nonnegative fixed-point number of contracts, in hundredths or larger."""
     if not isinstance(raw, str) or not _COUNT.fullmatch(raw):

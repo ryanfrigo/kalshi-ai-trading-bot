@@ -7,7 +7,7 @@ import math
 import uuid
 from dataclasses import replace
 from datetime import datetime
-from decimal import Decimal, ROUND_DOWN
+from decimal import Decimal
 from typing import Optional, Dict
 
 from kalshi_toolbox.config.trading_mode import entry_mode, run_blocks_write, trading_scope
@@ -18,7 +18,7 @@ from kalshi_toolbox.clients.kalshi_client import (
     KalshiClient, KalshiOrderBlocked, build_order_v2_payload, order_definitely_rejected,
 )
 from kalshi_toolbox.utils.market_prices import get_market_prices, is_tradeable_market
-from kalshi_toolbox.utils.balances import amount_cents, fixed_count, money_math
+from kalshi_toolbox.utils.balances import amount_cents, fixed_count, money_math, whole_cent_limit
 from kalshi_toolbox.utils.entry_receipts import EntryReceipt, entry_receipt
 from kalshi_toolbox.utils.exit_receipts import (
     PENDING_EXIT_PREFIX, ExitIntent, ExitReceipt, contracts, direct_exit,
@@ -188,13 +188,11 @@ async def place_sell_limit_order(
         return False
 
     try:
-        if (type(limit_price) not in (int, float, Decimal) or not 0 < limit_price < 1
+        cents = whole_cent_limit(limit_price)
+        if (cents is None
                 or position.side not in ("YES", "NO") or position.status != "open"
                 or type(position.live) not in (bool, int) or position.live != 1
                 or type(position.id) is not int or position.id < 1):
-            return False
-        cents = Decimal(str(limit_price)) * 100
-        if cents != int(cents) or not 1 <= cents <= 99:
             return False
         identifier(position.market_id)
         if position.exit_order_id is not None:
@@ -208,14 +206,13 @@ async def place_sell_limit_order(
         if sellable is None or sellable <= 0:
             logger.warning("Exit refused. No verified quantity available.")
             return False
-        count = min(contracts(snapshot.quantity), Decimal(str(sellable)).quantize(
-            Decimal("0.01"), rounding=ROUND_DOWN))
-        intent = ExitIntent(str(uuid.uuid4()), count, int(cents))
+        count = min(contracts(snapshot.quantity), contracts(sellable))
+        intent = ExitIntent(str(uuid.uuid4()), count, cents)
         pending = intent.pending(snapshot)
         side = snapshot.side.lower()
         request = dict(
             ticker=snapshot.market_id, client_order_id=intent.client_id, side=side,
-            action="sell", count=float(count), type_="limit", **{side + "_price": int(cents)},
+            action="sell", count=float(count), type_="limit", **{side + "_price": cents},
         )
         submitted = build_order_v2_payload(**request)
         if fixed_count(submitted["count"]) != count:

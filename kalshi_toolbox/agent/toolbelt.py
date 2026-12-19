@@ -27,6 +27,7 @@ from kalshi_toolbox.utils.direct_receipts import verify_acknowledgement
 from kalshi_toolbox.risk.risk_governor import runtime_file
 from kalshi_toolbox.utils.balances import (
     amount_cents, balance_cents, fixed_amount, fixed_count, money_math, signed_count,
+    whole_cent_limit as _limit_cents,
 )
 from kalshi_toolbox.utils.fees import affordable_contracts
 from kalshi_toolbox.utils.market_quote import MarketQuote, fetch_active_quote
@@ -51,18 +52,6 @@ def _normalize_ticker(ticker) -> Optional[str]:
         return None
     t = ticker.strip().upper()
     return t if _TICKER_RE.fullmatch(t) else None
-
-
-def _limit_cents(price) -> int | None:
-    """Never silently move an explicit buy or sell limit to a different tick."""
-    if isinstance(price, bool) or not isinstance(price, (int, float, Decimal)):
-        return None
-    raw = Decimal(str(price))
-    if not raw.is_finite() or not Decimal("0.01") <= raw <= Decimal("0.99"):
-        return None
-    numerator, denominator = raw.as_integer_ratio()
-    cents, remainder = divmod(numerator * 100, denominator)
-    return None if remainder else cents
 
 
 def cap_count(

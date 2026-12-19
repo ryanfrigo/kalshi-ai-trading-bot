@@ -4,7 +4,7 @@ import asyncio
 import sqlite3
 from dataclasses import replace
 from datetime import datetime
-from decimal import Decimal
+from decimal import Context, Decimal, Inexact, ROUND_DOWN, ROUND_UP, localcontext
 from unittest.mock import AsyncMock
 
 import pytest
@@ -217,6 +217,31 @@ async def test_no_rounding_away_the_submitted_price(case, price):
     db, pos, ex = case
     assert not await run(case, price=price)
     assert not ex.sent and not read(db)
+
+
+@pytest.mark.parametrize("rounding", [ROUND_UP, ROUND_DOWN])
+@pytest.mark.parametrize("trap", [True, False])
+async def test_exit_floor_and_fractional_size_ignore_decimal_context(case, rounding, trap):
+    db, pos, ex = case
+    ex._held_on_side.return_value = Decimal("3.29")
+    with localcontext(Context(prec=1, rounding=rounding)) as ctx:
+        ctx.traps[Inexact] = trap
+        await run(case, price=Decimal("0.5800"))
+        assert len(ex.sent) == 1
+        assert (ex.sent[0]["yes_price"], ex.sent[0]["count"]) == (58, 3.29)
+        [saved] = read(db)
+        assert saved["limit_cents"] == 58 and saved["requested_count"] == "3.29"
+        assert saved["state"] == "terminal" and saved["proceeds"] == "2.0398"
+        assert not ctx.flags[Inexact]
+
+
+@pytest.mark.parametrize("price", [0.58001, Decimal("0.58001"), Decimal("0.57999999999")])
+async def test_low_precision_must_not_turn_a_subcent_sale_into_an_order(case, price):
+    db, _, ex = case
+    with localcontext(Context(prec=3)) as ctx:
+        assert not await run(case, price=price)
+        assert not ex.sent and not read(db) and not ctx.flags[Inexact]
+    ex._held_on_side.assert_not_awaited()
 
 
 @pytest.mark.parametrize("stage", ["claim", "log", "quantity", "receipt"])
