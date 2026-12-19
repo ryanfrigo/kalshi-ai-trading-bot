@@ -155,3 +155,21 @@ def test_fails_if_template_is_missing_from_the_wheel(tmp_path, monkeypatch, caps
 
     monkeypatch.setattr(self_test, "files", lambda _: tmp_path)
     assert json.loads(invoke(capsys, "--json", failed=True))["checks"]["reports"] is False
+
+
+def test_incomplete_account_lesson_fails_even_when_old_templates_exist(tmp_path, monkeypatch):
+    from kalshi_toolbox import self_test
+
+    for directory, filename in (
+        ("data", "depth"),
+        ("sim", "review"),
+        ("sim", "investigation"),
+        ("agent", "activity"),
+    ):
+        dest = tmp_path / directory / (filename + ".html")
+        dest.parent.mkdir(exist_ok=True)
+        dest.write_bytes((ROOT / "kalshi_toolbox" / directory / dest.name).read_bytes())
+    monkeypatch.setattr(self_test, "files", lambda _: tmp_path)
+    assert self_test._reports()
+    (tmp_path / "agent/activity.html").write_text("<html></html>")
+    assert not self_test._reports()

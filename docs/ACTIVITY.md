@@ -4,10 +4,17 @@ A fictional account starts with $20. After four fills and two settlements it end
 
 ```bash
 kalshi-bot equity --demo-ledger
-kalshi-bot equity --example-ledger
+kalshi-bot equity --demo-ledger --html
 ```
 
-Both commands work offline without credentials. From a checkout, use `python cli.py` in place of `kalshi-bot`. The second command prints the 13-line [fictional input](../kalshi_toolbox/agent/activity_example.py).
+Both commands work offline without credentials. From a checkout, use `python cli.py` in place of `kalshi-bot`. Open `data/reports/account-replay.html` in a browser. An optional path after `--html` selects another destination. Only the built-in example can become a page.
+
+![Fictional account growing by $4.915 in cash while losing $0.085 after transfers](assets/account-replay.png)
+
+1. Choose **Without transfers**. The scale changes to show small movements. Each point subtracts the transfers before that checkpoint. Time-weighted return is a separate percentage.
+2. Select a dot or focus one and use the arrow keys. At noon on January 1, two YES contracts and one NO are worth $1.40 together. The $10 deposit follows the checkpoint.
+3. Try **Wrong market** and **Extra cent**. Each withholds the result until you restore the matching records. Read the evidence before applying the repair.
+4. Download the original 13-line [fictional input](../kalshi_toolbox/agent/activity_example.py) from the matched view or print it to the terminal with `kalshi-bot equity --example-ledger`. Use the exercise below to reproduce both errors.
 
 ## Find the mismatch
 

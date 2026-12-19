@@ -191,7 +191,7 @@ Seven runnable scripts live in [`examples/`](examples/):
 | `attribution` | [Check shared-account fills by order ID](docs/STRATEGY_REVIEW.md#review-a-shared-account). Try `python cli.py attribution --demo --html` offline |
 | `quote` | Estimate break-even probability and payoff after fees and extra costs, offline |
 | `depth` | [Explore partial fills and fee rounding](docs/DEPTH.md) offline with `python cli.py depth --demo --html` |
-| `equity` | [Check aggregate cash flows](docs/STRATEGY_REVIEW.md#reconcile-a-portfolio-offline) or [replay an account](docs/ACTIVITY.md). Find the hidden loss with `python cli.py equity --demo-ledger` without keys |
+| `equity` | [Check aggregate cash flows](docs/STRATEGY_REVIEW.md#reconcile-a-portfolio-offline) or [find a loss hidden by transfers](docs/ACTIVITY.md). Try `python cli.py equity --demo-ledger --html` without keys |
 | `status`, `brief` | Balance and positions; `brief` adds the governor verdict as JSON |
 | `trade`, `close` | One guarded order, or one guarded exit |
 | `close-all` | Attempt account-wide limit exits. This can affect manual positions. Check the exchange for unfilled quantities |

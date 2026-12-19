@@ -1,0 +1,576 @@
+<!doctype html>
+<!-- kalshi-toolbox:fictional-activity-v1 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'sha256-__SCRIPT_HASH__'">
+<title>Account replay · Kalshi toolbox</title>
+<style>
+:root{
+  color-scheme:light;--paper:#f5f6ee;--ink:#102f29;--dim:#4e655e;--rule:#d0d8ca;
+  --night:#103a30;--green:#036346;--lime:#bef58f;--amber:#fadc9a;--mist:#d0e6d9;
+  --loss:#9a3925;--peach:#ffbc9f;--tint:#edf3e9;--card:#fffefa;
+  --mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+  --serif:"Iowan Old Style","Palatino Linotype",Georgia,serif;
+}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.45 "Avenir Next","Segoe UI",Arial,sans-serif;
+  background:var(--paper);color:var(--ink);font-variant-numeric:tabular-nums}
+header,main,footer{width:min(1140px,92%);margin:auto}
+h1,h2,h3,p,dl,dd,fieldset,legend,ol{margin:0;padding:0}
+button,summary,input,label{font:inherit;cursor:pointer;color:inherit;touch-action:manipulation}
+button{background:none;border:none;min-height:44px;padding:0}
+button:focus-visible,summary:focus-visible,input:focus-visible+span{outline:3px solid #285ab1;outline-offset:3px}
+[hidden]{display:none!important}
+.sr,input[type=radio]{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
+.kicker{font:600 11px/1.4 var(--mono);text-transform:uppercase;letter-spacing:.11em}
+.num,dd,.amount,.ticks,.point,.point-name,.ref{font-family:var(--mono)}
+header,.brand,.tools,.intro,.row,.axis-head,.stamp,.pair,dl>div,.check-head,footer{
+  display:flex;align-items:center;justify-content:space-between;gap:14px}
+header{min-height:70px;border-bottom:1px solid var(--rule)}
+.brand{font-weight:700;letter-spacing:-.02em;gap:11px}
+.brand svg{width:30px;height:30px}
+.brand .kicker{border-left:1px solid var(--rule);padding-left:14px;color:var(--dim);letter-spacing:.065em}
+.tools button,summary,#download{font-size:14px;font-weight:650;color:var(--green)}
+.tools button{padding:0 6px}
+.tools button:hover,#download:hover,summary:hover{text-decoration:underline;text-underline-offset:4px}
+.intro{padding:30px 0 27px;align-items:flex-end}
+h1{font:500 clamp(36px,4.4vw,62px)/1.04 var(--serif);letter-spacing:-.055em;text-wrap:balance}
+.intro p{margin-top:10px;color:var(--dim);max-width:620px;text-wrap:pretty}
+fieldset{min-width:0;border:0}
+legend{color:var(--dim);margin-bottom:8px}
+.choice{display:flex;gap:2px;padding:4px;background:#e6ebe1;border-radius:11px}
+.choice label{flex:1 1 auto;display:flex;min-width:0;position:relative}
+.choice span{flex:1;display:grid;place-items:center;border-radius:8px;min-height:38px;color:var(--dim);
+  font-size:14px;font-weight:600;white-space:nowrap;padding:4px 14px;text-align:center}
+.choice label:hover span{color:var(--ink);background:#f5f7f1}
+.choice input:checked+span{background:var(--night);color:white}
+.choices{flex-shrink:0}
+.board{display:grid;grid-template-columns:minmax(0,1.85fr) minmax(305px,1fr);gap:18px}
+.card,.receipt,.check,.problem{border-radius:18px;padding:24px 27px;min-width:0}
+.card,.check,.problem{background:var(--card);border:1px solid var(--rule)}
+.axis-head{align-items:flex-start}
+.axis-head .choice{background:var(--tint)}
+.axis-head .choice span{font-size:13px;padding-inline:12px}
+.axis-head .choice input:checked+span{background:var(--card);color:var(--ink);box-shadow:0 1px 3px #103a302e}
+.axis-head .kicker,.check .kicker,.ticks,.caption,.explain,.context,.note,.hint{color:var(--dim)}
+.amount{font-size:clamp(32px,3.5vw,48px);font-weight:550;letter-spacing:-.07em;line-height:1.2;margin-top:6px;color:var(--green)}
+#delta.loss,.loss{color:var(--loss)}
+.explain{font-size:14px;margin-top:5px}
+.chart{margin:39px 32px 0 83px;position:relative;height:179px;color:var(--green)}
+.chart.adjusted{color:var(--loss)}
+.chart svg{position:absolute;width:100%;height:100%;left:0;top:0;overflow:visible}
+.chart .tick{position:absolute;right:calc(100% + 43px);transform:translateY(-50%);font-size:12px}
+.point{position:absolute;transform:translate(-50%,-50%);width:52px;height:44px;
+  display:grid;place-items:center;z-index:1;border-radius:10px}
+.point::before{content:"";display:block;width:10px;height:10px;background:var(--card);
+  border:2px solid currentColor;border-radius:50%}
+.point[aria-pressed=true]::before,.point:hover::before{background:currentColor;border-color:var(--card);
+  box-shadow:0 0 0 2px currentColor,0 0 0 7px #dfece3}
+.adjusted .point[aria-pressed=true]::before,.adjusted .point:hover::before{
+  box-shadow:0 0 0 2px currentColor,0 0 0 7px #f9e9df}
+.point span{background:var(--card);box-shadow:0 0 0 2px var(--card);border-radius:2px;position:absolute;bottom:calc(50% + 16px);color:var(--ink);font-size:13px;font-weight:600}
+.point-name{position:absolute;top:calc(100% + 22px);transform:translateX(-50%);min-width:60px;
+  padding:3px;border-radius:7px;line-height:1.3;font-size:12px;color:var(--dim)}
+.point-name span{display:block;font-size:11px}
+.point-name[aria-pressed=true]{background:var(--tint);color:var(--green);font-weight:650}
+.point-name:hover{text-decoration:underline}
+.caption{margin-top:83px;padding-top:13px;border-top:1px solid var(--rule);font-size:13px}
+.receipt{background:var(--night);color:white;display:flex;flex-direction:column}
+.stamp{justify-content:flex-start;gap:9px;color:var(--lime)}
+.stamp svg{width:18px;height:18px}
+.receipt .amount{color:var(--peach);margin:12px 0 2px}
+.receipt h2{font-size:15px;font-weight:500;color:var(--mist)}
+.receipt dl{margin:17px 0 14px}
+dl>div{font-size:14px;padding:5px 0}
+.receipt dt,.receipt .note{color:var(--mist)}
+.receipt .stats{border-top:1px dashed #608175;margin:auto 0 0;padding-top:12px}
+.note,.hint{font-size:13px}
+.receipt .note{margin-top:9px}
+.positive{color:var(--lime)}
+.check{margin-top:18px}
+.check h2,.problem h2{font:500 28px/1.12 var(--serif);letter-spacing:-.035em}
+.check h2{margin-top:6px}
+.check-head{border-bottom:1px solid var(--rule);padding-bottom:16px}
+.context{font-size:14px;max-width:470px;text-align:right}
+.pair{gap:24px;align-items:flex-start;padding-top:14px}
+.pair>div{flex:1;min-width:0}
+.pair>div+div{padding-left:24px;border-left:1px solid var(--rule)}
+h3{font-size:15px;margin-bottom:6px}
+.pair dt,.pair p{color:var(--dim);font-size:14px}
+.pair dd{font-size:14px}
+.pair dl>div{padding:3px 0;gap:4px}
+.pair p+p{margin-top:5px}
+.source{margin-top:20px;padding:0 4px}
+summary{padding:13px 0}
+.records{counter-reset:row;list-style:none}
+.records li{border-top:1px solid var(--rule);display:grid;grid-template-columns:90px 86px 1fr;
+  column-gap:10px;padding:10px 12px;align-items:baseline;font-size:14px}
+.records li.active{background:#e3efdf}
+.records .ref,.records time{color:var(--dim);font:12px var(--mono)}
+.records .ref::before{counter-increment:row;content:"Row " counter(row)}
+#download{padding-left:6px}
+footer{border-top:1px solid var(--rule);padding:19px 0 30px;font-size:13px;color:var(--dim);margin-top:14px}
+footer p{max-width:810px}
+footer .kicker{flex:none}
+.problem{display:grid;grid-template-columns:1.2fr 1fr;gap:28px;padding:34px;align-items:center}
+.blocked{align-self:flex-start;background:#ffebce;color:#74421b;padding:7px 10px;border-radius:6px;display:inline-block}
+.problem h2{font-size:35px;margin-top:18px}
+.problem p{margin-top:10px;max-width:480px}
+#fix{margin-top:22px;background:var(--green);color:white;font-size:15px;font-weight:600;border-radius:9px;padding:10px 18px}
+#fix:hover{background:var(--night)}
+.contrast{padding:22px 24px;background:var(--tint);border-radius:12px}
+.contrast div{padding:17px 0;display:block}
+.contrast div+div{border-top:1px solid var(--rule)}
+.contrast dt{color:var(--dim)}
+.contrast dd{font-size:23px;letter-spacing:-.04em;margin-top:6px}
+@media (max-width:1050px){
+  .card,.receipt,.check{padding:21px}
+  .axis-head{display:grid;grid-template-columns:1fr}
+  .axis-head .choice{max-width:360px}
+  .chart{height:152px}
+  .intro{align-items:flex-start;flex-direction:column;gap:18px}
+  .intro p{max-width:760px}
+  .pair{gap:14px}
+  .pair>div+div{padding-left:14px}
+}
+@media (max-width:835px){
+  .board{grid-template-columns:1fr;gap:14px}
+  .axis-head{display:flex}
+  .receipt{display:grid;grid-template-columns:1fr 1fr;column-gap:20px;align-items:center}
+  .receipt dl{margin:0}
+  .receipt .stats{display:flex;gap:32px;grid-column:1/-1;padding-top:10px;margin-top:16px}
+  .receipt .stats>div{flex:1}
+  .receipt .note{grid-column:1/-1}
+  .pair{flex-wrap:wrap}
+  .pair>div{flex:1 1 42%}
+  .pair>div:last-child{flex:1 1 100%;padding-left:0;border:0}
+  .problem{grid-template-columns:1fr}
+  .problem p{max-width:none}
+  .context{max-width:280px}
+  footer{flex-wrap:wrap}
+}
+@media (max-width:620px){
+  .brand{gap:6px;font-size:14px;display:grid;grid-template-columns:28px 1fr;row-gap:0}
+  .brand svg{grid-row:span 2;width:24px}
+  .brand .kicker{font-size:9px;border-left:none;padding-left:0}
+  .tools{gap:4px}
+  .tools button{font-size:13px}
+  .intro{padding:24px 0 17px}
+  h1{font-size:clamp(35px,8.7vw,49px)}
+  .intro p{font-size:15px}
+  .choices{width:100%}
+  .choice span,.axis-head .choice span{font-size:13px;padding:3px 7px;min-height:42px}
+  .card,.receipt,.check,.problem{padding:18px}
+  .axis-head,.check-head{display:block}
+  .axis-head fieldset{margin-top:12px}
+  .context{text-align:left;margin-top:9px;max-width:none}
+  .check h2{font-size:25px}
+  .chart{margin:38px 22px 0 63px;height:130px}
+  .chart .tick{right:calc(100% + 23px);font-size:11px}
+  .point span{font-size:12px}
+  .point-name{min-width:50px;font-size:11px}
+  .pair,.receipt,.receipt .stats{display:block}
+  .receipt dl{margin-top:14px}
+  .pair>div+div,.pair>div:last-child{padding:14px 0 0;border:0;border-top:1px solid var(--rule);margin-top:14px}
+  .records li{grid-template-columns:64px 1fr;row-gap:5px}
+  .records li span:last-child{grid-column:1/-1}
+  .row{flex-wrap:wrap;gap:2px}
+  .contrast dd{font-size:20px}
+}
+@media (max-width:380px){
+  .card,.receipt,.problem,.check{padding:14px}
+  .choice span,.axis-head .choice span{font-size:12px;padding:4px}
+  .chart{margin-left:55px}
+  .chart .tick{right:calc(100% + 19px);font-size:10px}
+  .point span{font-size:11px}
+  .point-name{min-width:46px}
+  .point{width:44px}
+  .contrast{padding:12px}
+}
+@media print{
+  @page{size:A4;margin:12mm}
+  :root{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+  body{background:white}
+  header,main,footer{width:100%}
+  .tools,.source,.choices,#fix,.axis-head fieldset{display:none}
+  .intro{padding:17px 0}
+  .check,.receipt,.problem{break-inside:avoid}
+  header{min-height:50px}
+  .board{display:block}
+  .receipt{display:grid;grid-template-columns:1fr 1fr;column-gap:24px;margin-top:12px}
+  .card,.receipt,.check{padding:15px 19px}
+  .chart{height:103px}
+  .caption{margin-top:76px;padding-top:8px}
+  .receipt dl{margin:0}
+  .receipt .stats,.receipt .note{grid-column:1/-1}
+  .receipt .stats{display:flex;gap:36px;padding-top:7px;margin-top:8px}
+  .receipt .stats>div{flex:1}
+  .receipt dl>div{padding:2px 0}
+  .check{margin-top:12px}
+  .check-head{padding-bottom:10px}
+  .pair{flex-wrap:nowrap}
+  .pair>div,.pair>div:last-child{flex:1 1 30%}
+  .check h2{font-size:23px}
+  header{min-height:42px}
+  .intro{padding:12px 0}
+  .intro p{margin-top:6px}
+  .chart{margin-top:30px}
+  .context{max-width:340px;font-size:13px}
+  .caption{margin-top:70px}
+  .receipt,.check{margin-top:10px}
+  .card,.receipt,.check{padding:12px 18px}
+  .point-name{top:calc(100% + 16px)}
+  footer{padding:7px 0;margin-top:8px;font-size:12px}
+  footer .kicker{display:none}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
+      <rect x="1" y="1" width="30" height="30" rx="8" fill="#103a30"/>
+      <path d="M9 23V15m7 8V9m7 14V12" stroke="#bef58f" stroke-width="3.7"/>
+    </svg>
+    Kalshi toolbox
+    <span class="kicker">Fictional account</span>
+  </div>
+  <div class="tools"><button id="reset">Reset</button><button id="print">Print</button></div>
+</header>
+<main>
+  <noscript>Enable JavaScript locally to explore this example, or run the fictional exercise with <code>kalshi-bot equity --demo-ledger</code>.</noscript>
+  <section class="intro" aria-label="Choose an exercise">
+    <div>
+      <h1 id="title">Account replay</h1>
+      <p id="summary">Follow the cash and the contracts through four checkpoints.</p>
+    </div>
+    <fieldset class="choices">
+      <legend class="kicker">Choose the records</legend>
+      <div class="choice">
+        <label><input type="radio" name="case" value="match" checked><span>Matched</span></label>
+        <label><input type="radio" name="case" value="inventory"><span>Wrong market</span></label>
+        <label><input type="radio" name="case" value="cash"><span>Extra cent</span></label>
+      </div>
+    </fieldset>
+  </section>
+  <p class="sr" aria-live="polite" id="status"></p>
+  <div id="matched" hidden>
+    <div class="board">
+      <section class="card" aria-labelledby="view">
+        <div class="axis-head">
+          <div><h2 class="kicker" id="view"></h2><p class="amount" id="delta"></p></div>
+          <fieldset>
+            <legend class="sr">Include or remove external transfers</legend>
+            <div class="choice">
+              <label><input type="radio" name="mode" value="equity" checked><span>Account value</span></label>
+              <label><input type="radio" name="mode" value="adjusted"><span>Without transfers</span></label>
+            </div>
+          </fieldset>
+        </div>
+        <p class="explain" id="explain"></p>
+        <div class="chart" id="chart" role="group" aria-label="Inspect a checkpoint" aria-describedby="caption">
+          <svg viewBox="0 0 300 100" preserveAspectRatio="none" aria-hidden="true">
+            <path d="M0 0H300 M0 50H300 M0 100H300" stroke="#ccd6ca" fill="none" vector-effect="non-scaling-stroke" stroke-dasharray="3 4"/>
+            <path id="line" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" stroke-dasharray="6 4" fill="none"/>
+          </svg>
+          <div class="ticks" id="ticks" aria-hidden="true"></div>
+          <div id="points"></div>
+        </div>
+        <p class="caption" id="caption">Select a dot to inspect the cash and positions below. Lines connect four observations, 12 hours apart.</p>
+      </section>
+      <section class="receipt" aria-labelledby="net-label">
+        <div>
+          <div class="stamp kicker">
+            <svg viewBox="0 0 18 18" aria-hidden="true" stroke="currentColor" fill="none" stroke-width="1.5">
+              <circle cx="9" cy="9" r="8"/><path d="m5 9 3 3 5-6"/>
+            </svg>
+            Cash &amp; holdings agree
+          </div>
+          <p class="amount" id="net"></p>
+          <h2 id="net-label">Net change excluding transfers</h2>
+        </div>
+        <dl>
+          <div><dt>Gross contract P&amp;L</dt><dd id="gross"></dd></div>
+          <div><dt>Fees</dt><dd id="fees"></dd></div>
+          <div><dt>Rebate</dt><dd id="rebate" class="positive"></dd></div>
+          <div><dt>Adjustment</dt><dd id="other"></dd></div>
+        </dl>
+        <dl class="stats">
+          <div><dt>Time-weighted return</dt><dd id="twr"></dd></div>
+          <div><dt>Observed drawdown</dt><dd id="drawdown"></dd></div>
+        </dl>
+        <p class="note">Returns link the periods between transfers. The worst dip between observations is unknown.</p>
+      </section>
+    </div>
+    <section class="check" aria-labelledby="when">
+      <div class="check-head">
+        <div><p id="step" class="kicker"></p><h2 id="when"></h2></div>
+        <p id="context" class="context"></p>
+      </div>
+      <div class="pair">
+        <div>
+          <h3>Account value</h3>
+          <dl>
+            <div><dt>Cash</dt><dd id="cash"></dd></div>
+            <div><dt>Marked holdings</dt><dd id="marks"></dd></div>
+            <div><dt>Total</dt><dd id="value"></dd></div>
+          </dl>
+        </div>
+        <div>
+          <h3>Contracts held</h3>
+          <div id="holdings"></div>
+        </div>
+        <div>
+          <h3>Transfer timing</h3>
+          <p id="transfer"></p>
+          <p id="stripped"></p>
+        </div>
+      </div>
+    </section>
+    <div class="source">
+      <div class="row">
+        <details id="evidence"><summary>Inspect the 13 source rows</summary></details>
+        <button id="download">Download example JSONL ↓</button>
+      </div>
+      <ol id="records" class="records" hidden></ol>
+    </div>
+  </div>
+  <section class="problem" id="problem" hidden aria-labelledby="issue">
+    <div>
+      <span class="blocked kicker" id="blocked"></span>
+      <h2 id="issue"></h2>
+      <p id="remedy"></p>
+      <button id="fix"></button>
+    </div>
+    <div class="contrast">
+      <h3 class="kicker">Compare the evidence</h3>
+      <dl>
+        <div><dt id="reported"></dt><dd class="loss" id="mismatch"></dd></div>
+        <div><dt id="expected"></dt><dd id="proof"></dd></div>
+      </dl>
+      <p class="note" id="why"></p>
+    </div>
+  </section>
+</main>
+<footer>
+  <p>Fictional records only. A match checks arithmetic. Confirm completeness, marks and ownership separately before attributing performance.</p>
+  <span class="kicker">Account replay · USD</span>
+</footer>
+<script>
+"use strict";
+const lesson = __LESSON__;
+const by = id => document.getElementById(id);
+const put = (id, value) => { by(id).textContent = value; };
+const records = lesson.example.trim().split("\n").map(line => JSON.parse(line));
+const points = lesson.points;
+const metrics = lesson.metrics;
+const sign = n => n < 0 ? "−" : n > 0 ? "+" : "";
+function usd(value, signed = false, fixed = false) {
+  const n = Number(value);
+  const s = Math.abs(n).toFixed(3);
+  return (signed || n < 0 ? sign(n) : "") + "$" + (fixed ? s : s.replace(/0$/, ""));
+}
+const stamp = row => "Jan " + Number(row.at.slice(8,10));
+const hour = row => row.at.slice(11,16);
+const record = point => records[point.row - 1];
+const selected = name => document.querySelector('input[name="' + name + '"]:checked').value;
+function element(type, text, className = "") {
+  const el = document.createElement(type);
+  el.className = className;
+  el.textContent = text;
+  return el;
+}
+function note(message) { put("status", message); }
+
+put("net", usd(metrics.net_pnl_usd, true, true));
+put("gross", usd(metrics.gross_contract_pnl_usd, true, true));
+put("fees", usd(-metrics.fees_usd, true, true));
+put("rebate", usd(metrics.rebates_usd, true, true));
+put("other", usd(metrics.other_net_usd, true, true));
+put("twr", metrics.time_weighted_return_pct.replace("-", "−") + "%");
+put("drawdown", metrics.max_observed_drawdown_pct + "%");
+
+let index = 1;
+const context = [
+  "The opening statement has cash and no positions. Every subsequent fill must explain a change in cash and inventory.",
+  "Three fills left two YES contracts and one NO. This statement captures both holdings before the deposit.",
+  "A partial sale and two settlements closed every position. This statement comes just before the withdrawal.",
+  "No trading followed the withdrawal. The final cash balance includes $5 in net deposits."
+];
+function inspect(i, announce = true) {
+  index = i;
+  const p = points[i], row = record(p);
+  put("step", "Checkpoint " + (i + 1) + " of 4 · Row " + p.row);
+  put("when", stamp(row) + ", 2026 · " + hour(row) + " UTC");
+  put("context", context[i]);
+  put("cash", usd(row.cash));
+  put("marks", usd(p.marks));
+  put("value", usd(p.equity));
+  by("holdings").replaceChildren();
+  const held = Object.entries(row.positions);
+  if (!held.length) by("holdings").append(element("p", "No open contracts."));
+  for (const [name, position] of held) {
+    const n = Number(position.position_fp);
+    const label = name + " · " + Math.abs(n) + (n < 0 ? " NO" : " YES");
+    const price = " at " + usd(position.mark_dollars) + " each";
+    by("holdings").append(element("p", label + price));
+  }
+  const flow = Number(row.flow_after?.amount || 0);
+  put("transfer", flow ? (flow > 0 ? "Deposit" : "Withdrawal") + " just after this row · " +
+    usd(Math.abs(flow)) + "." : "No transfer follows this row.");
+  put("stripped", Number(p.transfers) ?
+    usd(p.adjusted) + " after removing " + usd(p.transfers) + " of prior net deposits." :
+    "No earlier deposits or withdrawals.");
+  for (const point of by("points").children) {
+    point.setAttribute("aria-pressed", String(Number(point.dataset.index) === i));
+  }
+  for (const [n, li] of [...by("records").children].entries()) {
+    li.classList.toggle("active", n === p.row - 1);
+  }
+  if (announce) note(by("step").textContent + ". " + context[i] + " Total " + usd(p.equity) + ".");
+}
+
+function showChart(announce = true) {
+  const mode = selected("mode"), adjusted = mode === "adjusted";
+  const base = record(points[0]), end = points[points.length - 1];
+  const change = adjusted ? metrics.net_pnl_usd : Number(end.equity) - Number(points[0].equity);
+  put("view", adjusted ? "Change without transfers" : "Account value change");
+  put("delta", usd(change, true, true));
+  by("delta").classList.toggle("loss", change < 0);
+  put("explain", usd(base.cash) + " to " + usd(end[mode]) + (adjusted
+    ? " · Each point excludes prior net transfers."
+    : " · Includes a $10 deposit and a $5 withdrawal."));
+  by("chart").classList.toggle("adjusted", adjusted);
+  const top = adjusted ? 20.1 : 30, span = adjusted ? .20 : 10;
+  by("ticks").replaceChildren();
+  for (let i = 0; i < 3; i++) {
+    const tick = element("span", adjusted ? usd(top - i * span / 2) : "$" + (top - i * span / 2), "tick");
+    tick.style.top = (i * 50) + "%";
+    by("ticks").append(tick);
+  }
+  by("points").replaceChildren();
+  const coords = [];
+  points.forEach((point, i) => {
+    const row = record(point), val = Number(point[mode]);
+    const y = (top - val) * 100 / span;
+    coords.push([100 * i, y].join(" "));
+    const button = element("button", "", "point");
+    button.append(element("span", usd(val)));
+    button.style.top = y + "%";
+    const time = element("button", stamp(row), "point-name");
+    time.append(element("span", hour(row)));
+    time.tabIndex = -1;
+    for (const target of [button, time]) {
+      target.dataset.index = i;
+      target.style.left = (100 * i / 3) + "%";
+      target.setAttribute("aria-label", "Inspect " + stamp(row) + " " + hour(row) + " UTC, " + usd(val));
+      target.addEventListener("click", () => inspect(i));
+      target.addEventListener("keydown", event => {
+        const step = ["ArrowRight","ArrowDown"].includes(event.key) ? 1 :
+          ["ArrowLeft","ArrowUp"].includes(event.key) ? -1 : 0;
+        if (!step) return;
+        event.preventDefault();
+        inspect((i + step + points.length) % points.length);
+        by("points").querySelectorAll(".point")[index].focus();
+      });
+      by("points").append(target);
+    }
+  });
+  by("line").setAttribute("d", "M" + coords.join(" L"));
+  inspect(index, false);
+  if (announce) note(by("view").textContent + " " + by("delta").textContent + ". " + by("explain").textContent);
+}
+function describe(row) {
+  if (row.type === "checkpoint") {
+    const cash = "Checkpoint · " + usd(row.cash) + " cash";
+    return row.flow_after ? cash + ", followed by a " + usd(row.flow_after.amount, true) + " transfer" : cash;
+  }
+  if (row.type === "fill") {
+    return (row.book_side === "bid" ? "Buy" : "Sell") + " " + row.count_fp + " " + row.ticker +
+      " YES at " + usd(row.yes_price_dollars) + " · Fee " + usd(row.fee_cost);
+  }
+  if (row.type === "settlement") {
+    return row.ticker + " settles " + row.result.toUpperCase() + " · " + usd(row.revenue) + " received";
+  }
+  return row.type[0].toUpperCase() + row.type.slice(1) + " · " +
+    usd(row.type === "fee" ? -row.amount : row.amount, true);
+}
+for (const row of records) {
+  const li = element("li", "");
+  const time = element("time", stamp(row) + " " + hour(row));
+  time.dateTime = row.at;
+  li.append(element("span", "", "ref"), time, element("span", describe(row)));
+  by("records").append(li);
+}
+by("evidence").addEventListener("toggle", () => { by("records").hidden = !by("evidence").open; });
+by("download").addEventListener("click", () => {
+  const file = new Blob([lesson.example], {type:"application/x-ndjson"});
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(file);
+  link.download = "fictional-account.jsonl";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+});
+
+const problems = {
+  inventory: {
+    title:"One contract changed names.",
+    summary:"The statement total still balances. Compare the market on the statement with the contract in the fill history.",
+    issue:"The holdings disagree.",
+    remedy:"A sale of one BLUE YES from a flat starting position opened one BLUE NO. No fill opened GREEN. Use the original fill to correct the fictional statement.",
+    reported:"Statement · Row 5", mismatch:"1 GREEN NO",
+    expected:"Fill history · Row 4", proof:"1 BLUE NO",
+    why:"Both positions have the same mark. The dollar totals alone would miss the swap.",
+    fix:"Restore BLUE on row 5"
+  },
+  cash: {
+    title:"One cent went missing.",
+    summary:"A copied fee doubled. The cash mismatch first appears three rows after the error.",
+    issue:"The cash totals disagree.",
+    remedy:"The entry on row 2 lists a $0.02 fee. The fictional receipt shows $0.01. Correct the entry and replay the account from the start.",
+    reported:"Replayed cash · $0.02 fee", mismatch:"$18.66",
+    expected:"Statement · Row 5", proof:"$18.67",
+    why:"The first failed checkpoint tells you where the error became visible. Check the earlier receipts for the cause.",
+    fix:"Use the $0.01 receipt fee"
+  }
+};
+function showCase(announce = true) {
+  const scenario = selected("case"), ok = scenario === "match";
+  by("matched").hidden = !ok;
+  by("problem").hidden = ok;
+  if (ok) {
+    put("title", "A deposit hid a loss.");
+    put("summary", "Cash rose by $4.915 in 36 hours. Remove transfers to see what changed.");
+    showChart(false);
+    if (announce) note("Cash and holdings agree. Net change excluding transfers " + by("net").textContent + ".");
+  } else {
+    for (const [id, text] of Object.entries(problems[scenario])) put(id, text);
+    put("blocked", "Results withheld · Row " + lesson.errors[scenario]);
+    note(by("blocked").textContent + ". " + by("issue").textContent);
+  }
+}
+document.querySelectorAll('input[name="mode"]').forEach(el => el.addEventListener("change", () => showChart()));
+document.querySelectorAll('input[name="case"]').forEach(el => el.addEventListener("change", () => showCase()));
+by("fix").addEventListener("click", () => {
+  const radio = document.querySelector('input[value="match"]');
+  radio.checked = true;
+  index = 1;
+  showCase();
+  radio.focus();
+});
+by("reset").addEventListener("click", () => {
+  document.querySelector('input[value="match"]').checked = true;
+  document.querySelector('input[value="equity"]').checked = true;
+  by("evidence").open = false;
+  index = 1;
+  showCase();
+});
+by("print").addEventListener("click", () => window.print());
+showCase(false);
+</script>
+</body>
+</html>

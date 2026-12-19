@@ -252,6 +252,25 @@ def cmd_equity(args: argparse.Namespace) -> None:
     import json
     from kalshi_toolbox.agent.equity import DEMO, ReviewError, review_csv, review_file
 
+    if args.html is not None:
+        if (not args.demo_ledger or args.month is not None or args.previous_file is not None
+                or args.local_totals or args.json):
+            raise SystemExit("Use equity --demo-ledger --html alone to export the fictional lesson.")
+        from kalshi_toolbox.agent.activity_page import render_replay
+        from kalshi_toolbox.utils.local_html import write_local_html
+
+        try:
+            write_local_html(args.html, render_replay())
+        except (ValueError, OSError, RuntimeError):
+            raise SystemExit(
+                "Cannot export the HTML lesson. Check the installation and use a new .html file."
+            ) from None
+        default = "data/reports/account-replay.html"
+        print("Open the fictional account replay in " + (
+            default if args.html == default else "your chosen HTML file."
+        ))
+        return
+
     ledger = args.ledger is not None or args.demo_ledger or args.example_ledger
     fictional = args.demo or args.demo_ledger or args.example_csv or args.example_ledger
     source = "fictional" if fictional else "local"
@@ -2054,6 +2073,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_equity.add_argument("--previous-file", type=Path, metavar="COPY",
                           help="Prior month in the same format. Replay also compares holdings and IDs.")
     p_equity.add_argument("--local-totals", action="store_true", help="Display sensitive aggregate figures")
+    p_equity.add_argument("--html", nargs="?", const="data/reports/account-replay.html", metavar="PATH",
+                          help="Export the interactive fictional account. Use with --demo-ledger only.")
     p_equity.add_argument("--json", action="store_true", help="Machine-readable check result")
     p_equity.set_defaults(func=cmd_equity)
 
