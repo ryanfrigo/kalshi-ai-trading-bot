@@ -161,3 +161,37 @@ def test_simultaneous_public_and_private_exports_cannot_share_one_path(tmp_path)
     winner = path.read_text()
     assert winner in {REVIEW, DEMO}
     assert attempts.count(winner) == 3 and attempts.count(None) == 3
+
+
+def test_offline_script_escapes_html_and_preserves_literal_tokens():
+    import base64
+    import hashlib
+    import json
+
+    from kalshi_toolbox.utils.local_html import render_lesson
+
+    template = "sha256-__SCRIPT_HASH__\n<script>__DATA__</script>"
+    data = {"k": "</script><script>alert(1) // __SCRIPT_HASH__ __DATA__"}
+    page = render_lesson(template, "__DATA__", data)
+    script = page.split("<script>")[1].split("</script>")[0]
+    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+    assert page == f"sha256-{digest}\n<script>{script}</script>"
+    assert json.loads(script) == data
+    with pytest.raises(ValueError):
+        render_lesson(template, "__DATA__", [float("nan")])
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "<script>__DATA__</script>",
+        "__SCRIPT_HASH__ <script>__DATA__ __DATA__</script>",
+        "__SCRIPT_HASH__ __DATA__ <script></script>",
+        "__SCRIPT_HASH__ <script>__DATA__</script><script></script>",
+    ],
+)
+def test_disabled_or_ambiguous_lessons_are_never_exported(template):
+    from kalshi_toolbox.utils.local_html import render_lesson
+
+    with pytest.raises(ValueError):
+        render_lesson(template, "__DATA__", {})

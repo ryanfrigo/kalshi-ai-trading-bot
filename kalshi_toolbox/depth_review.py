@@ -55,10 +55,9 @@ def _display(report: dict) -> None:
 
 def render_lesson() -> str:
     """Build only the fixed fictional scenarios. No user data enters the HTML."""
-    import base64
-    import hashlib
     from importlib.resources import files
 
+    from kalshi_toolbox.utils.local_html import render_lesson as embed
     from kalshi_toolbox.utils.orderbook import read_book
 
     book = demo_book()
@@ -68,14 +67,10 @@ def render_lesson() -> str:
         for quantity in ("1", "2.5", "5", "10", "15", "25"):
             for limit in limits:
                 cases.append(review_depth(book, side=side, contracts=quantity, limit=limit))
-    data = json.dumps(cases, sort_keys=True, allow_nan=False, separators=(",", ":"))
     template = (
         files("kalshi_toolbox").joinpath("data").joinpath("depth.html").read_text(encoding="utf-8")
     )
-    page = template.replace("__LADDER__", data.replace("<", "\\u003c"))
-    script = page.split("<script>", 1)[1].split("</script>", 1)[0]
-    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
-    return page.replace("__SCRIPT_HASH__", digest)
+    return embed(template, "__LADDER__", cases)
 
 
 def run(args) -> None:

@@ -1,8 +1,5 @@
 """A fictional account close. No user inputs, configuration or account client."""
 
-import base64
-import hashlib
-import json
 from decimal import Decimal
 from importlib.resources import files
 
@@ -12,7 +9,7 @@ from kalshi_toolbox.agent.journal import make_decision_record, mark_outcome_unkn
 from kalshi_toolbox.agent.learnings import reconcile_outcomes
 from kalshi_toolbox.agent.pending import apply_receipt
 from kalshi_toolbox.agent.settle import settlement_pnl
-from kalshi_toolbox.utils.local_html import write_local_html
+from kalshi_toolbox.utils.local_html import render_lesson, write_local_html
 
 
 def _cents(amount: float) -> int:
@@ -158,11 +155,7 @@ def fictional_case() -> dict:
 def _render(case: dict) -> str:
     """Format the internal fictional case for offline use."""
     html = files("kalshi_toolbox.sim").joinpath("investigation.html").read_text(encoding="utf-8")
-    data = json.dumps(case, sort_keys=True, allow_nan=False, separators=(",", ":"))
-    html = html.replace("__CASE__", data.replace("<", "\\u003c"))
-    script = html.split("<script>", 1)[1].split("</script>", 1)[0]
-    fingerprint = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
-    return html.replace("__SCRIPT_HASH__", fingerprint)
+    return render_lesson(html, "__CASE__", case)
 
 
 def render_investigation() -> str:
