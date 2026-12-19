@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from datetime import date
+from decimal import Context, Inexact, ROUND_DOWN, localcontext
 
 import pytest
 
@@ -103,6 +104,63 @@ async def test_counts_every_resting_page_without_netting(book):
 
     book.get_orders = orders
     assert await checkup(book, today=TODAY) == ["gross_size"]
+
+
+@pytest.mark.parametrize("extra, expected", [("7.25", []), ("7.26", ["gross_size"])])
+async def test_face_and_journal_keep_every_hundredth_under_host_rounding(book, extra, expected):
+    write_journal([
+        {"ticker": CANARY, "action": "buy", "side": "no", "count": 3.50, "order_id": "a"},
+        {"ticker": CANARY, "action": "sell", "side": "no", "count": 0.75, "order_id": "b"},
+    ])
+
+    async def orders(**kw):
+        return {"orders": [{"ticker": CANARY, "order_id": "o", "remaining_count_fp": extra}]}
+
+    book.get_orders = orders
+    with localcontext(Context(prec=1, rounding=ROUND_DOWN)) as ctx:
+        assert await checkup(book, today=TODAY) == expected
+        assert not ctx.flags[Inexact]
+
+
+async def test_cash_boundary_does_not_drop_an_order_fraction(book):
+    async def orders(**kw):
+        return {"orders": [
+            {"ticker": "EMPTY", "order_id": "first", "remaining_count_fp": "90"},
+            {"ticker": "EMPTY", "order_id": "next", "remaining_count_fp": "0.01"},
+        ]}
+
+    book.get_orders = orders
+    with localcontext(Context(prec=2, rounding=ROUND_DOWN)):
+        assert set(await checkup(book, today=TODAY)) == {"cash", "gross_size"}
+
+
+async def test_disagreeing_price_fields_require_review_even_at_the_gross_boundary(book):
+    async def orders(**kw):
+        original = await Reads().get_orders(**kw)
+        original["orders"][0].update(
+            yes_price_dollars="0.3500", no_price_dollars="0.6501", book_side="bid"
+        )
+        return original
+
+    book.get_orders = orders
+    assert await checkup(book, today=TODAY) == ["orders"]
+
+
+@pytest.mark.parametrize("price,expected", [("0.300000", []), ("0.300001", ["entries"])])
+async def test_local_fill_price_respects_limit_to_the_last_decimal(book, price, expected):
+    from kalshi_toolbox.utils.database import DatabaseManager
+
+    await DatabaseManager().initialize()
+    with sqlite3.connect("trading_system.db") as db:
+        db.execute("""
+            INSERT INTO entry_receipts
+            (position_id, client_order_id, market_id, side, requested_count, limit_cents,
+             state, order_id, fill_count, average_price, average_fee)
+            VALUES (1, 'example', 'EXAMPLE', 'YES', 2, 30, 'filled', 'local', '2', ?, '0')
+        """, (price,))
+    db.close()
+    with localcontext(Context(prec=2, rounding=ROUND_DOWN)):
+        assert await checkup(book, today=TODAY) == expected
 
 
 @pytest.mark.parametrize("cost,extra", [("9", []), ("10.01", ["held_size"]), ("NaN", ["basis"])])

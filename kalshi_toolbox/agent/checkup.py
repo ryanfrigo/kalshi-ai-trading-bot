@@ -12,8 +12,10 @@ from kalshi_toolbox.agent.journal import DEFAULT_JOURNAL_PATH, is_pending
 from kalshi_toolbox.agent.order_terms import verify_saved_terms
 from kalshi_toolbox.agent.policy import load_policy, policy_is_well_formed
 from kalshi_toolbox.risk.risk_governor import RiskGovernor, evaluate_risk, roll_state, runtime_file
-from kalshi_toolbox.utils.balances import balance_cents, fixed_amount, fixed_count, signed_count
-from kalshi_toolbox.utils.exposure import holding_cost, matches_market, resting_terms
+from kalshi_toolbox.utils.balances import (
+    balance_cents, exact_amounts, fixed_amount, fixed_count, signed_count,
+)
+from kalshi_toolbox.utils.exposure import holding_cost, matches_market, resting_cost
 from kalshi_toolbox.utils.order_evidence import identifier, position_size, require_primary
 from kalshi_toolbox.utils.daily_receipts import DailyReceipts
 from kalshi_toolbox.utils.pagination import fetch_all_pages
@@ -41,6 +43,7 @@ REVIEW = {
 }
 
 
+@exact_amounts()
 def _face(rows: list, *, resting: bool) -> dict[str, Decimal]:
     """Gross $1 contract face. Deliberately do not net resting orders against holdings."""
     totals = defaultdict(Decimal)
@@ -58,7 +61,8 @@ def _face(rows: list, *, resting: bool) -> dict[str, Decimal]:
         if resting:
             # The account check requires the current fixed-point field.
             fixed_count(row["remaining_count_fp"])
-            _, count = resting_terms(row)
+            # Check any reported prices but keep the entire face as committed.
+            count, _ = resting_cost(row)
         else:
             count = position_size(row, ticker)
         if count:
@@ -66,6 +70,7 @@ def _face(rows: list, *, resting: bool) -> dict[str, Decimal]:
     return dict(totals)
 
 
+@exact_amounts()
 def _history_checks(today: date, holdings: dict[str, Decimal] | None) -> list[str]:
     issues = []
     policy = load_policy()
@@ -151,6 +156,7 @@ def _basis_above(rows: list, holdings: dict[str, Decimal], cap: Decimal) -> bool
     return above
 
 
+@exact_amounts()
 def _receipt_complete(row: sqlite3.Row) -> bool:
     if not all(
         isinstance(row[key], str) and row[key].strip() for key in ("client_order_id", "market_id")
@@ -264,23 +270,24 @@ async def checkup(client, *, today: date | None = None) -> list[str]:
 
     try:
         if equity:
-            limit = Decimal(str(settings.trading.max_position_size_pct))
-            if not Decimal(0) < limit <= 100:
-                raise ValueError
-            cap = equity * limit / 10000
-            if signed is not None:
-                try:
-                    if _basis_above(position_rows, positions, cap):
-                        issues.append("held_size")
-                except (KeyError, ValueError, ArithmeticError):
-                    issues.append("basis")
-            if any(
-                positions.get(k, 0) + orders.get(k, 0) > cap
-                for k in positions.keys() | orders.keys()
-            ):
-                issues.append("gross_size")
-            if sum(orders.values()) * 100 > cash:
-                issues.append("cash")
+            with exact_amounts():
+                limit = Decimal(str(settings.trading.max_position_size_pct))
+                if not Decimal(0) < limit <= 100:
+                    raise ValueError
+                cap = equity * limit / 10000
+                if signed is not None:
+                    try:
+                        if _basis_above(position_rows, positions, cap):
+                            issues.append("held_size")
+                    except (KeyError, ValueError, ArithmeticError):
+                        issues.append("basis")
+                if any(
+                    positions.get(k, 0) + orders.get(k, 0) > cap
+                    for k in positions.keys() | orders.keys()
+                ):
+                    issues.append("gross_size")
+                if sum(orders.values()) * 100 > cash:
+                    issues.append("cash")
         issues.extend(_baseline_checks(RiskGovernor(), today, equity))
         issues.extend(_history_checks(today, signed))
         issues.extend(_entry_checks())
