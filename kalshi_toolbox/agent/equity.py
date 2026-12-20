@@ -54,6 +54,7 @@ ISSUES = {
     "sequence": "Start and end at checkpoints. Use UTC in source order.",
     "scope": "Keep one account scope and one mark policy throughout the ledger.",
     "inventory": "Compare every market and signed holding with the replayed quantities.",
+    "market_spelling": "Market labels differ only by case. Check the original activity and marks.",
     "coverage": "Check the independent count of events since the previous checkpoint.",
     "duplicate": "An activity ID repeats. Preserve both copies and check the source.",
     "order": "An order ID changed market or direction. Check the original fills.",

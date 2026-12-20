@@ -83,6 +83,7 @@ class _Book:
     closing: tuple = ()
     ids: set[str] = field(default_factory=set)
     settled: set[str] = field(default_factory=set)
+    markets: dict[str, str] = field(default_factory=dict)
     orders: dict[str, tuple[str, str]] = field(default_factory=dict)
     checkpoints: list[str] = field(default_factory=list)
     fills: int = 0
@@ -91,6 +92,11 @@ class _Book:
     fees: Decimal = Decimal(0)
     rebates: Decimal = Decimal(0)
     other: Decimal = Decimal(0)
+
+    def remember_market(self, ticker: str) -> None:
+        # Alternate spellings could hide a prior settlement or offsetting lot.
+        if self.markets.setdefault(ticker.upper(), ticker) != ticker:
+            raise ReviewError("market_spelling")
 
     def claim(self, row: dict) -> None:
         ident = order_path_id(row["id"])
@@ -122,6 +128,7 @@ class _Book:
 
     def apply_contract(self, row: dict) -> None:
         ticker = order_path_id(row["ticker"])
+        self.remember_market(ticker)
         if ticker in self.settled:
             raise ReviewError("settlement")
         prior = self.positions.get(ticker, Decimal(0))
@@ -165,6 +172,8 @@ class _Book:
         if type(row["events"]) is not int or row["events"] != self.events:
             raise ReviewError("coverage")
         held = _positions(row["positions"])
+        for ticker in held:
+            self.remember_market(ticker)
         cash = fixed_amount(row["cash"])
         policy = order_path_id(row["mark_policy"])
         self.closing = (cash, held)
@@ -266,6 +275,8 @@ def _link_issue(previous: _Book, current: _Book) -> str | None:
         current.opening,
     ):
         return "ledger_link"
+    if any(previous.markets.get(key, name) != name for key, name in current.markets.items()):
+        return "market_spelling"
     if not previous.ids.isdisjoint(current.ids):
         return "duplicate"
     active = {market for market, _ in current.orders.values()} | current.settled
@@ -320,6 +331,7 @@ def _review_months(copies: dict[str, str]) -> dict:
         if issue:
             raise ReviewError(issue)
         history.ids.update(current.ids)
+        history.markets.update(current.markets)
         history.settled.update(current.settled)
         history.orders.update(current.orders)
         history.closing = current.closing
