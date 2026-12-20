@@ -414,17 +414,6 @@ class KalshiClient(TradingLoggerMixin):
                 if not reserved:
                     stop_current_run()
                     raise KalshiOrderBlocked("RESERVATION_CHANGED")
-            if mutating and run_blocks_write():
-                raise KalshiOrderBlocked("Bot mode changed before dispatch")
-            # Keep this check after the rate limit and signing work, outside
-            # ambiguous-response recovery. No create request has left yet.
-            if guarded_quote is not None and (
-                not order_create
-                or type(guarded_quote) is not MarketQuote
-                or guarded_quote.ticker != json_data["ticker"]
-                or not guarded_quote.current()
-            ):
-                raise KalshiOrderBlocked("MARKET_STALE")
             if order_create:
                 try:
                     unchanged = dispatch_state.unchanged() and review_paths == DispatchState.locations()
@@ -437,6 +426,18 @@ class KalshiClient(TradingLoggerMixin):
                     raise KalshiOrderBlocked("RISK_HALT: MANUAL_HALT")
                 if not unchanged:
                     raise KalshiOrderBlocked("RISK_GATE_UNAVAILABLE")
+            # The state and halt checks above may block on the filesystem.
+            # Check the run and clock after that work, just before transport.
+            # A veto here is still a local refusal, never an ambiguous request.
+            if mutating and run_blocks_write():
+                raise KalshiOrderBlocked("Bot mode changed before dispatch")
+            if guarded_quote is not None and (
+                not order_create
+                or type(guarded_quote) is not MarketQuote
+                or guarded_quote.ticker != json_data["ticker"]
+                or not guarded_quote.current()
+            ):
+                raise KalshiOrderBlocked("MARKET_STALE")
             try:
                 response = await self.client.request(
                     method=method,
