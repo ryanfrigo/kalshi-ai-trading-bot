@@ -8,12 +8,21 @@ from decimal import Decimal
 from typing import NamedTuple
 
 from kalshi_toolbox.utils.balances import fixed_amount, require_whole_alias
+from kalshi_toolbox.utils.execution_time import execution_time
 from kalshi_toolbox.utils.pagination import successful_read
 
 
 class Settlement(NamedTuple):
     at: datetime
     yes_value: Decimal | None  # None is reserved for an explicit void.
+
+
+def settlement_time(market: dict) -> datetime:
+    """An adapter may also supply the replay timestamp. Both must agree."""
+    at = execution_time(market.get("settlement_ts"))
+    if "settled_ts" in market and execution_time(market["settled_ts"]) != at:
+        raise ValueError("Conflicting settlement times")
+    return at
 
 
 def final_yes_value(status: object, result: object, raw: object) -> Decimal | None:
@@ -48,8 +57,18 @@ def dollar_contract_matches(market: dict, yes_value: Decimal | None) -> bool:
             return False
         require_whole_alias(market, "notional_value", Decimal(1), 100)
         if yes_value is None:
-            return market.get("settlement_value") is None
+            return market.get("settlement_value") is None and all(
+                market.get(key) in (None, "")
+                for key in ("settlement_value_dollars", "yes_settlement_value_dollars", "yes_value")
+            )
         require_whole_alias(market, "settlement_value", yes_value, 100)
+        if "yes_settlement_value_dollars" in market:
+            if fixed_amount(market["yes_settlement_value_dollars"]) != yes_value:
+                return False
+        if "yes_value" in market:
+            cached = market["yes_value"]
+            if type(cached) not in (int, float) or cached != float(yes_value):
+                return False
     except ValueError:
         return False
     return True
@@ -74,10 +93,7 @@ def final_settlement(market: object, ticker: str, opened: datetime) -> Settlemen
     if not isinstance(status, str) or status.strip().lower() != "finalized":
         return None
     try:
-        at = datetime.fromisoformat(market["settlement_ts"])
-        if at.utcoffset() is None:
-            return None
-        at = at.astimezone(timezone.utc)
+        at = settlement_time(market)
         if not opened.astimezone(timezone.utc) < at <= datetime.now(timezone.utc):
             return None
     except (KeyError, TypeError, ValueError, OverflowError, OSError):

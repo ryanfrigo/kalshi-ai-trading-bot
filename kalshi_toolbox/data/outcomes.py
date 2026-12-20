@@ -5,37 +5,38 @@ from ``/markets`` and older ones from ``/historical/markets``; this module asks
 both, keeps what has settled, and appends it to ``outcomes.jsonl`` so each
 ticker is only fetched once.
 """
+
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
 
 from kalshi_toolbox.utils.balances import fixed_amount
+from kalshi_toolbox.utils.execution_time import execution_time
 from kalshi_toolbox.utils.order_evidence import identifier
-from kalshi_toolbox.utils.pagination import MAX_PAGES, fetch_all_pages
+from kalshi_toolbox.utils.pagination import MAX_PAGES, fetch_all_pages, successful_read
 from kalshi_toolbox.utils.records import append_locked, writer_lock
-from kalshi_toolbox.utils.settlement import dollar_contract_matches, final_yes_value
+from kalshi_toolbox.utils.settlement import (
+    dollar_contract_matches,
+    final_yes_value,
+    settlement_time,
+)
 from kalshi_toolbox.utils.strict_json import loads
 
 OUTCOMES_FILE = "outcomes.jsonl"
 LIVE_PATH = "/trade-api/v2/markets"
 HISTORICAL_PATH = "/trade-api/v2/historical/markets"
 SETTLED_STATUSES = ("finalized", "settled")
-PENDING_STATUSES = ("initialized", "active", "inactive", "closed", "determined", "disputed", "amended")
-
-
-def _utc(value: object) -> datetime:
-    if not isinstance(value, str):
-        raise ValueError("Missing settlement time")
-    try:
-        stamp = datetime.fromisoformat(value)
-        if stamp.utcoffset() is not None:
-            return stamp.astimezone(timezone.utc)
-    except (ValueError, OverflowError):
-        pass
-    raise ValueError("Invalid settlement time")
+PENDING_STATUSES = (
+    "initialized",
+    "active",
+    "inactive",
+    "closed",
+    "determined",
+    "disputed",
+    "amended",
+)
 
 
 def _payout(row: dict, raw: object) -> Decimal:
@@ -47,11 +48,6 @@ def _payout(row: dict, raw: object) -> Decimal:
     value = final_yes_value("finalized", result or "scalar", raw)
     if value is None or not dollar_contract_matches(row, value):
         raise ValueError("Invalid settlement payout")
-    if (
-        "yes_settlement_value_dollars" in row
-        and fixed_amount(row["yes_settlement_value_dollars"]) != value
-    ):
-        raise ValueError("Conflicting YES payout")
     return value
 
 
@@ -60,14 +56,15 @@ def checked_outcome(ticker: str, row: dict) -> dict:
     identifier(ticker)
     if (
         not isinstance(row, dict)
+        or not successful_read(row)
         or row.get("ticker", ticker) != ticker
         or row.get("market_ticker", ticker) != ticker
         or row.get("status", "finalized") not in SETTLED_STATUSES
         or type(row.get("yes_value")) not in (float, int)
     ):
         raise ValueError("Invalid outcome")
-    when = _utc(row.get("settled_ts"))
-    if "settlement_ts" in row and _utc(row["settlement_ts"]) != when:
+    when = execution_time(row.get("settled_ts"))
+    if "settlement_ts" in row and execution_time(row["settlement_ts"]) != when:
         raise ValueError("Conflicting settlement times")
     # Convert tiny floats like 1e-6 into ordinary fixed-point text.
     value = _payout(row, str(Decimal(str(row["yes_value"]))))
@@ -83,9 +80,9 @@ def checked_outcome(ticker: str, row: dict) -> dict:
 def _insert(target: dict, ticker: str, outcome: dict) -> None:
     prior = target.get(ticker)
     if prior is not None:
-        if prior["yes_value"] != outcome["yes_value"] or _utc(prior["settled_ts"]) != _utc(
-            outcome["settled_ts"]
-        ):
+        if prior["yes_value"] != outcome["yes_value"] or execution_time(
+            prior["settled_ts"]
+        ) != execution_time(outcome["settled_ts"]):
             raise ValueError("Conflicting payouts or settlement times for a market")
         return
     target[ticker] = outcome
@@ -97,20 +94,19 @@ def parse_outcome(market: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     ``yes_value`` is what one YES contract paid, in dollars: 1.0, 0.0, or a
     value in between for a market that settled at a fraction.
     """
-    if not isinstance(market, dict) or market.get("status") not in SETTLED_STATUSES:
+    if (
+        not isinstance(market, dict)
+        or not successful_read(market)
+        or market.get("status") not in SETTLED_STATUSES
+    ):
         return None
     if market.get("market_ticker", market.get("ticker")) != market.get("ticker"):
         return None
     try:
         if "ticker" in market:
             identifier(market["ticker"])
-        when = _utc(market.get("settlement_ts"))
-        if "settled_ts" in market and _utc(market["settled_ts"]) != when:
-            return None
+        settlement_time(market)
         value = _payout(market, market.get("settlement_value_dollars"))
-        if "yes_value" in market:
-            if type(market["yes_value"]) not in (int, float) or market["yes_value"] != float(value):
-                return None
     except ValueError:
         return None
     return {
@@ -193,7 +189,7 @@ async def fetch_outcomes(
             if not missing:
                 break
             for market in await _market_rows(client, path, sorted(missing)):
-                if not isinstance(market, dict):
+                if not isinstance(market, dict) or not successful_read(market):
                     raise ValueError("Invalid market row")
                 ticker = identifier(market.get("ticker"))
                 if ticker not in missing or market.get("market_ticker", ticker) != ticker:
@@ -205,12 +201,10 @@ async def fetch_outcomes(
                 if (
                     status in SETTLED_STATUSES
                     and market.get("result") == "void"
-                    and all(market.get(k) in (None, "") for k in (
-                        "settlement_value_dollars", "yes_settlement_value_dollars", "yes_value"
-                    ))
                     and dollar_contract_matches(market, None)
                 ):
                     # Refunds are not per-contract payouts. Keep the position unresolved.
+                    settlement_time(market)
                     continue
                 outcome = parse_outcome(market)
                 if outcome is None:
