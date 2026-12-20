@@ -682,6 +682,11 @@ class KalshiClient(TradingLoggerMixin):
     ) -> Dict[str, Any]:
         """
         Place a trading order.
+
+        The configured principal cap applies to every order capable of opening
+        exposure, including an ordinary sell. Only verified, exchange-enforced
+        reductions are exempt. This per-order check cannot reserve a position
+        against other writers, determine ownership or cover fees.
         
         Args:
             ticker: Market ticker
@@ -766,14 +771,16 @@ class KalshiClient(TradingLoggerMixin):
             else:
                 if decision.current_equity_cents <= 0:
                     raise ValueError("Invalid risk decision")
-                # Cost of the leg being bought: the explicit price for that side.
-                # (A buy NO costs the NO price, not the YES leg.)
-                side_price = yes_price if side.lower() == "yes" else no_price
-                if side_price is not None and action.lower() == "buy":
+                if not requested_reduction:
                     configured = settings.trading.max_position_size_pct
                     if type(configured) not in (int, float) or not 0 < configured <= 100:
                         raise ValueError("Invalid position cap")
-                    cost_cents = Fraction(payload["count"]) * side_price
+                    # V2 always quotes YES. An ask can open NO at the complement
+                    # even if the writer intended to close a holding. Do not
+                    # discount a balance that another fill could consume.
+                    yes_cents = Fraction(payload["price"]) * 100
+                    entry_cents = yes_cents if payload["side"] == "bid" else 100 - yes_cents
+                    cost_cents = Fraction(payload["count"]) * entry_cents
                     cap_cents = decision.current_equity_cents * Fraction(str(configured)) / 100
                     if cost_cents > cap_cents:
                         gate_error = "POSITION_CAP"

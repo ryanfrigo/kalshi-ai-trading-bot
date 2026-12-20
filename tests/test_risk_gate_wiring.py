@@ -138,12 +138,15 @@ def test_buy_cost_exactly_at_cap_passes_and_one_cent_over_blocks():
     assert len(c.posts) == 1
 
 
-def test_position_cap_does_not_apply_to_sells():
+def test_an_ordinary_sale_can_open_an_oversized_opposite_position():
     from unittest.mock import AsyncMock
     c = _client()
-    with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor.check", new=AsyncMock(return_value=_ok(1_000))):
-        _place(c, action="sell", count=500, price=90)  # huge vs $10 equity; not a buy
-    assert len(c.posts) == 1
+    with patch.object(settings.trading, "max_position_size_pct", 10), \
+         patch.object(RiskGovernor, "check", new=AsyncMock(return_value=_ok(1_000))):
+        # Selling 500 YES at 90 cents can buy 500 NO at 10 cents.
+        with pytest.raises(KalshiAPIError, match="POSITION_CAP"):
+            _place(c, action="sell", count=500, price=90)
+    assert not c.posts
 
 
 # ---- governor unit edges -----------------------------------------------------
