@@ -31,6 +31,7 @@ from typing import Dict, List, Optional, Tuple
 
 import aiosqlite
 
+from kalshi_toolbox.risk.risk_governor import OrderStop
 from kalshi_toolbox.utils.account_pages import account_ticker, fetch_all_pages, inventory_units
 from kalshi_toolbox.utils.position_sizing import kelly_fraction
 
@@ -643,6 +644,8 @@ class SafeCompounder:
         self, opportunities: List[Dict], portfolio: int, cash: int
     ) -> Dict:
         """Place NO-side resting orders at lowest_ask - 1¢."""
+        from kalshi_toolbox.clients.kalshi_client import KalshiOrderNotSent, KalshiOrderOutcomeUnknown
+
         stats = {
             "placed": 0,
             "skipped_existing": 0,
@@ -653,6 +656,7 @@ class SafeCompounder:
             "total_deployed": 0,
         }
 
+        stop = None if self.dry_run else OrderStop()
         # Get existing positions and orders. If either lookup fails the dedupe set
         # is unknowable: place nothing this run rather than risk doubling exposure.
         try:
@@ -680,7 +684,7 @@ class SafeCompounder:
             flush=True,
         )
 
-        for opp in opportunities:
+        for index, opp in enumerate(opportunities):
             ticker = opp["ticker"]
 
             if ticker in pos_tickers or ticker in ord_tickers:
@@ -716,6 +720,13 @@ class SafeCompounder:
                 stats["total_potential_profit"] += profit
                 stats["total_deployed"] += cost
                 continue
+
+            # Custom clients may have no risk governor of their own. Once a stop
+            # is observed, do not resume this batch even if the flag disappears.
+            if stop is not None and stop.blocked():
+                logger.warning("Manual halt or unreadable runtime. Stopping the batch.")
+                stats["errors"] += len(opportunities) - index
+                break
 
             try:
                 # Convert dollar price to cents for API call
@@ -754,6 +765,10 @@ class SafeCompounder:
                 ord_tickers.add(ticker)
                 await asyncio.sleep(0.2)
 
+            except (KalshiOrderNotSent, KalshiOrderOutcomeUnknown):
+                logger.error("Risk refusal or unresolved order. Stopping the batch for review.")
+                stats["errors"] += len(opportunities) - index
+                break
             except Exception as e:
                 print(f"  ❌ {ticker}: {e}", flush=True)
                 stats["errors"] += 1

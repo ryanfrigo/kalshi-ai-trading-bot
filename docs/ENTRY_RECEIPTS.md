@@ -29,6 +29,16 @@ The default decision journal, saved policy, settlements, learnings and private r
 
 This check cannot discover an old folder elsewhere on disk. Custom library paths stay separate. The directional bot's database, provider cost ledger and exchange account each need their own checks. A shared local folder alone cannot isolate manual positions.
 
+### What a manual stop covers
+
+The [client](../kalshi_toolbox/clients/kalshi_client.py) checks for `TRADING_HALTED` in the active runtime during the order checks and again after the delay before each submission. A file, even an empty one, stops both buys and sells. An unreadable marker, a dangling link, a changed runtime setting or a replaced runtime directory also blocks the request. Use a short, non-sensitive note. The governor may include it in local errors.
+
+- Before the first attempt a refusal is `KalshiOrderNotSent`.
+- Before a retry the outcome stays uncertain. Preserve the reservation and reconcile the previous attempt. Read-only lookups remain available.
+- The legacy compounder stops its remaining batch on a manual stop, a client risk refusal or an unknown order outcome. Its error count includes the skipped remainder. It checks the flag even with a custom client. A custom client must still check its own delays.
+
+The file check and network send are separate operations. A flag can arrive after the last check or appear and disappear between checks. The marker cannot withdraw an in-flight request or cancel resting orders. Stop workers and reconcile all existing activity before resuming. A new process or a changed installation can see a different folder.
+
 ### Check a proposed policy update
 
 `kalshi-bot improve --dry --json` previews the update. It can request account settlements when configured. Keep the output private. A saved update records fingerprints of the settled decisions and the underlying settlement rows. It uses the decision fields that affect attribution or the rules, excluding free-text notes. These checks are local. They cannot establish order ownership, reconstruct a missing trade or authenticate a restored file.

@@ -290,6 +290,10 @@ class KalshiClient(TradingLoggerMixin):
             url = f"{url}?{query_string}"
         
         order_create = ambiguous_order_create and bool((json_data or {}).get("client_order_id"))
+        if ambiguous_order_create:
+            from kalshi_toolbox.risk.risk_governor import OrderStop
+
+            stop = OrderStop()
 
         last_exception = None
         for attempt in range(self.max_retries):
@@ -307,6 +311,15 @@ class KalshiClient(TradingLoggerMixin):
                 
                 if method.upper() != "GET" and run_blocks_write():
                     raise KalshiAPIError("The original trading run no longer permits writes")
+                if ambiguous_order_create:
+                    # A stop may arrive after the governor check, during rate
+                    # limiting or during retry backoff. Leave reads available.
+                    if stop.blocked():
+                        if attempt:
+                            raise KalshiOrderOutcomeUnknown(
+                                "MANUAL_HALT before retry. Reconcile the earlier attempt."
+                            )
+                        raise KalshiOrderNotSent("RISK_HALT: MANUAL_HALT before dispatch")
                 response = await self.client.request(
                     method=method,
                     url=url,
@@ -629,7 +642,8 @@ class KalshiClient(TradingLoggerMixin):
         gate_error: Optional[str] = None
         try:
             import asyncio as _asyncio
-            from kalshi_toolbox.risk.risk_governor import RiskGovernor
+            from kalshi_toolbox.risk.risk_governor import OrderStop, RiskGovernor
+            stop = OrderStop()
             drawdown_pct = 15.0
             try:
                 from kalshi_toolbox.config import settings as _s
@@ -676,6 +690,8 @@ class KalshiClient(TradingLoggerMixin):
                 pass
         if gate_error:
             raise KalshiOrderNotSent(gate_error)
+        if stop.blocked():
+            raise KalshiOrderNotSent("RISK_HALT: MANUAL_HALT during order checks")
         if reduce_only:
             payload = build_order_v2_payload(
                 ticker, client_order_id, side, action, count, type_,

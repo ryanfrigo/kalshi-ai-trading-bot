@@ -29,6 +29,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
+from kalshi_toolbox.utils.usage_files import RecordError, open_record, write_stop_marker
+
 # Anchored to the repo root (kalshi_toolbox/risk/ -> repo), not the cwd: a process started
 # from anywhere must read the same baseline and the same kill switch.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -59,6 +61,67 @@ def resolve_state_path() -> Path:
 def resolve_halt_flag_path() -> Path:
     d = _env_runtime_dir()
     return d / "TRADING_HALTED" if d else Path(DEFAULT_HALT_FLAG_PATH)
+
+
+def manual_halt_present(path: Path | None = None) -> bool:
+    """A link, unreadable runtime or invalid path cannot authorize an order."""
+    try:
+        marker = path if path is not None else resolve_halt_flag_path()
+        marker.lstat()
+    except FileNotFoundError:
+        return False
+    except (OSError, RuntimeError, ValueError):
+        return True
+    return True
+
+
+class OrderStop:
+    """Remember an observed stop and the original runtime across awaits."""
+
+    def __init__(self) -> None:
+        self._path: Path | None = None
+        self._directory: os.stat_result | None = None
+        self._stopped = False
+        self.blocked()
+
+    def blocked(self) -> bool:
+        if self._stopped:
+            return True
+        try:
+            path = resolve_halt_flag_path()
+            if self._path is None:
+                self._path = path
+            self._stopped = path != self._path or manual_halt_present(path)
+            if not self._stopped:
+                self._stopped = self._directory_changed(path.parent)
+        except (OSError, RuntimeError, ValueError):
+            self._stopped = True
+        return self._stopped
+
+    def _directory_changed(self, directory: Path) -> bool:
+        try:
+            current = directory.stat()
+        except FileNotFoundError:
+            # A first governor check may create the runtime. Once it exists,
+            # losing it or pointing at a dangling link is a stop.
+            return self._directory is not None or directory.is_symlink()
+        if self._directory is None:
+            self._directory = current
+        return not os.path.samestat(self._directory, current)
+
+
+def _halt_reason(path: Path) -> str:
+    """Read a bounded, single-line note from a regular marker only."""
+    fallback = "manual halt flag present"
+    try:
+        with open_record(path) as stream:
+            raw = stream.read(1025)
+        if len(raw) > 1024:
+            return fallback
+        text = raw.decode("utf-8").strip()
+        return text if text and text.isprintable() else fallback
+    except (OSError, ValueError):
+        return fallback
 
 
 def resolve_audit_path() -> Path:
@@ -271,11 +334,14 @@ class RiskGovernor:
 
     # --- manual kill switch -------------------------------------------------
     def is_manually_halted(self) -> bool:
-        return self.halt_flag_path.exists()
+        return manual_halt_present(self.halt_flag_path)
 
     def trip_manual_halt(self, reason: str = "manual halt") -> None:
         self.halt_flag_path.parent.mkdir(parents=True, exist_ok=True)
-        self.halt_flag_path.write_text(reason)
+        try:
+            write_stop_marker(self.halt_flag_path, reason.encode("utf-8"))
+        except RecordError:
+            raise OSError("Unsafe manual halt marker. Verify the runtime directory.") from None
 
     def clear_manual_halt(self) -> None:
         try:
@@ -331,10 +397,7 @@ class RiskGovernor:
         )
 
         if self.is_manually_halted():
-            try:
-                reason = self.halt_flag_path.read_text().strip() or "manual halt flag present"
-            except OSError:
-                reason = "manual halt flag present"
+            reason = _halt_reason(self.halt_flag_path)
             decision.halted = True
             decision.reasons = [f"MANUAL_HALT: {reason}"] + decision.reasons
 

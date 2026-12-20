@@ -51,6 +51,17 @@ def open_record(path: Path):
     return _open(path, os.O_RDONLY, "rb")
 
 
+def write_stop_marker(path: Path, data: bytes) -> None:
+    """Create the marker before writing its reason. Even an empty marker stops orders."""
+    # O_TRUNC would truncate an unsafe target before checking the opened descriptor.
+    with _open(path, os.O_WRONLY | os.O_CREAT, "wb") as marker:
+        marker.truncate(0)
+        marker.write(data)
+        marker.flush()
+        os.fsync(marker.fileno())
+    sync_directory(path.parent)
+
+
 def _version(info: os.stat_result) -> tuple:
     return (
         info.st_dev,

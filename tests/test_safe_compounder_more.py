@@ -17,7 +17,9 @@ from datetime import datetime, timezone
 
 import pytest
 
-from kalshi_toolbox.clients.kalshi_client import KalshiClient
+from kalshi_toolbox.clients.kalshi_client import (
+    KalshiClient, KalshiOrderNotSent, KalshiOrderOutcomeUnknown,
+)
 from kalshi_toolbox.strategies import safe_compounder as sc
 from kalshi_toolbox.strategies.safe_compounder import (
     SafeCompounder, _fetch_all_pages, estimate_true_no_prob, market_confidence_score,
@@ -711,10 +713,6 @@ def test_clearing_the_kill_switch_resumes_ordering(tmp_path, monkeypatch):
     assert len(client.posts) == 1
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    f"{SRC}:303-370 run() never reads TRADING_HALTED itself; the kill switch is enforced only "
-    "inside KalshiClient.place_order. Any other client object (or a future place_order path) "
-    "bypasses it: with the flag set, a plain client still receives the order."))
 def test_run_itself_honours_the_kill_switch_regardless_of_the_client(tmp_path, monkeypatch):
     monkeypatch.setenv("KALSHI_RUNTIME_DIR", str(tmp_path))
     (tmp_path / "TRADING_HALTED").write_text("stop")
@@ -725,6 +723,34 @@ def test_run_itself_honours_the_kill_switch_regardless_of_the_client(tmp_path, m
     client = Plain()
     _run(_compounder(client).run())
     assert client.placed == []
+
+
+@pytest.mark.parametrize("event", ["halt", "move"])
+def test_stop_after_first_order_stops_the_batch_with_a_plain_client(tmp_path, monkeypatch, event):
+    monkeypatch.setenv("KALSHI_RUNTIME_DIR", str(tmp_path))
+
+    class StopAfterOne(Exchange):
+        async def place_order(self, **kw):
+            result = await super().place_order(**kw)
+            if event == "halt":
+                (tmp_path / "TRADING_HALTED").write_text("stop")
+            else:
+                monkeypatch.setenv("KALSHI_RUNTIME_DIR", str(tmp_path / "other"))
+            return result
+
+    client = StopAfterOne()
+    result = _place(client, [_opp("KXA"), _opp("KXB"), _opp("KXC")])
+    assert len(client.placed) == 1 and result["errors"] == 2
+    assert not client.forbidden
+
+
+@pytest.mark.parametrize("error", [KalshiOrderNotSent, KalshiOrderOutcomeUnknown])
+def test_stop_observed_in_the_client_ends_the_batch_even_if_flag_is_gone(error, capsys, caplog):
+    client = Exchange(fail={"KXA": [error("MANUAL_HALT private reason")]})
+    result = _place(client, [_opp("KXA"), _opp("KXB")])
+    assert len(client.attempts) == 1 and result["errors"] == 2
+    assert not client.placed and not client.forbidden
+    assert "private reason" not in capsys.readouterr().out + caplog.text
 
 
 def test_governor_cap_boundary_one_contract_costing_exactly_the_cap_is_posted(tmp_path, monkeypatch):

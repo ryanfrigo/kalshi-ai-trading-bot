@@ -8,7 +8,7 @@ import pytest
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.config.trading_mode import trading_scope
 from kalshi_toolbox.clients.kalshi_client import (
-    KalshiAPIError, KalshiClient, KalshiOrderOutcomeUnknown)
+    KalshiAPIError, KalshiClient, KalshiOrderNotSent, KalshiOrderOutcomeUnknown)
 
 POST_PATH = "/trade-api/v2/portfolio/events/orders"
 ORDERS_PATH = "/trade-api/v2/portfolio/orders"
@@ -235,3 +235,109 @@ async def test_ambiguous_account_or_quote_read_does_not_override_evidence(endpoi
             await client._make_authenticated_request("GET", "/trade-api/v2/" + endpoint)
     assert "fictional" not in str(error.value)
     assert calls == ["GET"]
+
+
+async def test_stop_during_transport_delay_refuses_before_first_attempt(tmp_path, monkeypatch):
+    monkeypatch.setenv("KALSHI_RUNTIME_DIR", str(tmp_path))
+    handle, calls = _router([httpx.Response(201, json={"order_id": "unexpected"})], [])
+    client = _client(handle)
+
+    async def trip(*_):
+        (tmp_path / "TRADING_HALTED").write_text("private stop reason")
+
+    with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor", _OkGovernor), patch(
+        "kalshi_toolbox.clients.kalshi_client.asyncio.sleep", side_effect=trip
+    ):
+        with pytest.raises(KalshiOrderNotSent, match="MANUAL_HALT") as refusal:
+            await client.place_order("T", "coid-1", side="no", action="buy", count=1,
+                                     type_="limit", no_price=50)
+    assert calls == [] and "private stop reason" not in str(refusal.value)
+    await client.close()
+
+
+@pytest.mark.parametrize("first", [httpx.Response(429), httpx.ConnectTimeout("timeout")])
+async def test_a_stop_before_retry_does_not_claim_the_first_attempt_was_unsent(tmp_path, monkeypatch, first):
+    monkeypatch.setenv("KALSHI_RUNTIME_DIR", str(tmp_path))
+    handler, calls = _router([first, httpx.Response(201, json={})], [])
+    client = _client(handler)
+
+    async def stop_after_one(*_):
+        if calls:
+            (tmp_path / "TRADING_HALTED").write_text("stop")
+
+    with patch("kalshi_toolbox.clients.kalshi_client.asyncio.sleep", side_effect=stop_after_one):
+        with pytest.raises(KalshiOrderOutcomeUnknown, match="MANUAL_HALT"):
+            await client._make_authenticated_request(
+                "POST", POST_PATH, json_data=BODY, ambiguous_order_create=True
+            )
+    assert calls == [("POST", POST_PATH)]
+    await client.close()
+
+
+async def test_halt_does_not_prevent_reading_an_ambiguous_order(tmp_path, monkeypatch):
+    monkeypatch.setenv("KALSHI_RUNTIME_DIR", str(tmp_path))
+    calls = []
+
+    def handler(req):
+        calls.append(req.method)
+        if req.method == "POST":
+            (tmp_path / "TRADING_HALTED").write_text("stop")
+            raise httpx.ReadTimeout("unknown")
+        return httpx.Response(200, json={
+            "orders": [{"order_id": "recovered", "client_order_id": "coid-1"}], "cursor": "",
+        })
+
+    client = _client(handler)
+    result = await client._make_authenticated_request(
+        "POST", POST_PATH, json_data=BODY, ambiguous_order_create=True
+    )
+    assert result["order_id"] == "recovered" and calls == ["POST", "GET"]
+    await client.close()
+
+
+@pytest.mark.parametrize("target", ["moved", "relative", "linked", "replaced", "removed"])
+async def test_order_never_switches_halt_directory_during_a_wait(tmp_path, monkeypatch, target):
+    runtime = tmp_path / "initial"
+    runtime.mkdir()
+    monkeypatch.setenv("KALSHI_RUNTIME_DIR", str(runtime))
+    handler, calls = _router([httpx.Response(201, json={})], [])
+    client = _client(handler)
+
+    async def change(*_):
+        if target == "linked":
+            (runtime / "TRADING_HALTED").symlink_to(tmp_path / "missing")
+        elif target in {"replaced", "removed"}:
+            runtime.rename(tmp_path / "original")
+            if target == "replaced":
+                runtime.mkdir()
+        else:
+            other = "tmp" if target == "relative" else str(tmp_path / "other")
+            monkeypatch.setenv("KALSHI_RUNTIME_DIR", other)
+
+    with patch("kalshi_toolbox.clients.kalshi_client.asyncio.sleep", side_effect=change):
+        with pytest.raises(KalshiOrderNotSent, match="MANUAL_HALT"):
+            await client._make_authenticated_request(
+                "POST", POST_PATH, json_data=BODY, ambiguous_order_create=True
+            )
+    assert not calls
+    await client.close()
+
+
+@pytest.mark.parametrize("initial", ["invalid", "halted", "clear"])
+async def test_order_keeps_the_original_stop_across_governor_check(tmp_path, monkeypatch, initial):
+    monkeypatch.setenv("KALSHI_RUNTIME_DIR", "relative" if initial == "invalid" else str(tmp_path))
+    if initial == "halted":
+        (tmp_path / "TRADING_HALTED").touch()
+    handle, calls = _router([httpx.Response(201, json={})], [])
+
+    class ChangeWhileChecking(_OkGovernor):
+        async def check(self):
+            monkeypatch.setenv("KALSHI_RUNTIME_DIR", str(tmp_path / "other"))
+            return await super().check()
+
+    async with _client(handle) as client:
+        with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor", ChangeWhileChecking):
+            with pytest.raises(KalshiOrderNotSent, match="MANUAL_HALT"):
+                await client.place_order("T", "coid-1", side="no", action="buy", count=1,
+                                         type_="limit", no_price=50)
+    assert not calls

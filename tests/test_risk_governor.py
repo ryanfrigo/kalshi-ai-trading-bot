@@ -376,3 +376,69 @@ def test_explicit_limits_still_override_settings():
 
     gov = RiskGovernor(max_daily_loss_pct=10.0, max_drawdown_pct=25.0)
     assert (gov.max_daily_loss_pct, gov.max_drawdown_pct) == (10.0, 25.0)
+
+
+@pytest.mark.parametrize("kind", ["dangling", "link", "binary", "large", "multi-line"])
+def test_ambiguous_halt_marker_stops_without_following_or_echoing_it(tmp_path, kind):
+    gov = _gov(tmp_path)
+    flag = tmp_path / "TRADING_HALTED"
+    if kind in ("link", "dangling"):
+        target = tmp_path / "example"
+        if kind == "link":
+            target.write_text("private local text")
+        flag.symlink_to(target)
+    elif kind == "binary":
+        flag.write_bytes(b"\xff")
+    elif kind == "large":
+        flag.write_bytes(b"x" * 5000)
+    else:
+        flag.write_text("stop\nsecond line")
+    assert gov.is_manually_halted()
+    decision = asyncio.run(gov.check(current_equity_cents=100_000))
+    assert decision.halted and decision.reasons == ["MANUAL_HALT: manual halt flag present"]
+
+
+def test_setting_halt_never_overwrites_a_link_target(tmp_path):
+    gov = _gov(tmp_path)
+    target = tmp_path / "example"
+    target.write_text("untouched")
+    (tmp_path / "TRADING_HALTED").symlink_to(target)
+    with pytest.raises(OSError):
+        gov.trip_manual_halt("stop")
+    assert gov.is_manually_halted() and target.read_text() == "untouched"
+
+
+def test_permission_failure_cannot_mean_a_missing_halt_flag(tmp_path, monkeypatch):
+    gov = _gov(tmp_path)
+    original = type(tmp_path).lstat
+
+    def locked(path):
+        if path == gov.halt_flag_path:
+            raise PermissionError("blocked")
+        return original(path)
+
+    monkeypatch.setattr(type(tmp_path), "lstat", locked)
+    assert gov.is_manually_halted()
+
+
+def test_replacing_a_longer_halt_note_preserves_a_complete_short_message(tmp_path):
+    gov = _gov(tmp_path)
+    gov.trip_manual_halt("previous reason" * 10)
+    gov.trip_manual_halt("stop")
+    assert gov.halt_flag_path.read_bytes() == b"stop"
+    assert gov.halt_flag_path.stat().st_mode & 0o077 == 0
+
+
+def test_an_observed_stop_cannot_be_cleared_within_the_same_order(tmp_path, monkeypatch):
+    from kalshi_toolbox.risk.risk_governor import OrderStop
+
+    runtime = tmp_path / "new"
+    monkeypatch.setenv("KALSHI_RUNTIME_DIR", str(runtime))
+    stop = OrderStop()
+    runtime.mkdir()
+    assert not stop.blocked()
+    marker = runtime / "TRADING_HALTED"
+    marker.touch()
+    assert stop.blocked()
+    marker.unlink()
+    assert stop.blocked() and not OrderStop().blocked()
