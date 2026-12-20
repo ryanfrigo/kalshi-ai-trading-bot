@@ -11,6 +11,13 @@ from tests.market_fixtures import active_market
 from tests.test_guarded_market import fake, request as guarded_request
 
 EVIDENCE_LISTS = ["orders", "market_positions", "event_positions", "fills", "settlements", "markets"]
+BAD_SCOPES = [
+    {"cursor": "", "subaccount": 1},
+    {"cursor": "", "subaccount_number": "PRIVATE-DETAIL"},
+    {"cursor": "", "subaccount_number": 4, "subaccount": 0},
+    {"cursor": "", "exchange_index": False},
+    {"cursor": "", "exchange_index": 1},
+]
 BAD_ENDS = [
     {},
     {"cursor": None},
@@ -69,7 +76,13 @@ async def test_opaque_cursor_keeps_its_case_and_symbols_and_cannot_repeat(key):
 @pytest.mark.parametrize("read", ["get_positions", "get_orders"])
 @pytest.mark.parametrize(
     "bad",
-    [{}, {"cursor": None}, {"error": "PRIVATE-DETAIL", "cursor": ""}, {"success": False, "cursor": ""}],
+    [
+        {},
+        {"cursor": None},
+        {"error": "PRIVATE-DETAIL", "cursor": ""},
+        {"success": False, "cursor": ""},
+        *BAD_SCOPES,
+    ],
 )
 @pytest.mark.parametrize("preview", [True, False])
 async def test_guards_require_a_complete_inventory_and_order_list(
@@ -110,3 +123,22 @@ async def test_balance_projection_does_not_discard_bad_page_evidence(bad):
     )
     with pytest.raises((PaginationError, ValueError)):
         await checked_portfolio_cents(client)
+
+
+@pytest.mark.parametrize("key", [key for key in EVIDENCE_LISTS if key != "markets"])
+@pytest.mark.parametrize("bad", BAD_SCOPES)
+async def test_an_empty_page_from_another_account_cannot_complete_the_read(key, bad):
+    read = AsyncMock(side_effect=[{key: [], "cursor": "n"}, {key: [], **bad}])
+    with pytest.raises(PaginationError) as error:
+        await fetch_all_pages(read, key)
+    assert "PRIVATE" not in str(error.value)
+    assert read.await_count == 2
+
+
+async def test_public_markets_and_cross_exchange_fill_rows_keep_their_own_scope():
+    public = {"markets": [{"ticker": "EXAMPLE"}], "cursor": "", "exchange_index": 2}
+    assert await fetch_all_pages(AsyncMock(return_value=public), "markets") == public["markets"]
+    # Whole-account attribution audits the partition of each fill independently.
+    fills = [{"exchange_index": 0}, {"exchange_index": 2}]
+    primary = {"fills": fills, "cursor": "", "subaccount": 0, "subaccount_number": 0}
+    assert await fetch_all_pages(AsyncMock(return_value=primary), "fills") == fills

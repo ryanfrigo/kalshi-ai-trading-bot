@@ -73,6 +73,28 @@ async def test_two_clean_passes_exhaust_cursors_without_writing(book, tmp_path):
     assert before == snapshot(tmp_path)
 
 
+@pytest.mark.parametrize("phase", [1, 2])
+@pytest.mark.parametrize("area", ["orders", "positions"])
+@pytest.mark.parametrize("metadata", [{"exchange_index": 1}, {"subaccount_number": "PRIVATE"}])
+async def test_wrong_page_scope_invalidates_either_observation(book, tmp_path, phase, area, metadata):
+    client = Moving()
+    method = "get_" + area
+    original = getattr(client, method)
+
+    async def scoped(**params):
+        response = await original(**params)
+        if client.round == phase and response["cursor"] == "":
+            response.update(metadata)
+        return response
+
+    setattr(client, method, scoped)
+    before = snapshot(tmp_path)
+    issues = await checkup(client, today=TODAY)
+    assert area in issues and "PRIVATE" not in str(issues)
+    assert ("snapshot_changed" in issues) is (phase == 2)
+    assert client.round == phase and before == snapshot(tmp_path)
+
+
 async def test_shuffled_rows_and_page_order_do_not_invalidate_the_report(book):
     def change(n, stage, rows):
         if n == 2 and isinstance(rows, list):

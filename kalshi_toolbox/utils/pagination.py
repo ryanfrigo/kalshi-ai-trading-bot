@@ -3,10 +3,12 @@
 from contextlib import aclosing
 from typing import Any, AsyncGenerator, Callable
 
+from kalshi_toolbox.utils.account_scope import require_primary
+
 PAGE_LIMIT = 200
 MAX_PAGES = 50
-_EVIDENCE_LISTS = frozenset(
-    {"market_positions", "event_positions", "orders", "fills", "settlements", "markets"}
+_PORTFOLIO_LISTS = frozenset(
+    {"market_positions", "event_positions", "orders", "fills", "settlements"}
 )
 
 
@@ -50,7 +52,18 @@ def evidence_cursor(response: dict) -> str:
     return cursor
 
 
-portfolio_cursor = evidence_cursor
+def portfolio_cursor(response: dict) -> str:
+    """A different account or exchange in the envelope invalidates even an empty page.
+
+    The rows can have their own scope rules. For example, a combined fill audit
+    checks each exchange index independently within the primary account.
+    """
+    cursor = evidence_cursor(response)
+    try:
+        require_primary(response)
+    except ValueError:
+        raise PaginationError("unexpected portfolio page scope") from None
+    return cursor
 
 
 async def iter_pages(
@@ -76,7 +89,12 @@ async def iter_pages(
         response = await fetch(**kw)
         if not isinstance(response, dict) or key not in response:
             raise PaginationError(f"malformed {key} page")
-        cursor = evidence_cursor(response) if key in _EVIDENCE_LISTS else response.get("cursor")
+        if key in _PORTFOLIO_LISTS:
+            cursor = portfolio_cursor(response)
+        elif key == "markets":
+            cursor = evidence_cursor(response)
+        else:
+            cursor = response.get("cursor")
         page = response[key]
         if page is None and allow_null:
             page = []
