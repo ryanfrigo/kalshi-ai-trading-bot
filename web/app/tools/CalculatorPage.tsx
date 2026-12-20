@@ -18,8 +18,8 @@ export default function CalculatorPage({ mode }: { mode: "fees" | "edge" }) {
             : "Estimate the full cost of a fill and the win rate you’d need to break even."}
         >
           <nav className={ui.tabs} aria-label="Calculator">
-            <Link href="/tools/kalshi-fee-calculator" aria-current={edge ? undefined : "page"}>Fees</Link>
-            <Link href="/tools/kalshi-edge-calculator" aria-current={edge ? "page" : undefined}>Edge</Link>
+            <Link prefetch={false} href="/tools/kalshi-fee-calculator" aria-current={edge ? undefined : "page"}>Fees</Link>
+            <Link prefetch={false} href="/tools/kalshi-edge-calculator" aria-current={edge ? "page" : undefined}>Edge</Link>
           </nav>
         </PageHeader>
         <Calculator mode={mode} />
@@ -65,7 +65,7 @@ export default function CalculatorPage({ mode }: { mode: "fees" | "edge" }) {
               <p>Actual rounding, fill prices and fee multipliers can differ. See the{" "}
                 <a href="https://kalshi.com/docs/kalshi-fee-schedule.pdf" rel="noreferrer">Kalshi fee schedule</a>.</p>
             </details>
-            <p><Link href="/tools/win-rate-lab">Can nine wins lose money?</Link> Change the size of one loss.</p>
+            <p><Link prefetch={false} href="/tools/win-rate-lab">Can nine wins lose money?</Link> Change the size of one loss.</p>
             <p>Already holding the other side? <a href={ORDER_EFFECT_URL}>See how a buy can close a position.</a></p>
             <p className={ui.hint}>Your example stays in memory as you switch between Fees and Edge.
               Refresh to reset it. No account or prediction service is connected.</p>
@@ -75,8 +75,8 @@ export default function CalculatorPage({ mode }: { mode: "fees" | "edge" }) {
             <h2>Test the rest of your process</h2>
             <p>Learn how to cap AI spending, check API data and keep a paper record before risking capital.</p>
             <div className={ui.links}>
-              <Link href="/guide/sample">Read a free chapter →</Link>
-              <Link href="/guide">Browse free exercises</Link>
+              <Link prefetch={false} href="/guide/sample">Read a free chapter →</Link>
+              <Link prefetch={false} href="/guide">Browse free exercises</Link>
             </div>
           </section>
         </div>

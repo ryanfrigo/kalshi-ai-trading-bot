@@ -49,7 +49,7 @@ export default function LabPage() {
         <Access />
         <nav className={ui.links} aria-label="Continue learning">
           <a href="/setup.html">Setup help <Icon name="arrow" size={16} /></a>
-          <Link href="/guide/sample">Estimate AI costs <Icon name="arrow" size={16} /></Link>
+          <Link prefetch={false} href="/guide/sample">Estimate AI costs <Icon name="arrow" size={16} /></Link>
           <a href={ORDER_EFFECT_URL}>Try the order lab <Icon name="arrow" size={16} /></a>
         </nav>
       </div>

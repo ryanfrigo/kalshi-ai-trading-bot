@@ -21,7 +21,7 @@ export default function NotFound() {
       <p>404</p>
       <h1>Page not found<span>.</span></h1>
       <p>This link may be out of date. Try the demo or jump to a tool.</p>
-      <Link href="/" className={ui.home}>Back to KalshiBot <Icon name="arrow" /></Link>
+      <Link prefetch={false} href="/" className={ui.home}>Back to KalshiBot <Icon name="arrow" /></Link>
       <nav aria-label="More destinations">
         {links.map(({ href, label }) => <a href={href} key={href}>{label}</a>)}
       </nav>

@@ -35,8 +35,8 @@ export default function FieldsPage() {
             The label <code>price_level_structure</code> is a shortcut for people. New structures can appear.</p>
           <p>For example, <code>linear_cent</code> has 1¢ steps. With <code>tapered_deci_cent</code>,
             the step is 0.1¢ below $0.10 and above $0.90, and 1¢ in the middle.</p>
-          <p>Keep the original precision. The <Link href="/tools/kalshi-fee-calculator">fee calculator</Link>{" "}
-            and <Link href="/tools/kalshi-edge-calculator">edge calculator</Link> use whole cents and whole contracts.</p>
+          <p>Keep the original precision. The <Link prefetch={false} href="/tools/kalshi-fee-calculator">fee calculator</Link>{" "}
+            and <Link prefetch={false} href="/tools/kalshi-edge-calculator">edge calculator</Link> use whole cents and whole contracts.</p>
         </div>
         <div>
           <h2>Three checks for a parser.</h2>

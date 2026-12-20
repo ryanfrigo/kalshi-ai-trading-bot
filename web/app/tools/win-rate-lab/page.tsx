@@ -67,8 +67,8 @@ export default function Page() {
           changes the event comparison only. These amounts are hypothetical and exclude exits,
           transfers and other activity.</p>
       </details>
-      <Link href="/tools/kalshi-edge-calculator">Check a forecast →</Link>
-      <Link href="/guide">More exercises →</Link>
+      <Link prefetch={false} href="/tools/kalshi-edge-calculator">Check a forecast →</Link>
+      <Link prefetch={false} href="/guide">More exercises →</Link>
     </div>
   </main>;
 }

@@ -17,7 +17,7 @@ export default function SamplePage() {
   return (
     <main className={ui.page}>
       <nav aria-label="Chapter sections" className={ui.contents}>
-        <Link href="/guide"><Icon name="book" size={17}/>Guide contents</Link>
+        <Link prefetch={false} href="/guide"><Icon name="book" size={17}/>Guide contents</Link>
         <a href="#estimate">Price a scan</a>
         <a href="#planner">Try the planner</a>
         <a href="#budget">Set a budget</a>
@@ -84,12 +84,12 @@ export default function SamplePage() {
             Change one setting at a time. Track total spend, invalid replies, timeouts and
             forecast error. A shorter output cap can reduce cost while increasing failed
             responses. Check both before accepting the change.
-            Try the <Link href="/tools/forecast-lab">forecast lab</Link> to see how a single event
+            Try the <Link prefetch={false} href="/tools/forecast-lab">forecast lab</Link> to see how a single event
             with repeated fills can change which forecast looks better.
           </p>
           <p>
             To see how a per-contract cost affects a hypothetical trade, try the{" "}
-            <Link href="/tools/kalshi-edge-calculator">edge calculator</Link>.
+            <Link prefetch={false} href="/tools/kalshi-edge-calculator">edge calculator</Link>.
             Then open the{" "}
             <a href={DEPTH_URL} target="_blank" rel="noopener noreferrer">fictional order book ↗<span className="sr-only"> (opens in a new tab)</span></a>{" "}
             and compare the cost of a partial fill with a full one. Count research spend

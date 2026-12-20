@@ -66,3 +66,15 @@ test("the static playbook uses the same pinned demo with no embedded scripts or 
   assert.ok(html.includes("style-src 'sha256-" + hash + "'"));
   assert.ok(html.includes("default-src 'none'") && html.includes("connect-src 'none'"));
 });
+
+test("tool and guide links fetch pages only after a visitor chooses them", () => {
+  for (const dir of ["components", "app"]) {
+    for (const name of readdirSync(dir, { recursive: true })) {
+      if (!name.endsWith(".tsx")) continue;
+      const file = join(dir, name);
+      for (const [tag] of read(file).matchAll(/<Link\b[^>]+/g)) {
+        assert.match(tag, /\bprefetch=\{false\}/, file);
+      }
+    }
+  }
+});
