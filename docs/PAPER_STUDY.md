@@ -10,7 +10,7 @@ The [web builder](https://kalshi-community.vercel.app/) and the [standalone exam
 
 ## Run a second rule
 
-Save this object as `forecast.json` outside the repository. A rule is data. The runner rejects extra fields or executable code.
+Use the included [forecast example](../examples/forecast.json) or save a modified copy outside the checkout. The runner accepts data only and rejects extra fields or executable code.
 
 ```json
 {
@@ -21,12 +21,40 @@ Save this object as `forecast.json` outside the repository. A rule is data. The 
 ```
 
 ```sh
-python3 -SB -m kalshi_toolbox.paper --demo --compare /path/to/forecast.json
+python3 -SB -m kalshi_toolbox.paper --demo --compare examples/forecast.json
 ```
 
 A is the default price rule. B uses simulated probabilities and charges 1¢ per forecast. Supply `--rule` for a custom A. Use `--sample 2` to force the same sample on both sides. Changing the selected sample cannot establish out-of-sample performance.
 
 The `method` can be `yes`, `no` or `forecast`. Set `limit` from 1 to 99, `size` from 1 to 20, adverse `move` from 0 to 10, required after-fee `min_edge` from 1 to 20 and `cost` from 0 to 100. Price rules ignore the last two fields.
+
+## Test later events and worse prices
+
+Freeze the two rules first. Run a chronological split with the last quarter of new events held out.
+
+```sh
+python3 -SB -m kalshi_toolbox.paper --demo --holdout-pct 25 --compare examples/forecast.json
+```
+
+On fictional sample 1, A earns 308¢ in the last 12 events and B loses 16¢. A leads by 324¢. Remove the single event that contributes most to that difference and just 1¢ remains. After a 1¢ worse entry price, the same test puts A behind by 13¢. Both examples lose money over the full 48 events. This exercise illustrates how to reject fragile comparisons.
+
+For a recording, fix the timestamp before collecting new observations. Replace the example UTC boundary with yours.
+
+```sh
+python3 -SB -m kalshi_toolbox.paper --books ../paper-inputs/books.jsonl \
+  --forecasts ../paper-inputs/forecasts.jsonl --outcomes ../paper-inputs/outcomes.jsonl \
+  --rule ../paper-inputs/rule.json --compare ../paper-inputs/baseline.json \
+  --holdout-from 2030-01-02T13:00:00Z --json
+```
+
+- **Earlier** uses only books, predictions and settlements strictly before the cutoff. Unsettled entries stay open. The earlier net can be withheld even when the later net is known.
+- **Holdout** starts with fresh paper cash. Only events first observed on or after the cutoff qualify. A new ticker in an older event stays out. Pre-cutoff predictions are excluded. An event's first observation in the file may be later than its first listing on the exchange.
+- **Worse fills** replay every decision on those later events with 1¢ and 2¢ added to the configured adverse move. A price limit can now skip a trade, so a worse fill assumption can improve the total. A combined move above 10¢ skips that scenario for both rules.
+- **A minus B** subtracts B's net from A's. The adjusted difference removes the largest positive contribution to that difference from any one event, including forecast costs. It holds other trades fixed. The two rules can have different best events. If either has an open position, the difference is withheld.
+
+`--holdout-pct` rounds the number of reserved events up. Events first seen at the same instant stay together, so the actual fraction can be larger. Both sides need at least one new event. Use `--holdout-from` to keep the boundary fixed when appending records. Holdout output is aggregate only. Omit both split flags to inspect a private `--json --decisions` ledger.
+
+Changing rules after seeing these outcomes turns this slice into development data. Reserve new observations before drawing another conclusion. A positive comparison can still be a loss. Inspect absolute net, traded events, costs, missing observations and unresolved positions before interpreting it.
 
 ## Capture a public order book
 

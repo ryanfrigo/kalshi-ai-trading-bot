@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 
 from kalshi_toolbox.paper import records
+from kalshi_toolbox.paper.holdout import check_holdout
 from kalshi_toolbox.paper.study import Limits, evaluate, synthetic
 from kalshi_toolbox.workbench import RULE, SAMPLE
 
@@ -26,6 +27,18 @@ def _parser():
     parser.add_argument("--outcomes", type=Path, help="binary settlements for local books")
     parser.add_argument("--rule", type=Path, help="JSON rule from the builder (default Buy YES)")
     parser.add_argument("--compare", type=Path, help="second rule for the same input")
+    split = parser.add_mutually_exclusive_group()
+    split.add_argument(
+        "--holdout-pct",
+        type=int,
+        metavar="PERCENT",
+        help="reserve the latest percentage of new events and stress entry prices",
+    )
+    split.add_argument(
+        "--holdout-from",
+        metavar="TIME",
+        help="test new events from an ISO timestamp with a timezone",
+    )
     parser.add_argument(
         "--sample", type=int, choices=range(1, 7), help="override demo sample for both rules"
     )
@@ -70,10 +83,28 @@ def run(args) -> dict:
             records.load_rows(args.forecasts, records.forecast) if args.forecasts else [],
             records.load_rows(args.outcomes, records.outcome) if args.outcomes else [],
         )
+    second = None
     if args.compare:
         second, other_sample = records.load_rule(args.compare)
         if sample and not args.sample and sample != other_sample:
             raise ValueError("The demo samples differ. Pick one for both with --sample")
+    if args.holdout_pct is not None or args.holdout_from is not None:
+        if args.decisions:
+            raise ValueError("Holdout checks produce aggregates only. Omit --decisions")
+        cutoff = records._when(args.holdout_from) if args.holdout_from is not None else None
+        return {
+            "source": "fictional" if args.demo else "local",
+            "sample": sample,
+            "limits": asdict(limits),
+            **check_holdout(
+                *inputs,
+                rule=rule,
+                other=second,
+                percent=args.holdout_pct,
+                cutoff=cutoff,
+                limits=limits,
+            ),
+        }
     result = evaluate(*inputs, rule=rule, limits=limits)
     report = {
         "source": "fictional" if args.demo else "local",
@@ -126,6 +157,35 @@ def _print_summary(title: str, summary: dict):
         )
 
 
+def _print_holdout(report: dict):
+    split = report["split"]
+    print(f"Cutoff {split['cutoff']} · fresh paper cash for each run")
+    print(f"Excluded {split['omitted_later_snapshots']} later snapshots of earlier events")
+    cases = [("Earlier", report["earlier"]), ("Holdout", report["holdout"])]
+    cases.extend((f"Holdout +{r['extra_move_cents']}¢", r) for r in report["stress"])
+    for name, item in cases:
+        count = item["summary"]["events"]
+        print(f"\n{name} · {_count(count, 'event')}")
+        for key, label in (("summary", "A"), ("comparison", "B")):
+            if key not in item:
+                continue
+            s = item[key]
+            print(
+                f"  {label}  {_count(s['trades'], 'trade')} · net {_amount(s['net_cents'])} · "
+                f"fees {s['fees_cents']}¢ · forecasts {s['forecast_cost_cents']}¢ · "
+                f"without best event {_amount(s['without_best_event_cents'])}"
+            )
+            if s["open_positions"]:
+                print(f"     {_count(s['open_positions'], 'open position')} · net withheld")
+        if "comparison" in item:
+            print(
+                f"  A minus B {_amount(item['net_difference_cents'])} · "
+                f"without best event for A minus B {_amount(item['difference_without_best_event_cents'])}"
+            )
+    for extra in report["skipped_extra_moves_cents"]:
+        print(f"Holdout +{extra}¢ skipped because a total move would exceed 10¢")
+
+
 def main():
     parser = _parser()
     args = parser.parse_args()
@@ -138,6 +198,9 @@ def main():
         return
     label = f"Fictional sample {report['sample']}" if args.demo else "Local records"
     print(f"{label} · paper only")
+    if "split" in report:
+        _print_holdout(report)
+        return
     _print_summary("A", report["summary"])
     if "comparison" in report:
         _print_summary("B", report["comparison"])

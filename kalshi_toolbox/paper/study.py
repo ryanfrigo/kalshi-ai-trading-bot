@@ -8,7 +8,7 @@ event exposure until the corresponding settlement becomes observable.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from itertools import groupby
 import re
@@ -91,6 +91,8 @@ class Limits:
 class Report:
     summary: dict
     rows: list[dict]
+    # Internal contributions for matched comparisons. Never include IDs in the summary.
+    _by_event: dict[str, int] = field(default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True)
@@ -294,6 +296,7 @@ def evaluate(
             **_scores(scores, outcomes),
         },
         rows,
+        dict(ledger.by_event),
     )
 
 

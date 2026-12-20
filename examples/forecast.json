@@ -1,0 +1,12 @@
+{
+  "format": "kalshibot.rule.v1",
+  "sample": 1,
+  "rule": {
+    "method": "forecast",
+    "limit": 60,
+    "size": 5,
+    "move": 0,
+    "min_edge": 2,
+    "cost": 1
+  }
+}
