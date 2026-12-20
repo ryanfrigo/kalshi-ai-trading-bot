@@ -2,6 +2,12 @@
 
 Start with the [offline study](PAPER_STUDY.md). It needs no account. The portfolio bot is a separate application and can spend money.
 
+## Python and MCP previews
+
+The Python helpers `place_guarded_order` and `close_position` default to `dry=True`. The MCP tools `trade` and `close` default to `confirm=false`. Use literal booleans for confirmation, preview and policy flags. Strings such as `"false"`, numbers and null are invalid. Use JSON integers for contract counts and numbers for limit prices in dollars. A malformed request can raise an MCP validation error or return `ok=false`. Stop on either result.
+
+These previews can read an authenticated account. Confirming a request can send an order. A boolean cannot establish user consent, prove who owns a position or enforce a dedicated allocation. Keep tools that can place orders disconnected from untrusted inputs. For experiments without credentials, use the [paper study](PAPER_STUDY.md).
+
 ## Which records count
 
 The immediate and allocated directional buy paths treat a proposed price as a ceiling. A paper run records a preview in `entry_previews`. An exchange attempt records its request ID and terms in `entry_receipts` before sending. The new tables are created on initialization. A row in either table is insufficient to claim a fill.

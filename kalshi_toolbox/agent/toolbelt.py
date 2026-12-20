@@ -267,6 +267,21 @@ async def place_guarded_order(
 
     from kalshi_toolbox.config.settings import settings
 
+    # Validate here too. Direct callers do not go through the MCP schema.
+    if type(dry) is not bool or type(override_policy) is not bool:
+        return {"ok": False, "reason": "invalid order flags"}
+    if type(count) is not int or not 0 < count < 2**53:
+        return {"ok": False, "reason": "size capped to 0 (invalid count)"}
+    if (
+        type_ not in ("market", "limit")
+        or (price is not None and type(price) not in (int, float))
+        or type(max_position_pct) not in (int, float)
+        or (est_prob is not None and (type(est_prob) not in (float, int) or not 0 <= est_prob <= 1))
+        or (expiration_ts is not None and (type(expiration_ts) is not int
+                                           or not 0 < expiration_ts < 2**63 or type_ != "limit"))
+        or not isinstance(rationale, str) or not isinstance(category, str)
+    ):
+        return {"ok": False, "reason": "invalid order terms"}
     # The caller may only tighten the configured per-position cap, never widen it.
     cap_pct = settings.trading.max_position_size_pct / 100.0
     max_position_pct = float(max_position_pct)
@@ -430,6 +445,14 @@ async def close_position(
     from kalshi_toolbox.agent.journal import (make_decision_record, append_decision,
                                    mark_outcome_unknown, DEFAULT_JOURNAL_PATH)
 
+    if type(dry) is not bool:
+        return {"ok": False, "reason": "invalid dry flag"}
+    if (
+        (count is not None and (type(count) is not int or not 0 < count < 2**53))
+        or (price is not None and type(price) not in (int, float))
+        or not isinstance(rationale, str)
+    ):
+        return {"ok": False, "reason": "invalid sale terms"}
     clean = _normalize_ticker(ticker)
     if clean is None:
         return {"ok": False, "reason": f"invalid ticker {ticker!r}", "ticker": ticker}

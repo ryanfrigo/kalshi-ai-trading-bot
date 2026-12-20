@@ -31,6 +31,7 @@ from typing import Any, Dict, List, Optional
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
+from pydantic import StrictBool, StrictFloat, StrictInt
 
 mcp = FastMCP("kalshi-trading")
 
@@ -88,7 +89,7 @@ async def settle() -> Dict[str, Any]:
 
 
 @mcp.tool(annotations=_READ_ONLY)
-async def learnings(dry: bool = True) -> Dict[str, Any]:
+async def learnings(dry: StrictBool = True) -> Dict[str, Any]:
     """Reconcile settled outcomes into the journal and surface candidate learnings
     (calibration + per-category/side edge + deterministic flag rules). Defaults to
     ``dry=True`` (no journal/learnings writes) for a read-only preview; pass
@@ -103,6 +104,8 @@ async def learnings(dry: bool = True) -> Dict[str, Any]:
         flag_rules, append_learnings, load_learnings, DEFAULT_LEARNINGS_PATH,
     )
 
+    if type(dry) is not bool:
+        return {"ok": False, "reason": "invalid dry flag"}
     today = _date.today().isoformat()
     raw = await _with_client(lambda c: fetch_settlements(c, limit=300))
     settlements = [s for s in (settlement_pnl(r) for r in raw) if s]
@@ -293,14 +296,14 @@ async def hunt(top: int = 25, books: bool = True) -> Dict[str, Any]:
 async def trade(
     ticker: str,
     side: str,
-    count: int,
-    price: Optional[float] = None,
-    est_prob: Optional[float] = None,
+    count: StrictInt,
+    price: Optional[StrictFloat] = None,
+    est_prob: Optional[StrictFloat] = None,
     rationale: str = "",
     category: str = "",
-    max_position_pct: float = 0.10,
-    confirm: bool = False,
-    override_policy: bool = False,
+    max_position_pct: StrictFloat = 0.10,
+    confirm: StrictBool = False,
+    override_policy: StrictBool = False,
 ) -> Dict[str, Any]:
     """Place ONE guarded, journaled order — the agent's hands.
 
@@ -316,6 +319,8 @@ async def trade(
     """
     from kalshi_toolbox.agent.toolbelt import place_guarded_order
 
+    if type(confirm) is not bool or type(override_policy) is not bool:
+        return {"ok": False, "reason": "invalid order flags"}
     return await _with_client(lambda c: place_guarded_order(
         c, ticker=ticker, side=side, count=count, price=price,
         rationale=rationale, est_prob=est_prob, category=category,
@@ -327,10 +332,10 @@ async def trade(
 @mcp.tool(annotations=_MUTATING)
 async def close(
     ticker: str,
-    count: Optional[int] = None,
-    price: Optional[float] = None,
+    count: Optional[StrictInt] = None,
+    price: Optional[StrictFloat] = None,
     rationale: str = "close position",
-    confirm: bool = False,
+    confirm: StrictBool = False,
 ) -> Dict[str, Any]:
     """Close (sell) an existing position with a marketable limit at the bid.
 
@@ -344,6 +349,8 @@ async def close(
     """
     from kalshi_toolbox.agent.toolbelt import close_position
 
+    if type(confirm) is not bool:
+        return {"ok": False, "reason": "invalid confirmation"}
     return await _with_client(lambda c: close_position(
         c, ticker=ticker, count=count, price=price,
         rationale=rationale, dry=not confirm,
