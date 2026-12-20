@@ -22,6 +22,19 @@ def _event(trade: dict) -> str | None:
         return None
 
 
+def _event_labels(trades: list[dict]) -> list[str | None]:
+    """Withhold every spelling of an ambiguous ID, including its first occurrence."""
+    labels = [_event(trade) for trade in trades]
+    variants = defaultdict(set)
+    for label in labels:
+        if label is not None:
+            variants[label.upper()].add(label)
+    return [
+        label if label is not None and len(variants[label.upper()]) == 1 else None
+        for label in labels
+    ]
+
+
 def _linked_groups(daily: dict, event_days: dict) -> list[tuple[float, int]]:
     """Group UTC days linked by a shared event, including indirect connections."""
     neighbors = defaultdict(set)
@@ -54,9 +67,14 @@ def paired_scores(trades: list[dict]) -> dict:
     """
     daily, events, event_days = defaultdict(list), defaultdict(list), defaultdict(set)
     model, book, missing = [], [], 0
-    for trade in trades:
-        if trade["how"] != "settled" or trade["won"] is None or trade.get("est_prob") is None:
-            continue
+    paired = [
+        t
+        for t in trades
+        if t["how"] == "settled"
+        and t["won"] is not None
+        and t.get("est_prob") is not None
+    ]
+    for trade, event in zip(paired, _event_labels(paired), strict=True):
         entered = parse_ts(trade["opened"])
         if parse_ts(trade["closed"]) <= entered:
             raise ValueError("A settlement did not follow entry")
@@ -66,7 +84,6 @@ def paired_scores(trades: list[dict]) -> dict:
         gain = book[-1] - model[-1]
         day = entered.date()
         daily[day].append(gain)
-        event = _event(trade)
         if event is None:
             missing += 1
         else:
@@ -112,15 +129,14 @@ def concentration(trades: list[dict]) -> dict:
 
     The two exclusions are independent. Reuse neither freed cash nor the
     opportunity to trade again. An incomplete event map is unusable, including
-    when only a single market lacks an identifier.
+    when an identifier is missing or has conflicting spellings.
     """
     days = defaultdict(int)
     events = defaultdict(int)
     complete = True
-    for trade in trades:
+    for trade, event in zip(trades, _event_labels(trades), strict=True):
         cents = round(100 * trade["pnl"])
         days[parse_ts(trade["opened"]).date()] += cents
-        event = _event(trade)
         if event is not None:
             events[event] += cents
         else:

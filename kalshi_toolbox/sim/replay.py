@@ -343,7 +343,7 @@ def format_report(summary: Dict[str, Any], title: str = "Replay report") -> str:
         if s["brier_gain"] * s["brier_gain_per_event"] < 0:
             lines.append("The stronger forecast changes when each event gets one vote.")
     if s["unlinked_pairs"]:
-        lines.append("Missing event IDs prevent a grouped comparison and interval.")
+        lines.append("Missing or inconsistent event IDs prevent a grouped comparison and interval.")
     if s["paired_n"] < MIN_BINARY or (s["paired_groups"] is not None and s["paired_groups"] < MIN_GROUPS):
         lines.append("Evidence groups are too few to judge. "
                      f"Minimum {MIN_BINARY} pairs and {MIN_GROUPS} groups linked by event or UTC entry day.")
@@ -361,7 +361,7 @@ def format_report(summary: Dict[str, Any], title: str = "Replay report") -> str:
     if s["pnl_ex_best_event"] is not None:
         lines.append(f"Without the best event, closed P&L was ${s['pnl_ex_best_event']:+,.2f}.")
     elif s["closed_events"] is None:
-        lines.append("Event comparison unavailable because identifiers are missing.")
+        lines.append("Event comparison unavailable because identifiers are missing or inconsistent.")
     lines.append("")
     if s["require_depth"]:
         lines.append(f"Displayed size required · {s['depth_checked']} orders checked, "
