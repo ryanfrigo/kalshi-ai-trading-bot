@@ -330,7 +330,7 @@ def cmd_fills(args: argparse.Namespace) -> None:
         from kalshi_toolbox.clients.kalshi_client import KalshiClient
         from kalshi_toolbox.agent.journal import load_journal, reconcile_fills, write_journal
         from kalshi_toolbox.agent.pending import resolve_pending, _fill, _TERMINAL
-        from kalshi_toolbox.strategies.safe_compounder import _fetch_all_pages
+        from kalshi_toolbox.utils.account_pages import fetch_all_pages
 
         journal = load_journal()
         client = KalshiClient()
@@ -345,7 +345,7 @@ def cmd_fills(args: argparse.Namespace) -> None:
                 if r.get("order_id") and not r.get("outcome") and not r.get("voided")
             ]
             # Every page, and raise on a bad reply. An order in this set is left alone.
-            resting = await _fetch_all_pages(client.get_orders, "orders", status="resting")
+            resting = await fetch_all_pages(client.get_orders, "orders", status="resting")
             resting_ids = {o.get("order_id") for o in resting if o.get("order_id")}
             # Ask the order itself. Only an order that says it ended, with a fill count
             # that fits its status, is evidence: a void is permanent, and an empty
@@ -1091,7 +1091,7 @@ def cmd_status(args: argparse.Namespace) -> None:
 
     async def _status() -> None:
         from kalshi_toolbox.clients.kalshi_client import KalshiClient
-        from kalshi_toolbox.strategies.safe_compounder import _fetch_all_pages
+        from kalshi_toolbox.utils.account_pages import fetch_all_pages
 
         client = KalshiClient()
         try:
@@ -1105,7 +1105,7 @@ def cmd_status(args: argparse.Namespace) -> None:
             portfolio_value_usd = portfolio_value_cents / 100.0
 
             # Every page: one page undercounts a large account and looks complete.
-            event_positions = await _fetch_all_pages(client.get_positions, "event_positions")
+            event_positions = await fetch_all_pages(client.get_positions, "event_positions")
             active_positions = [
                 p for p in event_positions
                 if float(p.get("event_exposure_dollars", "0")) > 0
@@ -1379,7 +1379,7 @@ def cmd_close_all(args: argparse.Namespace) -> None:
         """Returns how many positions it could not sell or could not read."""
         from kalshi_toolbox.clients.kalshi_client import KalshiClient
         from kalshi_toolbox.jobs.execute import _order_outcome, _sellable_contracts
-        from kalshi_toolbox.strategies.safe_compounder import _fetch_all_pages
+        from kalshi_toolbox.utils.account_pages import clean_response, fetch_all_pages, iter_account_pages
         from kalshi_toolbox.utils.order_receipts import check_resting_page, exit_acknowledgment
         client = KalshiClient()
         rows: list = []
@@ -1392,7 +1392,6 @@ def cmd_close_all(args: argparse.Namespace) -> None:
             resp = await client.get_positions(**kw)
             if not isinstance(resp, dict) or not isinstance(resp.get("market_positions"), list):
                 raise RuntimeError("positions reply has no market_positions list")
-            rows.extend(resp["market_positions"])
             return resp
 
         try:
@@ -1400,7 +1399,8 @@ def cmd_close_all(args: argparse.Namespace) -> None:
             failed = 0
             market_positions = []
             try:
-                await _fetch_all_pages(positions_page, "market_positions")
+                async for batch in iter_account_pages(positions_page, "market_positions"):
+                    rows.extend(batch)
             except Exception as exc:
                 if not rows:
                     raise
@@ -1410,6 +1410,8 @@ def cmd_close_all(args: argparse.Namespace) -> None:
                 failed += 1
             for row in rows:
                 try:
+                    if not clean_response(row):
+                        raise ValueError("invalid position response")
                     market_positions.extend(open_positions_from_v2([row]))
                 except (AttributeError, TypeError, ValueError) as exc:
                     print(f"  ❌ unreadable position row — {exc}")
@@ -1503,7 +1505,7 @@ def cmd_close_all(args: argparse.Namespace) -> None:
             # position. close-all cancels nothing, so it only names them.
             sides = {t: "yes" if c > 0 else "no" for t, c in market_positions}
             try:
-                resting = await _fetch_all_pages(resting_page, "orders", status="resting")
+                resting = await fetch_all_pages(resting_page, "orders", status="resting")
                 on_held = [o for o in resting if isinstance(o, dict) and o.get("ticker") in sides]
                 add_back = sorted({o["ticker"] for o in on_held
                                    if _order_outcome(o) == sides[o["ticker"]]})

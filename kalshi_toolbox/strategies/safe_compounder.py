@@ -31,6 +31,7 @@ from typing import Dict, List, Optional, Tuple
 
 import aiosqlite
 
+from kalshi_toolbox.utils.account_pages import account_ticker, fetch_all_pages, inventory_units
 from kalshi_toolbox.utils.position_sizing import kelly_fraction
 
 logger = logging.getLogger(__name__)
@@ -225,30 +226,8 @@ def market_confidence_score(ticker: str, orderbook: dict, market: dict) -> Tuple
 # SafeCompounder class
 # -----------------------------------------------------------------------
 
-LOOKUP_PAGE_LIMIT = 200
-LOOKUP_MAX_PAGES = 50
-
-
-async def _fetch_all_pages(fetch, key: str, **kw) -> List[Dict]:
-    """Collect every row of a cursor-paginated Kalshi list. Raises (so callers can
-    fail closed) on a malformed page, a repeated cursor, or more than
-    LOOKUP_MAX_PAGES pages."""
-    rows: List[Dict] = []
-    seen = set()
-    cursor = None
-    for _ in range(LOOKUP_MAX_PAGES):
-        resp = await fetch(limit=LOOKUP_PAGE_LIMIT, cursor=cursor, **kw)
-        if not isinstance(resp, dict) or key not in resp or \
-                not isinstance(resp[key] or [], list):
-            raise RuntimeError(f"malformed {key} page")
-        rows.extend(resp[key] or [])
-        cursor = resp.get("cursor")
-        if not cursor:
-            return rows
-        if cursor in seen:
-            raise RuntimeError(f"repeated cursor while paging {key}")
-        seen.add(cursor)
-    raise RuntimeError(f"more than {LOOKUP_MAX_PAGES} pages of {key}")
+# Compatibility for callers of the old private import.
+_fetch_all_pages = fetch_all_pages
 
 
 def _has_last_price(m: Dict) -> bool:
@@ -677,22 +656,19 @@ class SafeCompounder:
         # Get existing positions and orders. If either lookup fails the dedupe set
         # is unknowable: place nothing this run rather than risk doubling exposure.
         try:
-            positions = await _fetch_all_pages(self.client.get_positions, "market_positions")
-            pos_tickers = {
-                p["ticker"] for p in positions
-                if abs(float(p.get("position_fp", 0) or 0)) > 0  # Kalshi uses position_fp, not position
-            }
-        except Exception as e:
-            logger.error("Positions lookup failed (%s); placing no orders this run", e)
+            positions = await fetch_all_pages(self.client.get_positions, "market_positions")
+            pos_tickers = {ticker for ticker, units in inventory_units(positions).items() if units}
+        except Exception:
+            logger.error("Incomplete positions lookup. Placing no orders this run.")
             stats["errors"] += 1
             return stats
 
         try:
-            existing_orders = await _fetch_all_pages(
+            existing_orders = await fetch_all_pages(
                 self.client.get_orders, "orders", status="resting")
-            ord_tickers = {o["ticker"] for o in existing_orders}
-        except Exception as e:
-            logger.error("Resting-orders lookup failed (%s); placing no orders this run", e)
+            ord_tickers = {account_ticker(o) for o in existing_orders}
+        except Exception:
+            logger.error("Incomplete resting-orders lookup. Placing no orders this run.")
             stats["errors"] += 1
             return stats
 

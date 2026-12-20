@@ -44,7 +44,7 @@ def _opp(ticker="KXA", price=0.89, true_no=0.99):
 
 
 def _page(pages, key, cursor):
-    """Serve pages[i] for cursor "p<i>" (None = first); last page carries no cursor."""
+    """Serve pages[i] for cursor "p<i>" (None = first); last page carries an empty string."""
     i = int(cursor[1:]) if cursor else 0
     return {key: pages[i], "cursor": f"p{i + 1}" if i + 1 < len(pages) else ""}
 
@@ -54,7 +54,7 @@ class FakeClient:
 
     def __init__(self, cash=100_000, pv=100_000, positions=None, orders=None,
                  orders_error=None, positions_error=None, yes_bid="0.10",
-                 orders_cursor=None, positions_cursor=None,
+                 orders_cursor="", positions_cursor="",
                  orders_pages=None, positions_pages=None):
         self.cash, self.pv = cash, pv
         self.positions, self.orders = positions or [], orders or []
@@ -318,10 +318,31 @@ def test_more_than_fifty_pages_fails_closed():
     assert len([1 for n, _ in client.calls if n == "orders"]) == 50
 
 
-def test_null_rows_in_a_complete_lookup_count_as_empty():
-    client = FakeClient(orders_pages=[None], positions_pages=[None])   # {"orders": null}
-    _place(client, [_opp("KXA")])
-    assert len(client.placed) == 1
+@pytest.mark.parametrize("which", ["orders_pages", "positions_pages"])
+def test_null_rows_are_not_evidence_of_no_exposure(which):
+    client = FakeClient(**{which: [None]})
+    stats = _place(client, [_opp("KXA")])
+    assert not client.placed and stats["errors"] == 1
+
+
+@pytest.mark.parametrize("which", ["orders_cursor", "positions_cursor"])
+def test_null_cursor_cannot_clear_a_duplicate_check(which):
+    client = FakeClient(**{which: None})
+    stats = _place(client, [_opp("KXA")])
+    assert not client.placed and stats["errors"] == 1
+
+
+@pytest.mark.parametrize("position", [
+    {"ticker": "KXA"}, {"ticker": "KXA", "position_fp": "NaN"},
+    {"ticker": "KXA", "position_fp": "0.00", "position": -1},
+    {"ticker": "KXA", "position_fp": None}, {"ticker": "KXA", "position_fp": False},
+    {"ticker": "KXA", "position_fp": "1e-1000"}, {"ticker": "  ", "position_fp": "0"},
+])
+def test_unverified_flat_position_does_not_allow_an_entry(position):
+    client = FakeClient(positions=[position])
+    stats = _place(client, [_opp("KXA")])
+    assert not client.placed and stats["errors"] == 1
+
 
 
 def test_kalshi_client_passes_limit_and_cursor_through():
@@ -341,7 +362,7 @@ def test_kalshi_client_passes_limit_and_cursor_through():
 
 
 def test_empty_cursor_is_a_complete_lookup():
-    client = FakeClient(orders_cursor="", positions_cursor=None)
+    client = FakeClient(orders_cursor="", positions_cursor="")
     _place(client, [_opp("KXA")])
     assert len(client.placed) == 1
 
@@ -400,9 +421,9 @@ def _live_stack(tmp_path, equity=100_000, halt=False):
         if path.endswith("/events"):
             return {"events": [{"category": "econ", "title": "CPI", "markets": [market]}]}
         if path.endswith("/portfolio/positions"):
-            return {"market_positions": []}
+            return {"market_positions": [], "cursor": ""}
         if path.endswith("/portfolio/orders"):
-            return {"orders": []}
+            return {"orders": [], "cursor": ""}
         return {"markets": []}
 
     client._make_authenticated_request = fake

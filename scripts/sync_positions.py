@@ -16,7 +16,6 @@ establish which process or user opened them.
 """
 
 import asyncio
-import re
 import sys
 import os
 from dataclasses import asdict
@@ -27,7 +26,7 @@ from typing import List, Dict
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
-from kalshi_toolbox.strategies.safe_compounder import _fetch_all_pages
+from kalshi_toolbox.utils.account_pages import fetch_all_pages, inventory_units
 from kalshi_toolbox.utils.database import DatabaseManager, Position, TradeLog
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.utils.market_prices import get_market_prices, held_side_mid, signed_position
@@ -38,40 +37,15 @@ logger = get_trading_logger(__name__)
 async def _read_all_positions(kalshi_client) -> List[Dict]:
     """Every market_positions row, or raise. A null list can't be told from a bad reply,
     and this list decides which local rows survive."""
-    rows: List[Dict] = []
-    seen = set()
-
-    async def page(**kw):
-        resp = await kalshi_client.get_positions(**kw)
-        if not isinstance(resp, dict) or not isinstance(resp.get('market_positions'), list):
-            raise RuntimeError("positions reply has no market_positions list")
-        # A destructive replacement needs an explicit end to pagination.
-        # https://docs.kalshi.com/getting_started/pagination
-        cursor = resp.get("cursor")
-        if (not isinstance(cursor, str) or not cursor.isprintable()
-                or any(c.isspace() for c in cursor) or "error" in resp or "errors" in resp):
-            raise RuntimeError("incomplete positions response")
-        for row in resp["market_positions"]:
-            ticker = row.get("ticker") if isinstance(row, dict) else None
-            if (not isinstance(ticker, str) or not ticker or not ticker.isprintable()
-                    or any(c.isspace() for c in ticker) or ticker in seen):
-                raise RuntimeError("invalid or repeated position ticker")
-            # signed_position defaults an absent field to flat. Never let that
-            # fallback or a rounded-to-zero malformed count decide a deletion.
-            raw = row.get("position_fp")
-            if not isinstance(raw, str) or not re.fullmatch(r"-?[0-9]{1,13}(?:\.[0-9]{1,2})?", raw):
-                raise RuntimeError("unreadable fixed-point position count")
-            seen.add(ticker)
-            rows.append(row)
-        return resp
-
-    await _fetch_all_pages(page, 'market_positions')
+    rows = await fetch_all_pages(kalshi_client.get_positions, "market_positions")
+    # Database replacement must reject missing, inconsistent or repeated inventory.
+    inventory_units(rows)
     return rows
 
 
 async def sync_positions_to_database():
     """Sync current Kalshi positions to database."""
-    
+
     kalshi_client = KalshiClient()
     db_manager = DatabaseManager()
     

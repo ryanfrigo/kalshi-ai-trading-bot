@@ -120,6 +120,7 @@ async def test_a_failed_market_read_deletes_nothing(world, market):
 @pytest.mark.parametrize("row", [{"position_fp": "5.00"}, {"ticker": "X", "position_fp": "abc"},
                                  {"ticker": "X", "position_fp": "inf"},
                                  {"ticker": "X", "position_fp": "-inf"},
+                                 {"ticker": "X", "position_fp": "0.00", "position": 5},
                                  {"ticker": "X", "position_fp": "nan"}])
 async def test_an_unreadable_row_deletes_nothing(world, row):
     await _seed(world.db_path)
@@ -228,6 +229,7 @@ async def test_bad_later_row_never_replaces_an_existing_stop(world, row):
 @pytest.mark.parametrize("change", [
     {}, {"cursor": None}, {"cursor": False}, {"cursor": 0}, {"cursor": "  "},
     {"cursor": "", "error": "omit-this"}, {"cursor": "", "errors": ["omit-this"]},
+    {"cursor": "", "status_code": 503}, {"cursor": "", "success": False},
 ])
 async def test_only_a_complete_successful_response_can_clear_positions(world, change, capsys):
     await _seed(world.db_path)

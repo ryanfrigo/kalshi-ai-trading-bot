@@ -185,13 +185,13 @@ async def status() -> Dict[str, Any]:
     """Portfolio balance, position value, and active event positions. Read-only.
     Mirrors ``cli.py status`` as structured JSON."""
 
-    from kalshi_toolbox.strategies.safe_compounder import _fetch_all_pages
+    from kalshi_toolbox.utils.account_pages import fetch_all_pages
 
     async def _run(c):
         bal = await c.get_balance()
         cash = (bal.get("balance", 0) or 0) / 100.0
         pv = (bal.get("portfolio_value", 0) or 0) / 100.0
-        positions = await _fetch_all_pages(c.get_positions, "event_positions")
+        positions = await fetch_all_pages(c.get_positions, "event_positions")
         active = [
             {
                 "event": p.get("event_ticker"),

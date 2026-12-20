@@ -173,9 +173,14 @@ async def test_status_raises_on_a_failed_later_page(patched_client):
     patched_client.close.assert_awaited_once()
 
 
-async def test_status_raises_on_an_unreadable_reply(patched_client):
+@pytest.mark.parametrize("reply", [
+    {}, {"event_positions": []}, {"event_positions": None, "cursor": ""},
+    {"event_positions": [], "cursor": "", "success": False},
+    {"event_positions": [{"error": "omit-this"}], "cursor": ""},
+])
+async def test_status_raises_on_an_unreadable_reply(patched_client, reply):
     patched_client.get_balance.return_value = {"balance": 0, "portfolio_value": 0}
-    patched_client.get_positions.return_value = {}
+    patched_client.get_positions.return_value = reply
 
     with pytest.raises(RuntimeError, match="malformed event_positions page"):
         await server.status()

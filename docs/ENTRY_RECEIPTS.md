@@ -199,6 +199,24 @@ Inventory and remaining counts use integer hundredths of a contract, following t
 
 The exchange can change between reads. Even a complete page cannot establish which system owns a holding. Keep manual activity separate and reconcile independently before enabling any automation.
 
+### Read several account pages
+
+Use the shared [account reader](../kalshi_toolbox/utils/account_pages.py) to check a complete list. It calls the supplied async reader with the same filters on every page. The first cursor is `None` in Python. The client omits it from the request. Subsequent tokens must be passed back unchanged. An empty **string** ends the list. A short or empty page can still point to another page.
+
+```python
+from kalshi_toolbox.utils.account_pages import fetch_all_pages, inventory_units
+
+async def read_inventory(client):
+    rows = await fetch_all_pages(client.get_positions, "market_positions")
+    return inventory_units(rows)  # signed hundredths of one contract
+```
+
+The reader requests 200 entries per page and accepts a maximum of 50 pages. [Positions](https://docs.kalshi.com/api-reference/portfolio/get-positions) count events, so one page can contain more than 200 market rows. A missing or malformed cursor, repeated token, null list, explicit error or page beyond the cap invalidates the read. Test clients must include `"cursor": ""` on the last page. Consumers still need to check the fields they use. Inventory validation rejects missing or inconsistent fixed-point quantities and duplicate tickers.
+
+The CLI, MCP status tool, portfolio scripts and legacy compounder use this reader. The compounder now stops if it cannot verify existing exposure. The separate emergency close command can still act on readable positions from earlier valid pages, reports failure for incomplete coverage and never uses a row from an error response. Its scope includes manual positions and positions held by other systems in a shared account. Do not use it to isolate a bot.
+
+Check account scope before comparing [orders](https://docs.kalshi.com/api-reference/orders/get-orders) with positions. An unrestricted key can see all subaccounts by default on the orders endpoint while the positions request defaults to the primary account. Pagination does not reconcile these scopes, time differences between reads or ownership.
+
 ## Resolving uncertainty
 
 The scheduled job initializes its database and checks its original mode before opening clients. It runs the selected strategy once. A job exception ends that attempt and releases the clients. The compatibility entry point uses the same job. There is no second strategy run on failure. A scheduler can still start a later cycle, so stop workers when evidence is missing.

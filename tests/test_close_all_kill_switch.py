@@ -17,7 +17,7 @@ class Fake:
     default_book = V2_BOOK
     place_reply = {"order": {"order_id": "o"}}
     resting: dict = {}    # ticker -> rows, or a whole reply when it isn't a list
-    all_resting: dict = {"orders": []}   # reply to the account-wide resting read
+    all_resting: dict = {"orders": [], "cursor": ""}   # reply to the account-wide resting read
     held_override = None  # a value for _held_on_side to return, or an exception to raise
     position_calls: list = []
     placed: list = []
@@ -75,7 +75,7 @@ class Fake:
 @pytest.fixture
 def run(monkeypatch, capsys):
     Fake.pages, Fake.books, Fake.position_calls, Fake.placed = [], {}, [], []
-    Fake.resting, Fake.held_override, Fake.all_resting = {}, None, {"orders": []}
+    Fake.resting, Fake.held_override, Fake.all_resting = {}, None, {"orders": [], "cursor": ""}
     Fake.default_book, Fake.place_reply, Fake.closed = V2_BOOK, {"order": {"order_id": "o"}}, 0
     monkeypatch.setattr(kc, "KalshiClient", Fake)
 
@@ -93,7 +93,7 @@ def run(monkeypatch, capsys):
 
 
 def _rows(*pairs):
-    return {"market_positions": [{"ticker": t, "position_fp": p} for t, p in pairs]}
+    return {"market_positions": [{"ticker": t, "position_fp": p} for t, p in pairs], "cursor": ""}
 
 
 # ---- the v2 book: every position used to read as "no bids" and nothing sold ----
@@ -194,6 +194,25 @@ def test_a_bad_positions_reply_is_never_reported_as_no_positions(run, reply):
     assert "No open positions" not in out and "Error:" in out
 
 
+@pytest.mark.parametrize("flags", [
+    {}, {"cursor": None}, {"cursor": False}, {"cursor": "", "success": False},
+    {"cursor": "", "errors": []}, {"cursor": "", "status_code": 500},
+])
+def test_incomplete_page_never_contributes_a_sell(run, flags):
+    rows = _rows(("SIM", "2.00"))["market_positions"]
+    code, out = run({"market_positions": rows, **flags})
+    assert code == 1 and not Fake.placed
+    assert "No open positions" not in out
+
+
+def test_failed_second_page_cannot_add_rows_to_the_valid_first_page(run):
+    page = {**_rows(("SIM-A", "1.00")), "cursor": "next"}
+    failed = {**_rows(("SIM-B", "1.00")), "error": "omit-this"}
+    code, out = run(page, failed)
+    assert code == 1 and [o["ticker"] for o in Fake.placed] == ["SIM-A"]
+    assert "omit-this" not in out
+
+
 def test_a_null_positions_list_says_the_reply_was_bad(run):
     _, out = run({"market_positions": None})
     assert "positions reply has no market_positions list" in out
@@ -226,7 +245,7 @@ def test_a_ticker_listed_twice_in_one_reply_sells_once(run):
 
 
 def test_a_real_empty_account_says_so_and_exits_0(run):
-    code, out = run({"market_positions": []})
+    code, out = run({"market_positions": [], "cursor": ""})
     assert code == 0 and "No open positions" in out and Fake.placed == []
 
 
@@ -245,14 +264,14 @@ def test_all_zero_rows_read_as_no_positions(run):
     "not a row", None,
 ])
 def test_an_unreadable_row_fails_and_the_good_row_still_sells(run, row):
-    code, out = run({"market_positions": [row, {"ticker": "GOOD", "position_fp": "1.00"}]})
+    code, out = run({"market_positions": [row, {"ticker": "GOOD", "position_fp": "1.00"}], "cursor": ""})
     assert code == 1
     assert [o["ticker"] for o in Fake.placed] == ["GOOD"]
     assert "unreadable position row" in out and "Failed: 1" in out
 
 
 def test_only_unreadable_rows_is_not_no_positions(run):
-    code, out = run({"market_positions": [{"ticker": "BAD"}]})
+    code, out = run({"market_positions": [{"ticker": "BAD"}], "cursor": ""})
     assert code == 1 and "No open positions" not in out and "Failed: 1" in out
 
 
@@ -375,7 +394,7 @@ def _order(ticker, outcome):
 
 
 def test_a_resting_order_on_the_held_side_is_named_and_nothing_is_cancelled(run):
-    Fake.all_resting = {"orders": [_order("B", "yes"), _order("A", "yes")]}
+    Fake.all_resting = {"orders": [_order("B", "yes"), _order("A", "yes")], "cursor": ""}
     code, out = run(_rows(("A", "1.00"), ("B", "1.00")))
     assert code == 0 and len(Fake.placed) == 2
     assert "Resting orders can add back to: A, B." in out
@@ -383,7 +402,7 @@ def test_a_resting_order_on_the_held_side_is_named_and_nothing_is_cancelled(run)
 
 
 def test_the_add_back_warning_shows_in_a_dry_run(run):
-    Fake.all_resting = {"orders": [_order("A", "yes")]}
+    Fake.all_resting = {"orders": [_order("A", "yes")], "cursor": ""}
     code, out = run(_rows(("A", "1.00")), live=False)
     assert code == 0 and Fake.placed == [] and "add back to: A." in out
 
@@ -394,13 +413,13 @@ def test_the_add_back_warning_shows_in_a_dry_run(run):
     "not a row", {"outcome_side": "yes"},
 ])
 def test_other_resting_orders_are_not_named(run, order):
-    Fake.all_resting = {"orders": [order]}
+    Fake.all_resting = {"orders": [order], "cursor": ""}
     _, out = run(_rows(("A", "1.00")))
     assert "add back" not in out
 
 
 def test_a_no_holding_names_a_resting_no_order(run):
-    Fake.all_resting = {"orders": [_order("A", "no"), _order("B", "yes")]}
+    Fake.all_resting = {"orders": [_order("A", "no"), _order("B", "yes")], "cursor": ""}
     _, out = run(_rows(("A", "-1.00"), ("B", "-1.00")))
     assert "add back to: A." in out
 
@@ -415,7 +434,7 @@ def test_a_failed_add_back_read_exits_1_and_the_sells_still_stand(run, reply):
 
 
 def test_a_resting_order_it_cant_read_on_a_held_ticker_exits_1(run):
-    Fake.all_resting = {"orders": [{"ticker": "B"}, {"ticker": "A"}, {"ticker": "OTHER"}]}
+    Fake.all_resting = {"orders": [{"ticker": "B"}, {"ticker": "A"}, {"ticker": "OTHER"}], "cursor": ""}
     code, out = run(_rows(("A", "1.00"), ("B", "1.00")))
     assert code == 1 and len(Fake.placed) == 2
     assert "Resting orders it can't read on: A, B." in out and "OTHER" not in out
@@ -423,7 +442,7 @@ def test_a_resting_order_it_cant_read_on_a_held_ticker_exits_1(run):
 
 
 def test_a_found_add_back_order_alone_exits_0(run):
-    Fake.all_resting = {"orders": [_order("A", "yes")]}
+    Fake.all_resting = {"orders": [_order("A", "yes")], "cursor": ""}
     code, _ = run(_rows(("A", "1.00")))
     assert code == 0
 
@@ -488,7 +507,7 @@ def test_ambiguous_order_acknowledgment_is_not_a_success_and_never_retries(run, 
 
 @pytest.mark.parametrize("reply", [
     {"orders": None}, {"orders": False}, {"orders": {}}, {"orders": ""},
-    {"orders": [], "cursor": False}, {"orders": [], "error": "omit-this"},
+    {"orders": []}, {"orders": [], "cursor": False}, {"orders": [], "error": "omit-this"},
     {"orders": [None]}, {"orders": [{"ticker": " "}]},
 ])
 def test_invalid_resting_page_fails_even_after_a_sell_was_accepted(run, reply):

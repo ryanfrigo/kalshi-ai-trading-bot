@@ -34,10 +34,10 @@ async def collect() -> list[dict]:
     from dotenv import load_dotenv
     load_dotenv(REPO / ".env")
     from kalshi_toolbox.clients.kalshi_client import KalshiClient
-    from kalshi_toolbox.strategies.safe_compounder import _fetch_all_pages
+    from kalshi_toolbox.utils.account_pages import fetch_all_pages
     c = KalshiClient()
     try:
-        rows = await _fetch_all_pages(c.get_positions, "market_positions")
+        rows = await fetch_all_pages(c.get_positions, "market_positions")
         mps = [m for m in rows if abs(float(m.get("position_fp") or 0)) > 0.5]
         out = []
         for m in mps:

@@ -611,12 +611,10 @@ def test_positive_and_negative_positions_both_block():
     assert [o["ticker"] for o in client.placed] == ["KXC"]
 
 
-def test_legacy_v1_position_key_alone_is_not_read():
-    # v1 read FLAGGED: only position_fp is consulted. A row carrying just v1 `position`
-    # is treated as flat (documented here; the live API sends position_fp).
+def test_legacy_position_key_alone_cannot_establish_flat_inventory():
     client = Exchange(positions=[{"ticker": "KXA", "position": 5}])
-    _place(client, [_opp("KXA")])
-    assert len(client.placed) == 1
+    stats = _place(client, [_opp("KXA")])
+    assert not client.placed and stats["errors"] == 1
 
 
 def test_resting_order_row_with_no_ticker_fails_closed():
@@ -663,9 +661,9 @@ def _stack(tmp_path, monkeypatch, markets=None, cash=100_000, pv=0, halt_after_p
         if path.endswith("/events"):
             return {"events": [{"category": "econ", "title": "t", "markets": markets}]}
         if path.endswith("/portfolio/positions"):
-            return {"market_positions": []}
+            return {"market_positions": [], "cursor": ""}
         if path.endswith("/portfolio/orders"):
-            return {"orders": list(client.rest)}
+            return {"orders": list(client.rest), "cursor": ""}
         return {"markets": []}
 
     client._make_authenticated_request = fake
