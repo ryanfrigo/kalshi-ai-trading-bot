@@ -16,6 +16,7 @@ from pathlib import Path
 from kalshi_toolbox.agent import activity
 from kalshi_toolbox.agent.equity import ISSUES, ReviewError
 from kalshi_toolbox.agent.month_examples import examples
+from kalshi_toolbox.utils.offline_args import Once, OptionsError, QuietParser
 
 _NOTE = (
     "Checks cover supplied account records only. Verify source completeness, "
@@ -24,25 +25,8 @@ _NOTE = (
 _USAGE = "Choose one input and check the options with --help."
 
 
-class _OptionsError(Exception):
-    pass
-
-
-class _Parser(argparse.ArgumentParser):
-    def error(self, message):
-        # Even the standard usage error can echo a private directory name.
-        raise _OptionsError
-
-
-class _Once(argparse.Action):
-    def __call__(self, parser, namespace, values, option_string=None):
-        if getattr(namespace, self.dest) is not None:
-            raise _OptionsError
-        setattr(namespace, self.dest, values)
-
-
 def _options(args: list[str]) -> argparse.Namespace:
-    parser = _Parser(
+    parser = QuietParser(
         prog="python -m kalshi_toolbox.agent.months",
         allow_abbrev=False,
         description="Check complete UTC activity ledgers in order. No credentials or network.",
@@ -56,18 +40,18 @@ def _options(args: list[str]) -> argparse.Namespace:
     mode.add_argument("--demo", action="store_true", help="Show a fictional three-month report.")
     mode.add_argument(
         "--example-month",
-        action=_Once,
+        action=Once,
         metavar="YYYY-MM",
         help="Print a fictional ledger for 2032-01, 2032-02 or 2032-03.",
     )
     mode.add_argument(
         "--directory",
-        action=_Once,
+        action=Once,
         metavar="COPY",
         help="Directory of private copies. Requires --start and --end.",
     )
-    parser.add_argument("--start", action=_Once, metavar="YYYY-MM", help="First month to include.")
-    parser.add_argument("--end", action=_Once, metavar="YYYY-MM", help="Last month to include.")
+    parser.add_argument("--start", action=Once, metavar="YYYY-MM", help="First month to include.")
+    parser.add_argument("--end", action=Once, metavar="YYYY-MM", help="Last month to include.")
     parser.add_argument(
         "--local-totals",
         action="store_true",
@@ -79,11 +63,11 @@ def _options(args: list[str]) -> argparse.Namespace:
     opts = parser.parse_args(args)
     if opts.directory is not None:
         if not opts.directory.strip() or not opts.start or not opts.end:
-            raise _OptionsError
+            raise OptionsError
     elif opts.start is not None or opts.end is not None or opts.local_totals:
-        raise _OptionsError
+        raise OptionsError
     if opts.example_month is not None and opts.json:
-        raise _OptionsError
+        raise OptionsError
     return opts
 
 
@@ -124,11 +108,11 @@ def main(argv: list[str] | None = None) -> int:
         if opts.example_month is not None:
             example = examples().get(opts.example_month)
             if example is None:
-                raise _OptionsError
+                raise OptionsError
             print(example, end="")
             return 0
         report = _report(opts)
-    except _OptionsError:
+    except OptionsError:
         report = {"status": "withheld", "reason": "options", "note": _USAGE}
     except ReviewError as error:
         code = error.code if error.code in ISSUES else "ledger_input"
