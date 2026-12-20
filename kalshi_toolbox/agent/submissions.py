@@ -116,10 +116,16 @@ class SubmissionJournal:
         with writer_lock(self.path):
             if self.runtime != DispatchState.locations():
                 raise SubmissionHold("runtime_changed")
+            unchanged = request_index.watch_pair(self.path)
             if not same_records(read_submission_rows(self.path, stop_if_pending=True), self.before):
                 raise SubmissionHold("journal_changed")
             if policy_check is not None and policy_check() is not True:
                 raise SubmissionHold("policy_changed")
+            # The policy read can block on disk while paths or their contents change.
+            if self.runtime != DispatchState.locations():
+                raise SubmissionHold("runtime_changed")
+            if not unchanged():
+                raise SubmissionHold("journal_changed")
             if pending.get("submission_route") == "simulation":
                 # Replay stages and retires each request in an isolated directory.
                 append_locked(self.path, [pending])
@@ -133,9 +139,11 @@ class SubmissionJournal:
     def reserved(self, pending: dict, *, policy_check: Callable[[], bool] | None = None) -> bool:
         """Recheck the complete local reservation after waits, before transport."""
         with writer_lock(self.path):
+            unchanged = request_index.watch_pair(self.path)
             if not same_records(read_submission_rows(self.path), [*self.before, pending]):
                 return False
-            return policy_check is None or policy_check() is True
+            # The client verifies the runtime with the other risk files immediately after this.
+            return (policy_check is None or policy_check() is True) and unchanged()
 
     def finish(self, pending: dict, order_id: str | None, *, reduce_only_ioc: bool = False) -> None:
         """Bind an acknowledgement, or mark a definitive rejection without a fill."""
