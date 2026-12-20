@@ -11,7 +11,7 @@ _STAMP = re.compile(
 )
 
 
-def execution_time(raw: str) -> datetime:
+def execution_time(raw: object) -> datetime:
     if isinstance(raw, str) and _STAMP.fullmatch(raw):
         try:
             return datetime.fromisoformat(raw).astimezone(timezone.utc)

@@ -7,6 +7,7 @@ from decimal import Decimal
 from fractions import Fraction
 
 from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_count
+from kalshi_toolbox.utils.execution_time import execution_time
 from kalshi_toolbox.utils.order_evidence import (
     identifier,
     requested_direction,
@@ -57,10 +58,7 @@ def _check_terms(rec: dict, order: dict, maximum: Decimal, intended: Decimal) ->
         value = order["expiration_time"]
         if type(value) is int and value == stamp:
             return
-        if not isinstance(value, str):
-            raise ValueError("Unverified expiration")
-        at = datetime.fromisoformat(value)
-        if at.tzinfo is None or at != datetime.fromtimestamp(stamp, timezone.utc):
+        if execution_time(value) != datetime.fromtimestamp(stamp, timezone.utc):
             raise ValueError("Changed expiration")
     elif order.get("expiration_time") is not None:
         raise ValueError("Unrequested expiration")

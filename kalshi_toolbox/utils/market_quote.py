@@ -15,22 +15,12 @@ from kalshi_toolbox.utils.balances import (
     require_whole_alias,
     whole_cent_limit,
 )
+from kalshi_toolbox.utils.execution_time import execution_time
 from kalshi_toolbox.utils.order_evidence import identifier, order_path_id
 from kalshi_toolbox.utils.orderbook import read_book
 from kalshi_toolbox.utils.pagination import successful_read
 
 FRESH_SECONDS = 60
-
-
-def _timestamp(value: object) -> datetime:
-    if not isinstance(value, str) or "T" not in value or len(value) > 50:
-        raise ValueError("Missing market time")
-    stamp = datetime.fromisoformat(
-        value.removesuffix("Z") + ("+00:00" if value.endswith("Z") else "")
-    )
-    if stamp.utcoffset() is None:
-        raise ValueError("Expected a timezone-aware market time")
-    return stamp
 
 
 def _price(row: dict, name: str) -> Decimal:
@@ -64,15 +54,17 @@ class MarketQuote:
     expiry: datetime
     quoted_at: datetime | None
     read_started: float
+    opened: datetime | None = None
 
     def current(self) -> bool:
         now = datetime.now(timezone.utc)
         return (
             0 <= time.monotonic() - self.read_started <= FRESH_SECONDS
+            and (self.opened is None or self.opened <= now)
             and min(self.close, self.expiry) > now
             and (
                 self.quoted_at is None
-                or abs((now - self.quoted_at).total_seconds()) <= FRESH_SECONDS
+                or 0 <= (now - self.quoted_at).total_seconds() <= FRESH_SECONDS
             )
         )
 
@@ -99,8 +91,18 @@ def active_quote(row: dict, ticker: str, *, started: float | None = None) -> Mar
         or row.get("market_ticker", ticker) != ticker
         or row.get("status") != "active"
         or row.get("market_type") != "binary"
-        or row.get("result") not in (None, "")
-        or row.get("settlement_ts") not in (None, "")
+        or any(
+            row.get(key) not in (None, "")
+            for key in (
+                "result",
+                "settlement_ts",
+                "settled_ts",
+                "settlement_value_dollars",
+                "yes_settlement_value_dollars",
+                "settlement_value",
+                "yes_value",
+            )
+        )
         or row.get("mve_collection_ticker")
         or row.get("mve_selected_legs")
         or fixed_amount(row.get("notional_value_dollars")) != 1
@@ -108,13 +110,21 @@ def active_quote(row: dict, ticker: str, *, started: float | None = None) -> Mar
         raise ValueError("Expected an active binary dollar market")
     identifier(row.get("event_ticker"))
     require_whole_alias(row, "notional_value", Decimal(1), 100)
-    close = _timestamp(row.get("close_time"))
-    expiry = _timestamp(row.get("latest_expiration_time", row.get("expiration_time")))
-    if "open_time" in row and _timestamp(row["open_time"]) > datetime.now(timezone.utc):
-        raise ValueError("Market is not open")
-    clocks = {_timestamp(row[k]) for k in ("quote_time", "quote_timestamp") if k in row}
+    close = execution_time(row.get("close_time"))
+    expiry = execution_time(row.get("latest_expiration_time", row.get("expiration_time")))
+    # An expectation is not a hard deadline. A second, older expiration
+    # constraint from an adapter must never extend the observation window.
+    if row.get("expected_expiration_time") is not None:
+        if execution_time(row["expected_expiration_time"]) > expiry:
+            raise ValueError("Expected expiration after latest expiration")
+    if "latest_expiration_time" in row and "expiration_time" in row:
+        expiry = min(expiry, execution_time(row["expiration_time"]))
+    clocks = {execution_time(row[k]) for k in ("quote_time", "quote_timestamp") if k in row}
     if len(clocks) > 1:
         raise ValueError("Inconsistent quote time")
+    opened = execution_time(row["open_time"]) if "open_time" in row else None
+    if opened is not None and any(clock < opened for clock in clocks):
+        raise ValueError("Market was not open for this quote")
     yb, ya, nb, na = (_price(row, k) for k in ("yes_bid", "yes_ask", "no_bid", "no_ask"))
     math = Context(prec=10)
     if yb >= ya or math.add(yb, na) != 1 or math.add(ya, nb) != 1 or min(ya, na) >= Decimal("0.99"):
@@ -131,6 +141,7 @@ def active_quote(row: dict, ticker: str, *, started: float | None = None) -> Mar
         expiry,
         next(iter(clocks), None),
         time.monotonic() if started is None else started,
+        opened,
     )
     if not quote.current():
         raise ValueError("Market outside observation window")
