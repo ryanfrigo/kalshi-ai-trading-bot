@@ -1,7 +1,8 @@
 """Inspect an inactive copy of a guarded decision journal and its request index.
 
 COPY must name the journal. Keep its .requests.jsonl file alongside it.
-No default path, credentials, exchange reads, repairs or writes.
+A copy check makes no writes. Examples use temporary fictional records.
+Neither mode requires credentials, connects to the exchange or repairs files.
 Even matching copies cannot rule out an old backup or prove exchange activity.
 """
 
@@ -10,6 +11,7 @@ import sys
 from pathlib import Path
 
 from kalshi_toolbox.agent.journal import is_rejection
+from kalshi_toolbox.agent.journal_examples import EXAMPLES, example
 from kalshi_toolbox.agent.request_index import index_path
 from kalshi_toolbox.agent.submissions import (
     SubmissionHold,
@@ -31,7 +33,11 @@ MESSAGES = {
     "pending": "A request has an unknown outcome. Do not retry. Check the exchange privately.",
     "no_receipt": "An acknowledgement lacks a final receipt. Check open orders and fills privately.",
 }
-_USAGE = "python -B -m kalshi_toolbox.agent.journal_check COPY"
+_USAGE = (
+    "python -B -m kalshi_toolbox.agent.journal_check (COPY | --example {"
+    + ",".join(EXAMPLES)
+    + "})"
+)
 
 
 def _inspect(rows: list[dict]) -> str:
@@ -74,16 +80,21 @@ def main(args: list[str]) -> int:
         print(_USAGE)
         print(__doc__)
         return 0
-    if len(args) != 1 or not args[0] or args[0].startswith("-"):
+    if len(args) == 2 and args[0] == "--example" and args[1] in EXAMPLES:
+        details = dict(scope="fictional_example", example=args[1])
+        try:
+            with example(args[1]) as path:
+                code = check_copy(path)
+        except OSError:
+            code = "unreadable"
+    elif len(args) == 1 and args[0] and not args[0].startswith("-"):
+        details = dict(scope="local_copy_only")
+        code = check_copy(Path(args[0]))
+    else:
         print(_USAGE, file=sys.stderr)
         return 2
-    code = check_copy(Path(args[0]))
     review = code != "matched"
-    print(
-        json.dumps(
-            dict(scope="local_copy_only", code=code, message=MESSAGES[code], review_required=review)
-        )
-    )
+    print(json.dumps(dict(details, code=code, message=MESSAGES[code], review_required=review)))
     return 1 if review else 0
 
 
