@@ -179,6 +179,17 @@ def test_policy_change_during_market_read_prevents_an_intent(tmp_path, change, d
     assert not client.placed and not journal.exists()
 
 
+@pytest.mark.parametrize("dry", [False, True])
+@pytest.mark.parametrize("unconfirmed", [1, "yes"])
+def test_policy_review_requires_a_boolean_confirmation(tmp_path, monkeypatch, dry, unconfirmed):
+    path, journal = tmp_path / "gate", tmp_path / "journal"
+    monkeypatch.setattr("kalshi_toolbox.agent.policy.policy_matches", lambda *args: unconfirmed)
+    client = _MarketClient()
+    result = guard(client, path, journal, dry=dry)
+    assert not result["ok"] and result["reason"] == "policy_changed"
+    assert not client.placed and not journal.exists()
+
+
 def test_improve_wont_overwrite_a_policy_changed_during_exchange_read(improve):
     class Race(FakeKalshi):
         async def _make_authenticated_request(self, *args, **kwargs):

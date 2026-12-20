@@ -71,9 +71,17 @@ class SubmissionJournal:
             _check_permissions(self.path)
             if not same_records(read_records(self.path), self.before):
                 raise SubmissionHold("journal_changed")
-            if policy_check is not None and not policy_check():
+            if policy_check is not None and policy_check() is not True:
                 raise SubmissionHold("policy_changed")
             append_locked(self.path, [pending])
+
+    def reserved(self, pending: dict, *, policy_check: Callable[[], bool] | None = None) -> bool:
+        """Recheck the complete local reservation after waits, before transport."""
+        with writer_lock(self.path):
+            _check_permissions(self.path)
+            if not same_records(read_records(self.path), [*self.before, pending]):
+                return False
+            return policy_check is None or policy_check() is True
 
     def finish(self, pending: dict, order_id: str | None, *, reduce_only_ioc: bool = False) -> None:
         """Bind an acknowledgement, or mark a definitive rejection without a fill."""
@@ -86,6 +94,8 @@ class SubmissionJournal:
         _ids(rows, "client_order_id")
         orders = _ids(rows, "order_id")
         if order_id is None:
+            if not same_records(rows, [*self.before, pending]):
+                raise SubmissionHold("journal_changed")
             updated = dict(pending, status="rejected", order_outcome="rejected", voided=True,
                            voided_reason="order rejected")
         else:

@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextvars
 import json
 import math
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -276,6 +277,76 @@ async def test_changed_limits_require_a_fresh_decision(ex, monkeypatch, action, 
     assert json.loads(line)["status"] == "rejected"
 
 
+@pytest.mark.parametrize("action", ["trade", "close"])
+@pytest.mark.parametrize("change", ["missing", "intent", "permissions", "append", "corrupt"])
+async def test_journal_must_still_hold_the_reserved_intent_at_dispatch(ex, action, change):
+    journal = Path("data/runtime/decision_journal.jsonl")
+    evidence = []
+
+    def sign(self, timestamp, method, endpoint):
+        if method == "POST":
+            record = json.loads(journal.read_text())
+            assert record["status"] == "pending" and record["count"] == 1
+            if change == "missing":
+                journal.unlink()
+            elif change == "intent":
+                journal.write_text(json.dumps(dict(record, count=True)) + "\n")
+            elif change == "permissions":
+                journal.chmod(0o644)
+            elif change == "append":
+                with journal.open("a") as writer:
+                    writer.write(json.dumps(dict(record, client_order_id="other")) + "\n")
+            else:
+                journal.write_text("invalid private record")
+            evidence.append(_journal_lines())
+        return "sig"
+
+    if change == "permissions" and os.name != "posix":
+        pytest.skip("POSIX permission bits")
+    ex.positions["T-A"] = "5.00"
+    args = {"side": "yes"} if action == "trade" else {}
+    with patch.object(KalshiClient, "_sign_request", sign), pytest.raises(
+        KalshiAPIError, match="^RESERVATION_CHANGED$"
+    ):
+        await getattr(server, action)(ticker="T-A", count=1, confirm=True, **args)
+    assert not ex.posts and ex.gets_only()
+    assert not any("historical" in path for _, path, _ in ex.log)
+    assert evidence == [_journal_lines()]
+
+
+@pytest.mark.parametrize("result", ["truthy", "failure", "slow", "stop"])
+async def test_reservation_must_be_certain_and_may_wait_for_a_writer(ex, monkeypatch, result):
+    from types import SimpleNamespace
+    from kalshi_toolbox.agent.submissions import SubmissionJournal
+    from kalshi_toolbox.utils import market_quote
+
+    clock = 1000.0
+    monkeypatch.setattr(market_quote, "time", SimpleNamespace(monotonic=lambda: clock))
+    original = SubmissionJournal.reserved
+
+    def reserve(*args, **kwargs):
+        nonlocal clock
+        assert original(*args, **kwargs) is True
+        if result == "truthy":
+            return 1
+        if result == "failure":
+            raise OSError("private disk error")
+        if result == "slow":
+            clock += market_quote.FRESH_SECONDS + 1
+        if result == "stop":
+            _halt_flag("private halt note")
+        return True
+
+    monkeypatch.setattr(SubmissionJournal, "reserved", reserve)
+    expected = {"slow": "MARKET_STALE", "stop": "RISK_HALT: MANUAL_HALT"}
+    with pytest.raises(KalshiAPIError) as veto:
+        await server.trade(ticker="T-A", side="yes", count=1, confirm=True)
+    assert str(veto.value) == expected.get(result, "RESERVATION_CHANGED")
+    assert not ex.posts and ex.gets_only()
+    [line] = _journal_lines()
+    assert json.loads(line)["status"] == "rejected" and "private" not in line
+
+
 async def test_trade_confirm_true_places_exactly_one_gated_order(ex):
     out = await server.trade(ticker="T-A", side="yes", count=10, confirm=True)
     assert out["ok"] is True and out["dry"] is False and out["order_id"] == "O-1"
@@ -288,6 +359,7 @@ async def test_trade_confirm_true_places_exactly_one_gated_order(ex):
     assert "guarded_quote" not in p and "guarded_quote" not in _journal_lines()[0]
     assert "dispatch_state" not in p and "dispatch_state" not in _journal_lines()[0]
     assert "reviewed_limits" not in p and "reviewed_limits" not in _journal_lines()[0]
+    assert "guarded_intent" not in p and "guarded_intent" not in _journal_lines()[0]
 
 
 async def test_competing_write_immediately_after_the_baseline_lock_is_not_a_new_approval(ex, monkeypatch):
@@ -849,6 +921,31 @@ async def test_policy_block_refuses_trade(ex, confirm):
     out = await server.trade(ticker="T-A", side="yes", count=1, category="sports",
                              confirm=confirm)
     assert out["reason"] == "blocked_by_policy" and ex.posts == []
+
+
+@pytest.mark.parametrize("change", ["appeared", "changed", "missing", "unreadable"])
+async def test_policy_must_still_match_after_order_signing(ex, change):
+    if change != "appeared":
+        _policy()
+
+    def sign(self, timestamp, method, endpoint):
+        if method == "POST":
+            policy = Path("data/runtime/edge_policy.json")
+            if change == "missing":
+                policy.unlink()
+            elif change == "unreadable":
+                policy.write_text("invalid private policy")
+            else:
+                _policy(blocks=[{"dimension": "category", "label": "sample", "reason": "changed"}])
+        return "sig"
+
+    with patch.object(KalshiClient, "_sign_request", sign), pytest.raises(
+        KalshiAPIError, match="^RESERVATION_CHANGED$"
+    ):
+        await server.trade(ticker="T-A", side="yes", count=1, category="sample", confirm=True)
+    assert not ex.posts and ex.gets_only()
+    [line] = _journal_lines()
+    assert json.loads(line)["status"] == "rejected" and "private policy" not in line
 
 
 async def test_override_policy_lifts_the_block_but_not_the_cap_or_halt(ex):

@@ -12,7 +12,7 @@ import time
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
-from typing import Dict, List, Optional, Any
+from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlencode
 
 import httpx
@@ -298,6 +298,7 @@ class KalshiClient(TradingLoggerMixin):
         guarded_quote: Optional[MarketQuote] = None,
         dispatch_state: Optional[DispatchState] = None,
         reviewed_limits: Optional[tuple[float, float, float]] = None,
+        guarded_intent: Optional[Callable[[], bool]] = None,
     ) -> Dict[str, Any]:
         """
         Make authenticated request to Kalshi API with retry logic.
@@ -376,6 +377,16 @@ class KalshiClient(TradingLoggerMixin):
                     "KALSHI-ACCESS-TIMESTAMP": timestamp,
                     "KALSHI-ACCESS-SIGNATURE": self._sign_request(timestamp, method, endpoint),
                 })
+            if guarded_intent is not None:
+                # A cooperating writer may have changed the local evidence.
+                # Release the journal lock before rechecking time and stops.
+                try:
+                    reserved = order_create and guarded_intent() is True
+                except Exception:
+                    reserved = False
+                if not reserved:
+                    stop_current_run()
+                    raise KalshiOrderBlocked("RESERVATION_CHANGED")
             if mutating and run_blocks_write():
                 raise KalshiOrderBlocked("Bot mode changed before dispatch")
             # Keep this check after the rate limit and signing work, outside
@@ -696,6 +707,7 @@ class KalshiClient(TradingLoggerMixin):
         *,
         reduce_only: bool = False,
         guarded_quote: Optional[MarketQuote] = None,
+        guarded_intent: Optional[Callable[[], bool]] = None,
     ) -> Dict[str, Any]:
         """
         Place a trading order.
@@ -718,6 +730,7 @@ class KalshiClient(TradingLoggerMixin):
             reduce_only: Explicit sell with no expiry. Recheck the holding net of
                 resting commitments and require a price-bounded IOC on the wire.
             guarded_quote: Local quote check for the guarded helpers. Never serialized.
+            guarded_intent: Local reservation check after signing. Never serialized.
         
         Returns:
             Order response
@@ -819,6 +832,8 @@ class KalshiClient(TradingLoggerMixin):
         # ----------------------------------------------------------------------
 
         opts = {"guarded_quote": guarded_quote} if guarded_quote is not None else {}
+        if guarded_intent is not None:
+            opts["guarded_intent"] = guarded_intent
         resp = await self._make_authenticated_request(
             "POST", "/trade-api/v2/portfolio/events/orders", json_data=payload,
             ambiguous_order_create=True, dispatch_state=dispatch, reviewed_limits=reviewed_limits, **opts,

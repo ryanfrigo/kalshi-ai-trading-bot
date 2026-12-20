@@ -138,6 +138,10 @@ async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
         return _journal_refusal(exc)
 
     unknown = dict(result, ok=False, reason="outcome_unknown", client_order_id=coid, journaled=True)
+
+    def reserved() -> bool:
+        return journal.reserved(pending, policy_check=policy_check)
+
     try:
         # Reserving the journal may have waited for another local writer.
         opts = {}
@@ -145,6 +149,7 @@ async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
             if quote.ticker != request["ticker"] or not quote.current():
                 raise KalshiOrderBlocked("MARKET_STALE")
             opts["guarded_quote"] = quote
+            opts["guarded_intent"] = reserved
         response = await client.place_order(**request, **opts)
     except Exception as exc:
         if not order_definitely_rejected(exc):
@@ -152,11 +157,14 @@ async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
         try:
             journal.finish(pending, None)
         except Exception:
+            if isinstance(exc, KalshiOrderBlocked) and str(exc) == "RESERVATION_CHANGED":
+                # No request left. Preserve conflicting evidence for review.
+                raise KalshiOrderBlocked("RESERVATION_CHANGED") from None
             return unknown
         if isinstance(exc, KalshiOrderBlocked):
             # Keep the typed risk veto without exposing a private halt note or balance.
             codes = ("RISK_HALT: MANUAL_HALT", "RISK_HALT", "RISK_GATE_UNAVAILABLE",
-                     "POSITION_CAP", "MARKET_STALE", "EXIT_QUANTITY_CHANGED")
+                     "POSITION_CAP", "MARKET_STALE", "EXIT_QUANTITY_CHANGED", "RESERVATION_CHANGED")
             code = next((c for c in codes if str(exc).startswith(c)), "ORDER_BLOCKED")
             raise KalshiOrderBlocked(code) from None
         return dict(unknown, reason="order_rejected")
@@ -492,7 +500,7 @@ async def place_guarded_order(
     if policy_note:
         result["policy_note"] = policy_note
     if dry:
-        if policy_check is not None and not policy_check():
+        if policy_check is not None and policy_check() is not True:
             return {"ok": False, "reason": "policy_changed", "journaled": False}
         return result
 
