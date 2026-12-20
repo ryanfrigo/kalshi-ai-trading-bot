@@ -6,6 +6,8 @@
 
 A trading bot for [Kalshi](https://kalshi.com/r/2305673f-4084-4dfe-b20a-c24d8979d4f6?utm_campaign=referral&utm_medium=hub_card) that runs out of the box, and the tools to build your own.
 
+**[Try the strategy builder](https://kalshi-community.vercel.app/)** · [Compare rules locally](docs/PAPER_STUDY.md) · [Ask a question](https://github.com/ryanfrigo/kalshi-ai-trading-bot/discussions)
+
 <p>
   <a href="https://railway.com/deploy/kalshi-ai-trading-bot?referralCode=l-p_-f&amp;utm_medium=integration&amp;utm_source=template&amp;utm_campaign=generic"><img src="https://railway.com/button.svg" alt="Deploy on Railway" height="36"></a>
   <a href="https://kalshi.com/r/2305673f-4084-4dfe-b20a-c24d8979d4f6?utm_campaign=referral&amp;utm_medium=hub_card"><img src="https://img.shields.io/badge/Open_a_Kalshi_account-28CC95?style=for-the-badge" alt="Open a Kalshi account" height="36"></a>
@@ -16,6 +18,8 @@ A trading bot for [Kalshi](https://kalshi.com/r/2305673f-4084-4dfe-b20a-c24d8979
 The bot ships with 2 run modes, an LLM directional strategy and a maths-only NO-side strategy, and both start in paper or dry-run mode. Underneath it is a toolbox: an async API client, a WebSocket stream, a risk governor with a kill switch, guarded order placement, paper trading, edge measurement, a CLI and an MCP server. A custom bot is one file on top of those parts; [`examples/06_custom_bot.py`](examples/06_custom_bot.py) is 105 lines.
 
 I don't claim any shipped strategy makes money. Run them to see a full bot work, then put your own rule in.
+
+[![Kalshi strategy builder showing fictional trades before and after fees](docs/assets/strategy-builder.png)](https://kalshi-community.vercel.app/)
 
 ## Install
 
