@@ -2,6 +2,7 @@
 
 Run ``python -m kalshi_toolbox.agent.months --demo`` for a fictional quarter.
 Try --demo-conflict to see why a quiet month cannot reset request identity.
+Try --demo-missing to omit the independent pages for that zero-fill month.
 Inspect --example-month 2032-01 and --example-receipts 2032-01 (or 02 or 03).
 Keep copies outside the repository. Recheck the full range after corrections.
 Never infer who placed an order from a receipt match or a balance.
@@ -46,6 +47,11 @@ def _options(args: list[str]) -> argparse.Namespace:
         "--demo-conflict",
         action="store_true",
         help="Reuse one request ID across two fictional orders and withhold the quarter.",
+    )
+    mode.add_argument(
+        "--demo-missing",
+        action="store_true",
+        help="Withhold the fictional quarter when the quiet month lacks its fill pages.",
     )
     mode.add_argument(
         "--example-receipts",
@@ -130,10 +136,12 @@ def _paired(data: dict, ledgers: dict, pages: dict, *, source: str, totals: bool
 
 
 def _report(options: argparse.Namespace) -> dict:
-    if options.demo or options.demo_conflict:
+    if options.demo or options.demo_conflict or options.demo_missing:
         files = examples()
         data = activity._review_months(files)
         pages = receipt_examples(conflict=options.demo_conflict)
+        if options.demo_missing:
+            pages = {month: text for month, text in pages.items() if month != "2032-02"}
         return _paired(data, files, pages, source="fictional", totals=True)
 
     names = activity._month_names(options.start, options.end)

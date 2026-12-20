@@ -66,6 +66,42 @@ def test_demo_and_counterexample_differ_only_in_a_request_reference(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+def test_missing_receipts_for_a_quiet_month_match_an_incomplete_export(tmp_path):
+    demo = run(tmp_path, "--demo-missing", "--json")
+    assert demo.returncode == 2 and not demo.stderr
+    result = json.loads(demo.stdout)
+    assert result["status"] == "withheld" and result["reason"] == "receipt_input"
+    assert set(result) == {"status", "reason", "note"}
+    assert "2032" not in demo.stdout and not list(tmp_path.iterdir())
+
+    # The activity file still exists. Only the independent zero-fill page is gone.
+    ledger, pages = _copies(tmp_path)
+    (pages / "2032-02.jsonl").rename(tmp_path / "outside")
+    before = _snapshot(tmp_path)
+    actual = run(tmp_path, *_args(ledger, pages), "--local-totals", "--json")
+    assert actual.returncode == 2 and not actual.stderr and actual.stdout == demo.stdout
+    assert _snapshot(tmp_path) == before
+
+
+def test_missing_example_checks_real_pairs_without_changing_the_fixtures(monkeypatch, capsys):
+    original = month_examples.receipt_examples()
+    expected = dict(original)
+    compared = []
+    check = months._paired
+
+    def inspect(data, ledgers, pages, **kwargs):
+        assert list(ledgers) == PERIODS and data["months"]["2032-02"]["fills"] == 0
+        compared.append(pages)
+        return check(data, ledgers, pages, **kwargs)
+
+    monkeypatch.setattr(months, "receipt_examples", lambda **kwargs: original)
+    monkeypatch.setattr(months, "_paired", inspect)
+    assert months.main(["--demo-missing"]) == 2
+    assert "Withheld (receipt_input)" in capsys.readouterr().out
+    assert compared == [{k: expected[k] for k in ("2032-01", "2032-03")}]
+    assert original == expected
+
+
 def test_cli_examples_are_reproducible_redacted_and_never_modify_a_copy(tmp_path):
     ledger, pages = _copies(tmp_path)
     before = _snapshot(tmp_path)
@@ -184,6 +220,9 @@ def test_a_bad_receipt_withholds_the_whole_period_even_with_private_totals(tmp_p
     "args",
     [
         ["--demo", "--receipts", "PRIVATE-MARKER"],
+        ["--demo-missing", "--directory", "PRIVATE-MARKER"],
+        ["--demo-missing", "--demo-conflict"],
+        ["--demo-missing", "--local-totals"],
         ["--example-receipts", "2032-01", "--json"],
         ["--example-receipts", "PRIVATE-MARKER"],
         ["--example-month", "2032-02", "--example-receipts", "2032-02"],
