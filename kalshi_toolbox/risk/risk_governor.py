@@ -119,6 +119,14 @@ class RiskStateCorrupt(Exception):
     """The persisted governor state exists but cannot be trusted."""
 
 
+def halt_reason_codes(reasons: list[str]) -> list[str]:
+    """Allow only fixed codes in order errors and model-facing vetoes."""
+    known = ("MANUAL_HALT", "STATE_CORRUPT", "EQUITY_UNREADABLE",
+             "INVALID_LIMITS", "DAILY_LOSS", "DRAWDOWN")
+    seen = {reason.partition(":")[0] for reason in reasons if isinstance(reason, str)}
+    return [code for code in known if code in seen]
+
+
 @dataclass
 class GovernorDecision:
     """Outcome of a governor check.

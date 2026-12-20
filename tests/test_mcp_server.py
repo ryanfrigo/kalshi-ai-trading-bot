@@ -83,6 +83,35 @@ async def test_trade_default_is_dry_run(patched_client):
     assert pgo.call_args.kwargs["dry"] is True
 
 
+@pytest.mark.parametrize("tool", ["trade", "close"])
+@pytest.mark.parametrize("confirm", [False, True])
+@pytest.mark.parametrize("problem", ["local", "http", "blocked"])
+async def test_order_errors_do_not_repeat_private_details(tool, confirm, problem):
+    from mcp.server.fastmcp.exceptions import ToolError
+    from kalshi_toolbox.clients.kalshi_client import KalshiAPIError, KalshiOrderBlocked
+
+    private = "example private file or provider text"
+    failure = {
+        "local": PermissionError(private),
+        "http": KalshiAPIError(private, status_code=404),
+        "blocked": KalshiOrderBlocked("RISK_HALT: MANUAL_HALT " + private),
+    }[problem]
+    args = {"ticker": "TEST", "confirm": confirm}
+    if tool == "trade":
+        args.update(side="yes", count=1)
+    with patch.object(server, "_with_client", AsyncMock(side_effect=failure)) as invoke:
+        with pytest.raises(ToolError) as denied:
+            await server.mcp.call_tool(tool, args)
+    text = str(denied.value)
+    assert private not in text
+    assert ("MANUAL_HALT" if problem == "blocked" else "unavailable") in text
+    if problem == "http":
+        assert "404" in text
+    if problem != "blocked" and confirm:
+        assert "reconcile" in text.lower()
+    invoke.assert_awaited_once()
+
+
 @pytest.mark.parametrize("value", [None, "true", "yes", "false", 1, 0])
 @pytest.mark.parametrize("tool", ["trade", "close"])
 async def test_non_boolean_confirmations_cannot_select_execution(tool, value, patched_client):

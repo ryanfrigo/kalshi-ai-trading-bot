@@ -23,7 +23,7 @@ from typing import Any, Dict, Optional, Tuple
 from kalshi_toolbox.agent.journal import SUBMISSION_ROUTES, make_decision_record, mark_outcome_unknown
 from kalshi_toolbox.agent.submissions import SubmissionHold, SubmissionJournal
 from kalshi_toolbox.clients.kalshi_client import (
-    KalshiOrderBlocked, build_order_v2_payload, order_definitely_rejected,
+    KalshiOrderBlocked, build_order_v2_payload, order_definitely_rejected, order_veto_code,
 )
 from kalshi_toolbox.config.trading_mode import run_blocks_write, stop_current_run
 from kalshi_toolbox.utils.direct_receipts import verify_acknowledgement
@@ -183,12 +183,7 @@ async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
                 raise KalshiOrderBlocked("RESERVATION_CHANGED") from None
             return unconfirmed()
         if isinstance(exc, KalshiOrderBlocked):
-            # Keep the typed risk veto without exposing a private halt note or balance.
-            codes = ("RISK_HALT: MANUAL_HALT", "RISK_HALT", "RISK_GATE_UNAVAILABLE",
-                     "POSITION_CAP", "MARKET_STALE", "EXIT_QUANTITY_CHANGED", "RESERVATION_CHANGED",
-                     "ENTRY_EXPOSURE_CHANGED")
-            code = next((c for c in codes if str(exc).startswith(c)), "ORDER_BLOCKED")
-            raise KalshiOrderBlocked(code) from None
+            raise KalshiOrderBlocked(order_veto_code(exc)) from None
         return dict(unknown, reason="order_rejected")
 
     try:
@@ -468,6 +463,9 @@ async def place_guarded_order(
         policy = load_policy(resolved_policy_path, strict=True)
         policy_check = partial(policy_matches, resolved_policy_path, policy)
     except RecordError:
+        if submission_route == "mcp":
+            # A model cannot review an unreadable rule. Keep the path local.
+            return {"ok": False, "reason": "policy_unreadable"}
         if not override_policy:
             return {"ok": False, "reason": "policy_unreadable",
                     "policy_path": resolved_policy_path}

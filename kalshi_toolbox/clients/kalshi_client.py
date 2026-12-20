@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.config.trading_mode import run_blocks_write, stop_current_run
-from kalshi_toolbox.risk.risk_governor import DispatchState
+from kalshi_toolbox.risk.risk_governor import DispatchState, halt_reason_codes
 from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin
 from kalshi_toolbox.utils.exposure import SaleReview
 from kalshi_toolbox.utils.market_quote import MarketQuote
@@ -55,6 +55,14 @@ class KalshiOrderOutcomeUnknown(KalshiAPIError):
 
 class KalshiOrderBlocked(KalshiAPIError):
     """The client refused the order before any order-creating request."""
+
+
+def order_veto_code(error: KalshiOrderBlocked) -> str:
+    """Keep a typed refusal without forwarding provider text or operator notes."""
+    codes = ("RISK_HALT: MANUAL_HALT", "RISK_HALT", "RISK_GATE_UNAVAILABLE",
+             "POSITION_CAP", "MARKET_STALE", "EXIT_QUANTITY_CHANGED", "RESERVATION_CHANGED",
+             "ENTRY_EXPOSURE_CHANGED")
+    return next((code for code in codes if str(error).startswith(code)), "ORDER_BLOCKED")
 
 
 def order_definitely_rejected(error: Exception) -> bool:
@@ -797,10 +805,7 @@ class KalshiClient(TradingLoggerMixin):
                     or type(decision.current_equity_cents) is not int):
                 raise ValueError("Invalid risk decision")
             if decision.halted:
-                codes = {r.partition(":")[0] for r in decision.reasons}
-                known = ("MANUAL_HALT", "STATE_CORRUPT", "EQUITY_UNREADABLE",
-                         "INVALID_LIMITS", "DAILY_LOSS", "DRAWDOWN")
-                safe = [code for code in known if code in codes]
+                safe = halt_reason_codes(decision.reasons)
                 gate_error = "RISK_HALT" + (": " + ", ".join(safe) if safe else "")
                 limit_only = bool(decision.reasons) and all(
                     r.startswith(("DAILY_LOSS:", "DRAWDOWN:")) for r in decision.reasons)

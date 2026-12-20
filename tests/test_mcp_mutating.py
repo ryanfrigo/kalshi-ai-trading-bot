@@ -644,6 +644,18 @@ async def test_manual_halt_blocks_trade(ex, confirm):
 
 
 @pytest.mark.parametrize("confirm", [False, True])
+async def test_model_receives_halt_codes_without_balances_or_notes(ex, confirm):
+    _halt_flag("private stop note")
+    args = dict(ticker="T-A", side="yes", count=1, confirm=confirm)
+    result = await server.trade(**args)
+    assert result["governor"] == {"halted": True, "reasons": ["MANUAL_HALT"]}
+    response = str(await server.mcp.call_tool("trade", args))
+    assert "MANUAL_HALT" in response
+    assert not any(s in response for s in ("private stop note", "equity", "daily_pnl", "drawdown_pct"))
+    assert ex.gets_only() and not _journal_lines()
+
+
+@pytest.mark.parametrize("confirm", [False, True])
 async def test_drawdown_halt_blocks_trade(ex, confirm):
     _governor_state(sod_cents=100_000, peak_cents=200_000)  # $1,000 now vs $2,000 peak: -50%
     out = await server.trade(ticker="T-A", side="yes", count=1, confirm=confirm)
@@ -1243,6 +1255,47 @@ async def test_policy_block_refuses_trade(ex, confirm):
     out = await server.trade(ticker="T-A", side="yes", count=1, category="sports",
                              confirm=confirm)
     assert out["reason"] == "blocked_by_policy" and ex.posts == []
+
+
+@pytest.mark.parametrize("confirm", [False, True])
+@pytest.mark.parametrize("override", [False, True])
+async def test_model_cannot_override_an_unreadable_file_or_see_its_path(ex, tmp_path, confirm, override):
+    _policy(meta={"settled_n": False})
+    args = dict(ticker="T-A", side="yes", count=1, confirm=confirm, override_policy=override)
+    result = await server.trade(**args)
+    assert result == {"ok": False, "reason": "policy_unreadable"}
+    response = str(await server.mcp.call_tool("trade", args))
+    assert "policy_unreadable" in response and str(tmp_path) not in response
+    assert ex.log == [] and not _journal_lines()
+
+
+@pytest.mark.parametrize("override", [False, True])
+async def test_model_receives_policy_outcomes_without_file_text(ex, override):
+    _policy(blocks=[{"dimension": "category", "label": "example", "reason": "private rule text"}])
+    args = dict(ticker="T-A", side="yes", count=1, category="example", override_policy=override)
+    result = await server.trade(**args)
+    assert result["ok"] is override
+    if override:
+        assert result["policy_note"] == {"overridden_block": True}
+    else:
+        assert result["reason"] == "blocked_by_policy"
+        assert result["policy_verdict"] == {"verdict": "BLOCK"}
+    assert "private rule text" not in str(await server.mcp.call_tool("trade", args))
+    assert ex.gets_only() and not _journal_lines()
+
+
+@pytest.mark.parametrize("adjusted", [0.3712, 0.7912])
+async def test_model_receives_an_adjustment_flag_without_the_calibration(ex, adjusted):
+    _policy(haircuts=[{"band": "private calibration", "lo": 0.8, "hi": 1,
+                       "shrink_to": adjusted, "n": 12}])
+    args = dict(ticker="T-A", side="yes", count=1, est_prob=0.91)
+    result = await server.trade(**args)
+    assert result["ok"] == (adjusted > 0.5)
+    assert result["policy_note"] == {"haircut": True}
+    assert "edge" not in result and "edge_after_haircut" not in result
+    response = str(await server.mcp.call_tool("trade", args))
+    assert "private calibration" not in response and str(adjusted) not in response
+    assert ex.gets_only() and not _journal_lines()
 
 
 @pytest.mark.parametrize("change", ["appeared", "changed", "missing", "unreadable"])

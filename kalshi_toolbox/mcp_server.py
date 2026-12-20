@@ -276,6 +276,48 @@ async def hunt(top: int = 25, books: bool = True) -> Dict[str, Any]:
 # MUTATING tools — dry-run by default; route through the guarded functions.
 # ---------------------------------------------------------------------------
 
+async def _order_call(fn, *, confirm: bool):
+    """FastMCP can include exception messages in the reply. Send safe text only."""
+    from kalshi_toolbox.clients.kalshi_client import (
+        KalshiAPIError, KalshiOrderBlocked, order_veto_code,
+    )
+    from kalshi_toolbox.config.trading_mode import stop_current_run
+
+    try:
+        return await _with_client(fn)
+    except KalshiOrderBlocked as exc:
+        raise KalshiOrderBlocked(order_veto_code(exc)) from None
+    except Exception as exc:
+        code = exc.status_code if isinstance(exc, KalshiAPIError) else None
+        status = f" (HTTP {code})" if type(code) is int and 400 <= code <= 599 else ""
+        message = f"Order review unavailable{status}."
+        if confirm:
+            stop_current_run()
+            message += " Reconcile the journal and exchange before any retry."
+        raise KalshiAPIError(message) from None
+
+
+def _trade_reply(result: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep operator notes, paths and private rule inputs out of order replies."""
+    from kalshi_toolbox.risk.risk_governor import halt_reason_codes
+
+    reply = dict(result)
+    reply.pop("policy_path", None)
+    if "governor" in reply:
+        codes = halt_reason_codes(reply["governor"]["reasons"])
+        reply["governor"] = {"halted": True, "reasons": codes or ["RISK_HALT"]}
+    if "policy_verdict" in reply:
+        reply["policy_verdict"] = {"verdict": "BLOCK"}
+    if "policy_note" in reply:
+        note = reply["policy_note"]
+        reply["policy_note"] = {k: True for k in ("overridden_block", "haircut") if k in note}
+        if "haircut" in note:
+            # The adjusted forecast could be reconstructed from these.
+            reply.pop("edge", None)
+            reply.pop("edge_after_haircut", None)
+    return reply
+
+
 @mcp.tool(annotations=_MUTATING)
 async def trade(
     ticker: str,
@@ -298,20 +340,21 @@ async def trade(
     what WOULD happen, placing NO order. Only ``confirm=True`` places a live
     order, and it still goes through the same guards via ``place_guarded_order``.
     The governor / kill switch / 10% cap are authoritative; this tool adds no path
-    around them. ``override_policy=True`` overrides an Edge Policy BLOCK or an unreadable policy file (recorded
-    in the journal) — the same full-authority escape hatch as ``cli trade
-    --override-policy``.
+    around them. ``override_policy=True`` can override a readable policy block.
+    An unreadable policy stops both previews and confirmed requests. Order
+    details remain sensitive. Halt and policy replies omit private notes.
     """
     from kalshi_toolbox.agent.toolbelt import place_guarded_order
 
     if type(confirm) is not bool or type(override_policy) is not bool:
         return {"ok": False, "reason": "confirm and override_policy must be booleans"}
-    return await _with_client(lambda c: place_guarded_order(
+    result = await _order_call(lambda c: place_guarded_order(
         c, ticker=ticker, side=side, count=count, price=price,
         rationale=rationale, est_prob=est_prob, category=category, method=method,
         max_position_pct=max_position_pct, dry=not confirm, submission_route="mcp",
         override_policy=override_policy,
-    ))
+    ), confirm=confirm)
+    return _trade_reply(result)
 
 
 @mcp.tool(annotations=_MUTATING)
@@ -334,10 +377,10 @@ async def close(
 
     if type(confirm) is not bool:
         return {"ok": False, "reason": "confirm must be a boolean"}
-    return await _with_client(lambda c: close_position(
+    return await _order_call(lambda c: close_position(
         c, ticker=ticker, count=count, price=price,
         rationale=rationale, dry=not confirm, submission_route="mcp",
-    ))
+    ), confirm=confirm)
 
 
 def main() -> None:
