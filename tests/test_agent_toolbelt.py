@@ -8,7 +8,7 @@ from kalshi_toolbox.agent.toolbelt import _normalize_ticker, cap_count
 
 
 def test_cap_count_allows_within_limits():
-    # equity 80000c -> 10% cap 8000c; price 95c -> up to 84 contracts; cash ample.
+    # equity 80000c -> 10% cap 8000c; price 95c -> up to 83 contracts including estimated fees; cash ample.
     n, reason = cap_count(16, price_cents=95, equity_cents=80000, cash_cents=60000)
     assert n == 16
     assert reason == ""
@@ -16,7 +16,7 @@ def test_cap_count_allows_within_limits():
 
 def test_cap_count_caps_to_position_pct():
     n, reason = cap_count(1000, price_cents=95, equity_cents=80000, cash_cents=60000)
-    assert n == 84  # floor(8000 / 95)
+    assert n == 83  # 84 at 95 cents would cost 8,008 cents including the estimate.
     assert "position cap" in reason.lower()
 
 
@@ -32,10 +32,10 @@ def test_cap_count_zero_when_insufficient_cash():
 
 
 def test_cap_count_custom_position_pct():
-    # 5% of 80000 = 4000c -> floor(4000/95)=42
+    # 5% of 80000 = 4000c. After estimated fees, 42 contracts would cost 4,004c.
     n, reason = cap_count(1000, price_cents=95, equity_cents=80000,
                           cash_cents=60000, max_position_pct=0.05)
-    assert n == 42
+    assert n == 41
 
 
 # ---------------------------------------------------------------------------

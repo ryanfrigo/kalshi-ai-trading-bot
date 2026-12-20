@@ -45,7 +45,7 @@ def run_demo(days: int = 30, seed: int = 6, quiet: bool = False, out=print) -> D
     bad = asyncio.run(replay(snapshots, reckless_decide, outcomes, on_day=show))
     summary = summarize(bad)
     out("\n" + format_report(summary, "Result") + "\n")
-    out(f"The guards cut every order to 10% of equity and blocked new buys on "
+    out(f"The guards capped each order including estimated fees at 10% of equity and blocked new buys on "
         f"{summary['halted_days']} of {summary['days']} days. They do not sell what a bot "
         f"already holds, so its drawdown still reached {summary['max_drawdown_pct']}%.")
     out("Try another --seed: over 30 days a bot with a real edge can lose and a reckless one can win.")

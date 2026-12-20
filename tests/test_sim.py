@@ -186,7 +186,7 @@ async def test_the_position_cap_applies_in_a_replay():
         return {"side": "yes", "est_prob": 0.9, "count": 100000}
 
     result = await replay([(T0, [row(yes_bid=0.48, yes_ask=0.50)])], huge, {}, cash=1000.0)
-    assert result.entries[0]["count"] == 200                      # 10% of $1,000 at 50c
+    assert result.entries[0]["count"] == 193  # 193 x 50c + 338c estimated fees fits the $100 cap.
 
 
 async def test_a_manual_halt_file_blocks_every_buy(tmp_path):
@@ -329,10 +329,10 @@ def test_demo_shows_both_bots_and_writes_nothing(monkeypatch, tmp_path):
     assert out["reckless"]["closed_pnl"] < 0 and out["reckless"]["max_drawdown_pct"] > 15
     assert out["reckless"]["refused"]["size capped to 0"] > 0
     # The figures the README quotes for the default seed.
-    assert (out["good"]["closed_pnl"], out["reckless"]["closed_pnl"]) == (53.41, -537.67)
+    assert (out["good"]["closed_pnl"], out["reckless"]["closed_pnl"]) == (53.41, -485.69)
     assert (out["reckless"]["halted_days"], out["reckless"]["days"]) == (19, 30)
-    assert out["reckless"]["max_drawdown_pct"] == 53.8
-    assert "19 of 30 days" in text and "53.8%" in text
+    assert out["reckless"]["max_drawdown_pct"] == 48.6
+    assert "19 of 30 days" in text and "48.6%" in text
     assert list(tmp_path.iterdir()) == []
 
 

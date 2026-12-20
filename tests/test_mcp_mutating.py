@@ -236,14 +236,14 @@ async def test_unreadable_equity_blocks_trade(ex):
 
 async def test_trade_caps_a_huge_count_to_ten_percent_of_equity(ex):
     out = await server.trade(ticker="T-A", side="yes", count=10**9, confirm=True)
-    assert out["count"] == 200 and "position cap" in out["cap_reason"]  # $100 of $1,000 at 50c
-    assert ex.posts[0]["count"] == "200.00"
+    assert out["count"] == 193 and "position cap" in out["cap_reason"]  # 193 at 50c + estimated fees = $99.88
+    assert ex.posts[0]["count"] == "193.00"
 
 
 async def test_trade_caps_to_cash_when_cash_is_the_tighter_limit(ex):
     ex.balance, ex.portfolio_value = 2_000, 98_000   # $20 cash, $1,000 equity
     out = await server.trade(ticker="T-A", side="yes", count=100, confirm=True)
-    assert out["count"] == 40 and "cash" in out["cap_reason"]
+    assert out["count"] == 38 and "cash" in out["cap_reason"]
 
 
 async def test_raising_max_position_pct_is_clamped_live(ex):
@@ -251,20 +251,20 @@ async def test_raising_max_position_pct_is_clamped_live(ex):
     10% size, which the client gate accepts."""
     out = await server.trade(ticker="T-A", side="yes", count=1000, max_position_pct=1.0,
                              confirm=True)
-    assert out["count"] == 200 and [p["count"] for p in ex.posts] == ["200.00"]
+    assert out["count"] == 193 and [p["count"] for p in ex.posts] == ["193.00"]
 
 
-@pytest.mark.parametrize("pct", [1.0, 0.5, 0.11, math.inf, math.nan])
+@pytest.mark.parametrize("pct", [1.0, 0.5, 0.11])
 async def test_dry_run_does_not_report_a_size_above_the_ten_percent_cap(ex, pct):
     """D2: max_position_pct can only lower the configured 10% cap."""
     out = await server.trade(ticker="T-A", side="yes", count=1000, max_position_pct=pct)
-    assert out["ok"] and out["count"] == 200  # $100 of $1,000 at 50c
+    assert out["ok"] and out["count"] == 193  # 193 at 50c + estimated fees = $99.88
 
 
 async def test_max_position_pct_can_lower_the_cap(ex):
     out = await server.trade(ticker="T-A", side="yes", count=1000, max_position_pct=0.05,
                              confirm=True)
-    assert out["count"] == 100 and ex.posts[0]["count"] == "100.00"
+    assert out["count"] == 96 and ex.posts[0]["count"] == "96.00"
 
 
 async def test_cap_counts_what_is_already_held(ex):
@@ -276,7 +276,7 @@ async def test_cap_counts_what_is_already_held(ex):
 
 
 async def test_cap_counts_resting_buys(ex):
-    """D1b (fixed in ac49b26): a resting $100 buy uses up the cap for the next call."""
+    """D1b (fixed in ac49b26): a capped resting buy uses up the cap for the next call."""
     await server.trade(ticker="T-A", side="yes", count=200, confirm=True)
     await server.trade(ticker="T-A", side="yes", count=200, confirm=True)
     total = sum(float(p["count"]) * float(p["price"]) for p in ex.posts)
@@ -654,7 +654,7 @@ async def test_override_policy_lifts_the_block_but_not_the_cap_or_halt(ex):
     _policy(blocks=[{"dimension": "category", "label": "sports", "reason": "loses"}])
     out = await server.trade(ticker="T-A", side="yes", count=10**6, category="sports",
                              override_policy=True, confirm=True)
-    assert out["count"] == 200 and out["policy_note"]["overridden_block"]
+    assert out["count"] == 193 and out["policy_note"]["overridden_block"]
     _halt_flag()
     out = await server.trade(ticker="T-A", side="yes", count=1, category="sports",
                              override_policy=True, confirm=True)

@@ -13,12 +13,14 @@ import logging
 import math
 import re
 import uuid
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from kalshi_toolbox.clients.kalshi_client import KalshiOrderOutcomeUnknown
 from kalshi_toolbox.utils.account_pages import hundredths, position_units
 from kalshi_toolbox.utils.entry_receipts import entry_ask
+from kalshi_toolbox.utils.funding import affordable_count, estimate_entry_cents, funding_from_balance
 from kalshi_toolbox.utils.market_evidence import exit_bids, market_for_ticker
 
 logger = logging.getLogger(__name__)
@@ -69,17 +71,25 @@ def cap_count(
 
     Returns (allowed_count, reason). reason is "" when nothing was capped.
     """
-    n = int(count)
-    reasons = []
-    if price_cents <= 0:
+    if type(price_cents) is not int or not 1 <= price_cents <= 99:
         return 0, "invalid price"
 
-    max_by_pos = max(0, int(equity_cents * max_position_pct) - committed_cents) // price_cents
+    if (
+        type(count) is not int or not 0 < count < 2**53
+        or any(type(v) is not int or not 0 <= v < 2**53
+               for v in (equity_cents, cash_cents, committed_cents))
+        or type(max_position_pct) not in (float, int) or not 0 < max_position_pct <= 1
+    ):
+        return 0, "invalid order budget"
+    n = count
+    reasons = []
+    budget = int(equity_cents * Fraction(str(max_position_pct))) - committed_cents
+    max_by_pos = affordable_count(budget, price_cents)
     if n > max_by_pos:
         n = max_by_pos
         reasons.append(f"position cap {max_position_pct:.0%}")
 
-    max_by_cash = cash_cents // price_cents
+    max_by_cash = affordable_count(cash_cents, price_cents)
     if n > max_by_cash:
         n = max_by_cash
         reasons.append("cash")
@@ -293,7 +303,7 @@ async def place_guarded_order(
         return {"ok": False, "reason": "size capped to 0 (invalid count)"}
     if (
         type_ not in ("market", "limit")
-        or type(max_position_pct) not in (int, float)
+        or type(max_position_pct) not in (int, float) or not 0 < max_position_pct <= 1
         or (est_prob is not None and (type(est_prob) not in (float, int) or not 0 <= est_prob <= 1))
         or (expiration_ts is not None and (type(expiration_ts) is not int
                                            or not 0 < expiration_ts < 2**63 or type_ != "limit"))
@@ -301,10 +311,10 @@ async def place_guarded_order(
     ):
         return {"ok": False, "reason": "invalid order terms"}
     # The caller may only tighten the configured per-position cap, never widen it.
-    cap_pct = settings.trading.max_position_size_pct / 100.0
-    max_position_pct = float(max_position_pct)
-    if not max_position_pct <= cap_pct:  # also catches NaN
-        max_position_pct = cap_pct
+    configured = settings.trading.max_position_size_pct
+    if type(configured) not in (float, int) or not 0 < configured <= 100:
+        return {"ok": False, "reason": "invalid position limit"}
+    max_position_pct = min(max_position_pct, configured / 100.0)
 
     if price is not None and not _limit_cents(price):
         return {"ok": False, "reason": "price out of range 1..99 cents or not whole cents"}
@@ -359,13 +369,19 @@ async def place_guarded_order(
     price_cents = _limit_cents(price) if price is not None else ask
 
     bal = await kalshi_client.get_balance()
-    cash = int(bal.get("balance", 0) or 0)
+    try:
+        funds = funding_from_balance(bal)
+    except ValueError:
+        return {"ok": False, "reason": "balance_unreadable"}
+    baseline = decision.current_equity_cents
+    if type(baseline) is not int or not 0 < baseline < 2**53:
+        return {"ok": False, "reason": "equity_unreadable"}
     try:
         committed = await _committed_cents(kalshi_client, ticker, price_cents)
     except Exception as e:
         return {"ok": False, "reason": f"exposure_unreadable ({e})"}
-    n, cap_reason = cap_count(count, price_cents, decision.current_equity_cents,
-                              cash, max_position_pct, committed)
+    n, cap_reason = cap_count(count, price_cents, min(baseline, funds.equity),
+                              funds.cash, max_position_pct, committed)
     if n < 1:
         return {"ok": False, "reason": f"size capped to 0 ({cap_reason or 'insufficient cash'})"}
 
@@ -424,6 +440,9 @@ async def place_guarded_order(
             strategy="claude", order_id=result.get("order_id"),
             policy_note=policy_note,
         ), journal_path or DEFAULT_JOURNAL_PATH)
+    debit = estimate_entry_cents(n, price_cents / 100)
+    result["estimated_debit_cents"] = debit
+    result["estimated_fee_cents"] = debit - n * price_cents
     if policy_note:
         result["policy_note"] = policy_note
     result["journaled"] = not dry

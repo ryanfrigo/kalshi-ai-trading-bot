@@ -39,7 +39,7 @@ Then see it work, with no account:
 ~/kalshi-ai-trading-bot/bot demo
 ```
 
-`demo` replays two bots through 30 days of generated markets (none of it is Kalshi data) against a simulated exchange. Every order passes the real risk governor and order guards. The first bot has a model that is better than the price and ends up $53.41 ahead on $1,000. The second buys YES on everything at 100,000 contracts an order: the guards cut each order to 10% of equity and block new buys on 19 of the 30 days, and it still loses $537.67, because the governor stops new buying and does not sell what a bot already holds.
+`demo` runs two bots on 30 days of fictional markets with $1,000 each. The first uses a synthetic forecast and gains $53.41. The second requests 100,000 YES contracts on every market and loses $485.69. Each order is capped at 10% of equity including estimated fees. The risk governor blocks new buys on 19 days, but existing positions can still lose money. Try a different seed to see how the result changes.
 
 Seed 6 is the default because it shows both halves. Across seeds 1 to 40 the good bot made money in 31 runs and the reckless one lost in 28; try `--seed 2` to watch the reckless bot get lucky.
 

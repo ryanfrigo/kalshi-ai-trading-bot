@@ -4,13 +4,16 @@ https://docs.kalshi.com/api-reference/portfolio/get-balance
 """
 
 from dataclasses import dataclass
-from decimal import Decimal, ROUND_CEILING
+from decimal import Decimal
+from fractions import Fraction
 import math
 import re
 
+from kalshi_toolbox.utils.account_pages import clean_response
+
 
 def _clean_row(row: object) -> bool:
-    return isinstance(row, dict) and "error" not in row and "errors" not in row
+    return clean_response(row)
 
 
 def _cents(row: dict, key: str) -> int:
@@ -22,7 +25,7 @@ def _cents(row: dict, key: str) -> int:
     if dollars in row:
         raw = row[dollars]
         if (not isinstance(raw, str) or not re.fullmatch(r"[0-9]{1,16}(?:\.[0-9]{1,8})?", raw)
-                or int(Decimal(raw) * 100) != amount):
+                or int(Fraction(raw) * 100) != amount):
             raise ValueError("Conflicting account amounts")
     return amount
 
@@ -46,16 +49,27 @@ def budget_cents(dollars: float) -> int:
     return int(Decimal(str(dollars)) * 100)
 
 
+def _unit_cost(price: int) -> int:
+    """One contract plus the general taker estimate in 1/10,000ths of a cent."""
+    return 10000 * price + 7 * price * (100 - price)
+
+
+def affordable_count(budget: int, price: int) -> int:
+    """Maximum quantity whose estimated total rounds up within a whole-cent budget."""
+    if type(budget) is not int or budget <= 0 or type(price) is not int or not 1 <= price <= 99:
+        return 0
+    return budget * 10000 // _unit_cost(price)
+
+
 def estimate_entry_cents(quantity: int, limit: float) -> int:
     """Gross at the proposed limit plus this project's general taker estimate."""
     if (type(quantity) is not int or not 0 < quantity < 2**53
             or type(limit) not in (int, float) or not 0 < limit < 1):
         raise ValueError("Invalid size or price")
-    price = int((Decimal(str(limit)) * 100).to_integral_value(rounding=ROUND_CEILING))
+    price = math.ceil(Fraction(str(limit)) * 100)
     if not 1 <= price <= 99:
         raise ValueError("Invalid whole-cent limit")
-    fee = (7 * quantity * price * (100 - price) + 9999) // 10000
-    return quantity * price + fee
+    return (_unit_cost(price) * quantity + 9999) // 10000
 
 
 @dataclass(frozen=True)
@@ -70,14 +84,19 @@ class Funding:
         return tuple(int(self.cash * Decimal(str(v))) / 100 for v in fractions)
 
 
-async def read_funding(client) -> Funding:
-    """Check a complete account page without logging the holdings."""
-    account = await client.get_balance()
+def funding_from_balance(account: dict) -> Funding:
+    """Validate both amounts before recording a baseline or sizing an order."""
     cash = cash_cents(account)
     equity = cash + _cents(account, "portfolio_value")
     if equity >= 2**53:
         raise ValueError("Unsupported account amount")
 
+    return Funding(cash=cash, equity=equity)
+
+
+async def read_funding(client) -> Funding:
+    """Check a complete account page without logging the holdings."""
+    account = funding_from_balance(await client.get_balance())
     page = await client.get_positions()
     if (not _clean_row(page) or page.get("cursor") != ""
             or not ("market_positions" in page or "event_positions" in page)):
@@ -91,4 +110,4 @@ async def read_funding(client) -> Funding:
             value = row.get(key, 0)
             if isinstance(value, bool) or not math.isfinite(float(value)):
                 raise ValueError("Invalid event amount")
-    return Funding(cash=cash, equity=equity)
+    return account

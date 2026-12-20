@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
@@ -167,9 +167,12 @@ def roll_state(prev: Optional[Dict], current: int, today: str) -> Dict:
 def equity_cents_from_balance(bal: Dict) -> int:
     """Cash + portfolio value, or 0 when either is missing: part of a balance is not
     an equity, and a baseline saved from it would loosen the daily limit all day."""
-    if bal.get("balance") is None or bal.get("portfolio_value") is None:
+    from kalshi_toolbox.utils.funding import funding_from_balance
+
+    try:
+        return funding_from_balance(bal).equity
+    except ValueError:
         return 0
-    return int(bal["balance"]) + int(bal["portfolio_value"])
 
 
 def _valid_state(state: object) -> bool:

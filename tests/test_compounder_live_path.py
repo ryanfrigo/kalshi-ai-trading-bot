@@ -507,7 +507,7 @@ class TClient:
                            "no_bid_dollars": 0.88, "no_ask_dollars": 0.95}}
 
     async def get_balance(self):
-        return {"balance": self.cash, "portfolio_value": 0}
+        return {"balance": self.cash, "portfolio_value": max(0, 80000 - self.cash)}
 
     async def get_positions(self, ticker=None):
         if self.read_error == "positions":
@@ -563,7 +563,7 @@ def test_size_is_capped_to_ten_percent_of_governor_equity(tmp_path):
 
 def test_size_is_capped_to_cash_and_zero_cash_refuses(tmp_path):
     c = TClient(cash=3 * 90)
-    assert _guarded(tmp_path, c, count=50)["count"] == 3
+    assert _guarded(tmp_path, c, count=50)["count"] == 2  # 3 x 90c would leave no room for fees
     c0 = TClient(cash=89)
     r = _guarded(tmp_path, c0, count=5)
     assert r["ok"] is False and r["reason"].startswith("size capped to 0")

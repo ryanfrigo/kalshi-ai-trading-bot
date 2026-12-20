@@ -8,6 +8,10 @@ The Python helpers `place_guarded_order` and `close_position` default to `dry=Tr
 
 A buy at 0.29 keeps its 29¢ limit. A limit of 0.295 is refused. If you omit the price, the helper needs a whole-cent ask for a buy or a whole-cent bid for a sale. A limit may rest without filling. A holding of 2.75 supports at most two whole contracts before subtracting resting orders. An incomplete inventory read or a market response for a different ticker blocks the close.
 
+The buy helper limits its estimate of the total debit to available cash and the remaining position budget. It uses the lower of the governor's equity and the subsequent balance reading. Disagreement between whole-cent account fields and the corresponding dollar fields at whole-cent precision blocks sizing.
+
+Look for `estimated_fee_cents` and `estimated_debit_cents` on a successful preview. With $20 cash and a larger position budget, 38 contracts at 50¢ cost $19 plus a 67¢ estimate. A 39th would exceed $20. The helper applies the [general taker formula](https://kalshi.com/docs/kalshi-fee-schedule.pdf) with a multiplier of one and reserves up to the next whole cent. Market-specific rates, maker fees, partial fills and [exchange rounding](https://docs.kalshi.com/getting_started/fee_rounding) can change the actual debit. Reconcile fills before using any cost in a performance statement.
+
 These previews can read an authenticated account. Confirming a request can send an order. A boolean cannot establish user consent, prove who owns a position or enforce a dedicated allocation. Keep tools that can place orders disconnected from untrusted inputs. For experiments without credentials, use the [paper study](PAPER_STUDY.md).
 
 ## Which records count
