@@ -26,6 +26,7 @@ MESSAGES = {
     "unassigned": "Some orders have no matching evidence. Leave them unassigned.",
     "conflict": "Inconsistent evidence. Recheck order receipts, quantities and direction.",
     "mixed": "Different sources share a market. Keep its settlement out of strategy results.",
+    "market_spelling": "Market labels differ only by case. Verify them before attributing any results.",
     "empty": "No fills in this sample. Verify the account, dates and export.",
     "journal_gap": "Some journal entries lack an exchange ID or are unresolved.",
     "manual_gap": "Some manual IDs are missing from these fills. Verify the window.",
@@ -86,6 +87,7 @@ def review_sources(
     """Compare exact order IDs. Never return IDs, market names, cash, rates or text."""
     flags = set()
     decisions = defaultdict(list)
+    markets = defaultdict(set)
     # A request ID can disprove an order link but can never supply a missing one.
     claims = defaultdict(set)
     for row in journal:
@@ -102,6 +104,10 @@ def review_sources(
             claims[request].add(oid)
         if is_rejection(row):
             continue
+        # An earlier journal order can raise a spelling warning without
+        # supplying an owner or a fill in the current window.
+        if isinstance(row.get("ticker"), str):
+            markets.setdefault(row["ticker"], set())
         if (
             not oid
             or row.get("status") in ("pending", "rejected")
@@ -138,7 +144,6 @@ def review_sources(
         flags.add("conflict")
     if owner.difference(orders):
         flags.add("manual_gap")
-    markets = defaultdict(set)
     counts = Counter()
     routes = Counter()
     for oid, parts in orders.items():
@@ -152,6 +157,8 @@ def review_sources(
             routes[decisions[oid][0].get("submission_route") or "unrecorded"] += 1
         for part in parts:
             markets[part.ticker].add(source)
+    if len({ticker.upper() for ticker in markets}) != len(markets):
+        flags.add("market_spelling")
     if any(len(sources) > 1 for sources in markets.values()):
         flags.add("mixed")
     flags.update(set(counts) & {"unassigned", "conflict"})

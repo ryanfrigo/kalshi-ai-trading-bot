@@ -24,7 +24,9 @@ from kalshi_toolbox.utils.balances import (
     balance_cents, exact_amounts, fixed_count, has_position_mark, signed_count,
 )
 from kalshi_toolbox.utils.daily_receipts import DEFAULT_DAILY_PATH, DailyReceipts
-from kalshi_toolbox.utils.exposure import evidence_key, holding_cost, matches_market, resting_cost
+from kalshi_toolbox.utils.exposure import (
+    check_market_spelling, evidence_key, holding_cost, matches_market, resting_cost,
+)
 from kalshi_toolbox.utils.order_evidence import position_size
 from kalshi_toolbox.utils.pagination import fetch_all_pages
 from kalshi_toolbox.utils.records import record_version
@@ -55,12 +57,12 @@ REVIEW = {
 
 
 @exact_amounts()
-def _face(rows: list, *, resting: bool) -> dict[str, Decimal]:
+def _face(rows: list, *, resting: bool, spellings: dict[str, str]) -> dict[str, Decimal]:
     """Gross $1 contract face. Deliberately do not net resting orders against holdings."""
     totals = defaultdict(Decimal)
     seen = set()
     for row in rows:
-        ticker = row["ticker"]
+        ticker = check_market_spelling(spellings, row["ticker"])
         identity = row["order_id"] if resting else ticker
         if (
             not all(isinstance(k, str) and k.strip() for k in (ticker, identity))
@@ -248,10 +250,11 @@ async def _screen(client, today: date) -> tuple[list[str], list[bytes]]:
         issues.append("balance")
 
     positions, orders = {}, {}
+    spellings: dict[str, str] = {}
     signed = None
     try:
         position_rows = await fetch_all_pages(client.get_positions, "market_positions")
-        positions = _face(position_rows, resting=False)
+        positions = _face(position_rows, resting=False, spellings=spellings)
         marks.append(evidence_key(sorted(position_rows, key=lambda row: row["ticker"])))
         signed = {
             r["ticker"]: signed_count(r["position_fp"])
@@ -266,7 +269,7 @@ async def _screen(client, today: date) -> tuple[list[str], list[bytes]]:
     resting = OrderReferences()
     try:
         order_rows = await fetch_all_pages(client.get_orders, "orders", status="resting")
-        orders = _face(order_rows, resting=True)
+        orders = _face(order_rows, resting=True, spellings=spellings)
         resting = OrderReferences.collect(order_rows)
         marks.append(evidence_key(sorted(order_rows, key=lambda row: row["order_id"])))
     except Exception:
