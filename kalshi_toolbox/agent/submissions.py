@@ -40,6 +40,7 @@ def _ids(rows: list[dict], key: str) -> set[str]:
 
 def read_submission_rows(path: Path, *, stop_if_pending: bool = False) -> list[dict]:
     """Treat a new journal as empty only if no prior requests are indexed."""
+    unchanged = request_index.watch_pair(path)
     _check_permissions(path)
     rows = read_records(path)
     if stop_if_pending and any(map(unresolved, rows)):
@@ -49,6 +50,8 @@ def read_submission_rows(path: Path, *, stop_if_pending: bool = False) -> list[d
         request_index.verify(path, rows)
     except RecordError:
         raise SubmissionHold("journal_conflict") from None
+    if not unchanged():
+        raise SubmissionHold("journal_changed")
     return rows
 
 
@@ -136,7 +139,13 @@ class SubmissionJournal:
 
     def finish(self, pending: dict, order_id: str | None, *, reduce_only_ioc: bool = False) -> None:
         """Bind an acknowledgement, or mark a definitive rejection without a fill."""
-        rows = read_submission_rows(self.path)
+        try:
+            unchanged = request_index.watch_pair(self.path)
+            rows = read_submission_rows(self.path)
+        except SubmissionHold:
+            raise
+        except RecordError:
+            raise SubmissionHold("journal_conflict") from None
         index = len(self.before)
         if not same_records(rows[:index + 1], [*self.before, pending]):
             raise SubmissionHold("journal_changed")
@@ -174,4 +183,9 @@ class SubmissionJournal:
                     raise SubmissionHold("journal_conflict")
         after = rows.copy()
         after[index] = updated
-        replace_records(self.path, after, expected=rows)
+        try:
+            replace_records(self.path, after, expected=rows, unchanged=unchanged)
+        except RecordError:
+            # A conflict cannot safely bind the response to this reservation.
+            # Keep storage failures separate from an inconsistent request.
+            raise SubmissionHold("journal_changed") from None

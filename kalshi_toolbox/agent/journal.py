@@ -139,19 +139,24 @@ def write_journal(records: List[Dict[str, Any]], path: str = DEFAULT_JOURNAL_PAT
     p = runtime_file(DEFAULT_JOURNAL_PATH, path)
     # Refuse both a damaged source and a rewrite that drops a saved request.
     # The conditional replace also checks the source again under the writer lock.
+    unchanged = request_index.watch_pair(p)
     before = read_records(p) if expected is None else expected
     request_index.verify(p, before)
     request_index.verify(p, records)
     request_index.verify_reconciliation(before, records)
-    replace_records(p, records, expected=before)
+    replace_records(p, records, expected=before, unchanged=unchanged)
 
 
 def load_journal(path: str = DEFAULT_JOURNAL_PATH, *, strict: bool = False) -> List[Dict[str, Any]]:
     """Use strict reads for decisions or reports. Recovery can inspect a damaged copy."""
     p = runtime_file(DEFAULT_JOURNAL_PATH, path)
-    rows = read_records(p, strict=strict)
-    if strict:
-        request_index.verify(p, rows)
+    if not strict:
+        return read_records(p, strict=False)
+    unchanged = request_index.watch_pair(p)
+    rows = read_records(p)
+    request_index.verify(p, rows)
+    if not unchanged():
+        raise RecordError("Records changed during review. Check a stable copy.")
     return rows
 
 

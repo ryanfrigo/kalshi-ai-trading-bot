@@ -222,10 +222,18 @@ def replace_bytes_locked(
             tmp.unlink(missing_ok=True)
 
 
-def replace_records(path: Path, rows: list[dict], *, expected: list[dict] | None) -> None:
+def replace_records(
+    path: Path,
+    rows: list[dict],
+    *,
+    expected: list[dict] | None,
+    unchanged: Callable[[], bool] | None = None,
+) -> None:
     """Abort if a new decision arrived during an API read or another writer won."""
     with writer_lock(path):
         before = record_version(path)
+        if unchanged is not None and unchanged() is not True:
+            raise RecordError("Records changed before reconciliation. Rerun the review.")
         if expected is not None and not same_records(read_records(path), expected):
             raise RecordError("Records changed during reconciliation. Rerun the review.")
         with tempfile.NamedTemporaryFile(
@@ -238,6 +246,8 @@ def replace_records(path: Path, rows: list[dict], *, expected: list[dict] | None
                 out.flush()
                 os.fsync(out.fileno())
                 out.close()
+                if unchanged is not None and unchanged() is not True:
+                    raise RecordError("Records changed before replacement. Rerun the review.")
                 _install(path, tmp, before)
             finally:
                 tmp.unlink(missing_ok=True)

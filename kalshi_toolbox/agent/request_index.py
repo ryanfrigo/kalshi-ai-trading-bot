@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 import os
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -32,6 +33,21 @@ _FIELDS = (
 
 def index_path(path: Path) -> Path:
     return path.with_name(path.name + ".requests.jsonl")
+
+
+def watch_pair(path: Path) -> Callable[[], bool]:
+    """Detect a replacement between the two reads or while waiting for a write.
+
+    The journal lock serializes cooperating writers. A version comparison also
+    catches a visible edit to either file by an external process.
+    """
+    sibling = index_path(path)
+
+    def versions() -> tuple:
+        return record_version(path), record_version(sibling)
+
+    initial = versions()
+    return lambda: versions() == initial
 
 
 def private_file(path: Path) -> bool:
