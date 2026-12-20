@@ -30,7 +30,7 @@ def updated_rows(source: list, rows: list) -> list:
     return rows
 
 
-def _unique(pairs: list) -> dict:
+def unique_fields(pairs: list) -> dict:
     obj = dict(pairs)
     if len(obj) != len(pairs):
         raise ValueError("Duplicate field")
@@ -53,7 +53,7 @@ def read(path: Path) -> Snapshot:
                 if not line.strip():
                     continue
                 try:
-                    record = json.loads(line.decode("utf-8"), object_pairs_hook=_unique)
+                    record = json.loads(line.decode("utf-8"), object_pairs_hook=unique_fields)
                     _line(record)  # Also rejects non-finite numbers, including 1e400.
                 except (ValueError, RecursionError):
                     # Preserve the legacy diagnostic view of readable lines.
@@ -66,7 +66,8 @@ def read(path: Path) -> Snapshot:
     return Snapshot(rows, path.absolute(), before, complete)
 
 
-def _save_locked(path: Path, records: list) -> None:
+def save_locked(path: Path, records: list) -> None:
+    """Replace a checked snapshot while the caller holds writer_lock(path)."""
     data = "".join(_line(row) for row in records).encode("utf-8")
     if isinstance(records, Snapshot):
         if not records.complete or records.source != path.absolute():
@@ -82,14 +83,14 @@ def _save_locked(path: Path, records: list) -> None:
 
 def save(records: list, path: Path) -> None:
     with writer_lock(path):
-        _save_locked(path, records)
+        save_locked(path, records)
 
 
 def append(record: dict, path: Path) -> None:
     with writer_lock(path):
         rows = read(path)
         rows.append(record)
-        _save_locked(path, rows)
+        save_locked(path, rows)
 
 
 def reserve_order(record: dict, path: Path, expected: tuple | None) -> Snapshot:
@@ -105,7 +106,7 @@ def reserve_order(record: dict, path: Path, expected: tuple | None) -> Snapshot:
         if rows.revision != expected:
             raise RecordError("Journal changed while checking account state.")
         rows.append(record)
-        _save_locked(path, rows)
+        save_locked(path, rows)
         rows.revision = record_version(path)
         if rows.revision is None:
             raise RecordError("Missing order reservation.")

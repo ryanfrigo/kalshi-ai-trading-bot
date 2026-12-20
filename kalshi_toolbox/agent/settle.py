@@ -5,9 +5,9 @@ find out whether the near-certain-NO edge is real on Kalshi.
 """
 from __future__ import annotations
 
-import json
 from typing import Any, Dict, List, Optional
 
+from kalshi_toolbox.agent import journal_store
 from kalshi_toolbox.agent.runtime import record_path
 
 DEFAULT_SETTLEMENTS_PATH = "data/runtime/settlements.jsonl"
@@ -128,29 +128,32 @@ async def fetch_settlements(kalshi_client, limit: int = 200) -> List[Dict[str, A
 
 
 def load_settlements(path: str = DEFAULT_SETTLEMENTS_PATH) -> List[Dict[str, Any]]:
-    p = record_path(DEFAULT_SETTLEMENTS_PATH, path)
-    if not p.exists():
-        return []
-    rows = []
-    for line in p.read_text().splitlines():
-        if line.strip():
-            try:
-                rows.append(json.loads(line))
-            except ValueError:
-                pass
-    return rows
+    """Keep readable lines for diagnosis and mark damaged snapshots incomplete."""
+    return journal_store.read(record_path(DEFAULT_SETTLEMENTS_PATH, path))
+
+
+def unseen_settlements(existing: list[dict], rows: list[dict]) -> list[dict]:
+    """Use the same first observation for previews and persisted batches."""
+    seen = {(r.get("ticker"), r.get("settled_time")) for r in existing}
+    new = []
+    for row in rows:
+        key = row.get("ticker"), row.get("settled_time")
+        if key not in seen:
+            new.append(row)
+            seen.add(key)
+    return new
 
 
 def record_settlements(rows: List[Dict[str, Any]], path: str = DEFAULT_SETTLEMENTS_PATH) -> List[Dict[str, Any]]:
     """Append new settled rows, deduped by (ticker, settled_time). Returns the new ones."""
-    seen = {(r.get("ticker"), r.get("settled_time")) for r in load_settlements(path)}
-    new = [r for r in rows if (r.get("ticker"), r.get("settled_time")) not in seen]
+    p = record_path(DEFAULT_SETTLEMENTS_PATH, path)
+    existing = journal_store.read(p)
+    if not existing.complete:
+        raise ValueError("Incomplete settlement file. Preserve it and review the damaged rows.")
+    new = unseen_settlements(existing, rows)
     if new:
-        p = record_path(DEFAULT_SETTLEMENTS_PATH, path)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        with p.open("a") as f:
-            for r in new:
-                f.write(json.dumps(r) + "\n")
+        existing.extend(new)
+        journal_store.save(existing, p)
     return new
 
 

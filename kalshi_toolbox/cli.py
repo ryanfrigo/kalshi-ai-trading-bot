@@ -573,6 +573,7 @@ def cmd_policy(args: argparse.Namespace) -> None:
     from kalshi_toolbox.agent.settle import load_settlements, DEFAULT_SETTLEMENTS_PATH
     from kalshi_toolbox.agent.learnings import edge_breakdown, calibration_table
     from kalshi_toolbox.agent.policy import build_settled_records, derive_policy, load_policy
+    from kalshi_toolbox.agent.policy_history import rules
 
     today = _date.today().isoformat()
     if getattr(args, "demo", False):
@@ -606,7 +607,7 @@ def cmd_policy(args: argparse.Namespace) -> None:
     if active is None:
         print("  No active gate saved yet. Run `cli improve` to persist this as")
         print("  the pre-trade gate in the active runtime directory.")
-    elif active != policy:
+    elif not isinstance(active, dict) or rules(active) != policy:
         print("  NOTE: the saved active gate differs from this fresh derivation.")
         print("  Run `cli improve` to update it.")
 
@@ -625,13 +626,8 @@ def cmd_improve(args: argparse.Namespace) -> None:
     machine output. Falls back to the local settlements log if the live pull fails
     (e.g. no keys), so the loop still runs offline.
 
-    A saved gate is kept when this run derives from fewer settled trades than it
-    did: that means records were lost, and the gate must not open because of it.
-    Delete the gate file to rebuild from what is left.
-
-    A saved gate that can't be read stops the run before anything is pulled or
-    written. place_guarded_order refuses to trade on that file, and improve must
-    not undo that: a person decides, by deleting it.
+    Keep a saved gate if the sample shrinks or prior evidence disappears.
+    Stop on unreadable files. Preserve the old files for independent review.
     """
     import json
     from datetime import date as _date
@@ -644,27 +640,38 @@ def cmd_improve(args: argparse.Namespace) -> None:
 
     async def _i() -> None:
         from kalshi_toolbox.agent.settle import (
-            fetch_settlements, settlement_pnl, record_settlements,
+            fetch_settlements, settlement_pnl, unseen_settlements,
             load_settlements, DEFAULT_SETTLEMENTS_PATH,
         )
-        from kalshi_toolbox.agent.journal import load_journal, write_journal, DEFAULT_JOURNAL_PATH
+        from kalshi_toolbox.agent.journal import load_journal, DEFAULT_JOURNAL_PATH
         from kalshi_toolbox.agent.learnings import reconcile_outcomes, edge_breakdown, calibration_table
         from kalshi_toolbox.agent.policy import (
             merge_settlement_records, derive_policy, diff_policy,
-            fictional_policy, load_policy, policy_is_well_formed, save_policy, DEFAULT_POLICY_PATH,
+            fictional_policy, load_policy, policy_is_well_formed, DEFAULT_POLICY_PATH,
         )
-
+        from kalshi_toolbox.agent.policy_history import history, hold_reason, rules, save_improvement
         from kalshi_toolbox.agent.runtime import record_path
+        from kalshi_toolbox.utils.usage_files import record_version
 
         gate_path = record_path(DEFAULT_POLICY_PATH)
+        revision = record_version(gate_path)
         loaded = load_policy(gate_path)
         if fictional_policy(loaded):
             print("  Fictional policy found. Restore the verified account history before "
                   "rebuilding the gate. Nothing was written.", file=sys.stderr)
             sys.exit(1)
-        if gate_path.exists() and not (loaded is not None and policy_is_well_formed(loaded)):
+        if record_version(gate_path) != revision or (
+            revision is not None and not policy_is_well_formed(loaded)
+        ):
             print(f"  Saved gate at {gate_path} is unreadable, so trading stays refused and "
                   f"nothing was written. Preserve and verify the original before rebuilding.", file=sys.stderr)
+            sys.exit(1)
+
+        journal = load_journal(DEFAULT_JOURNAL_PATH)
+        settlements = load_settlements(DEFAULT_SETTLEMENTS_PATH)
+        if not journal.complete or not settlements.complete:
+            print("  Incomplete local records. Preserve the originals and review damaged rows.",
+                  file=sys.stderr)
             sys.exit(1)
 
         # 1. SETTLE — pull authoritative outcomes (fall back to local on failure).
@@ -679,22 +686,14 @@ def cmd_improve(args: argparse.Namespace) -> None:
                 await client.close()
             mine = [s for s in (settlement_pnl(r) for r in raw) if s]
             pulled = len(mine)
-            if not dry and mine:
-                record_settlements(mine, DEFAULT_SETTLEMENTS_PATH)
         except Exception as exc:  # offline / no keys — use what we already have
             print(f"  (live settlement pull unavailable: {exc}; using local log)", file=sys.stderr)
 
-        settlements = load_settlements(DEFAULT_SETTLEMENTS_PATH)
-        if dry:  # preview what a real run would see, without recording it
-            seen = {(r.get("ticker"), r.get("settled_time")) for r in settlements}
-            settlements = settlements + [
-                r for r in mine if (r.get("ticker"), r.get("settled_time")) not in seen]
+        additions = unseen_settlements(settlements, mine)
+        settlements.extend(additions)
 
         # 2. RECONCILE — join settlements back into the journal.
-        journal = load_journal(DEFAULT_JOURNAL_PATH)
         reconciled, newly = reconcile_outcomes(journal, settlements)
-        if not dry and newly:
-            write_journal(reconciled, DEFAULT_JOURNAL_PATH)
 
         # 3. DERIVE — re-derive the policy from the whole settled record. Reuse
         # the reconciled list from step 2 (single reconciliation per run).
@@ -704,26 +703,32 @@ def cmd_improve(args: argparse.Namespace) -> None:
 
         # 4. DIFF — what did the newest settlements change?
         old_policy = loaded or {"meta": {}, "blocks": [], "warnings": [], "haircuts": []}
-
-        # Fewer settled trades than the saved gate means records were lost.
-        old_meta = old_policy.get("meta")
-        old_n = old_meta.get("settled_n") if isinstance(old_meta, dict) else None
-        new_n = new_policy["meta"]["settled_n"]
-        gate_kept = type(old_n) is int and new_n < old_n
+        new_policy["_history"] = history(records, settlements)
+        reason = hold_reason(old_policy, new_policy)
+        gate_kept = reason is not None
         if gate_kept:
-            print(f"  (saved gate kept: it came from {old_n} settled trades, this run has {new_n}. "
-                  f"Check the original inputs for {gate_path} before rebuilding.)", file=sys.stderr)
+            if reason == "fewer_settled":
+                why = (f"it came from {old_policy['meta']['settled_n']} settled trades, "
+                       f"this run has {new_policy['meta']['settled_n']}")
+            else:
+                why = "the recorded history is missing or changed"
+            print(f"  (saved gate kept: {why}. No updates saved. Review the original "
+                  f"inputs for {gate_path}.)", file=sys.stderr)
             new_policy = old_policy
         delta = diff_policy(old_policy, new_policy)
 
-        # 5. PERSIST — save as the active gate (unless dry).
+        # 5. PERSIST — recheck the input snapshots and install the policy last.
         if not dry and not gate_kept:
-            save_policy(new_policy, gate_path)
+            if record_path(DEFAULT_POLICY_PATH) != gate_path:
+                raise ValueError("Runtime changed while reconciling policy.")
+            save_improvement(gate_path, revision, new_policy, reconciled, settlements,
+                             new_outcomes=bool(newly), new_settlements=bool(additions))
 
         if as_json:
             print(json.dumps({
                 "date": today, "dry": dry, "settlements_pulled": pulled,
-                "reconciled": newly, "gate_kept": gate_kept, "diff": delta, "policy": new_policy,
+                "reconciled": newly, "gate_kept": gate_kept, "gate_reason": reason,
+                "diff": delta, "policy": rules(new_policy),
             }, indent=2))
             return
 
@@ -752,7 +757,12 @@ def cmd_improve(args: argparse.Namespace) -> None:
             print(f"  Saved active gate → {gate_path}")
         print("=" * 64)
 
-    asyncio.run(_i())
+    try:
+        asyncio.run(_i())
+    except (OSError, ValueError):
+        print("  Policy update unconfirmed. Check the local files for changes or damage "
+              "before retrying.", file=sys.stderr)
+        sys.exit(1)
 
 
 def cmd_edge(args: argparse.Namespace) -> None:

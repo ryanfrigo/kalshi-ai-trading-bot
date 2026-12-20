@@ -184,6 +184,18 @@ def test_record_settlements_never_books_the_same_settlement_twice(tmp_path):
     assert load_settlements(path) == [a, b]
 
 
+def test_settlement_batch_deduplicates_new_rows_and_refuses_damaged_storage(tmp_path):
+    p = tmp_path / "s.jsonl"
+    row = {"ticker": "A", "settled_time": "t1", "pnl": 1}
+    assert record_settlements([row, dict(row)], str(p)) == [row]
+    with p.open("ab") as f:
+        f.write(b"{")
+    damaged = p.read_bytes()
+    with pytest.raises(ValueError):
+        record_settlements([dict(row, ticker="B")], str(p))
+    assert p.read_bytes() == damaged
+
+
 def test_load_settlements_skips_a_torn_line_and_keeps_the_rest(tmp_path):
     p = tmp_path / "s.jsonl"
     assert load_settlements(str(p)) == []

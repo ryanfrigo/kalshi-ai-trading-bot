@@ -29,6 +29,22 @@ The default decision journal, saved policy, settlements, learnings and private r
 
 This check cannot discover an old folder elsewhere on disk. Custom library paths stay separate. The directional bot's database, provider cost ledger and exchange account each need their own checks. A shared local folder alone cannot isolate manual positions.
 
+### Check a proposed policy update
+
+`kalshi-bot improve --dry --json` previews the update. It can request account settlements when configured. Keep the output private. A saved update records fingerprints of the settled decisions and the underlying settlement rows. It uses the decision fields that affect attribution or the rules, excluding free-text notes. These checks are local. They cannot establish order ownership, reconstruct a missing trade or authenticate a restored file.
+
+| Preview field | Interpretation |
+| --- | --- |
+| `gate_kept=true`, `gate_reason=fewer_settled` | The sample shrank. Check for missing pages, journals and backups. |
+| `gate_kept=true`, `gate_reason=history_changed` | An earlier input changed or disappeared. New rows cannot make up for it. |
+| `gate_kept=false` | The history check did not find a loss. Review the proposed changes and unresolved orders separately. |
+
+For example, five account settlements can survive the loss of the five journal entries that identified their research method. The sample still has five rows. The missing method evidence now prevents the update. Reordering intact rows or adding notes does not trigger a hold. Additional outcomes can still justify a change. A held run leaves the three files untouched. Per-row fingerprints stay out of the CLI's JSON output.
+
+**Upgrade limit.** Older gates have no fingerprints. A valid saved count protects against a smaller sample only. Verify the original journal and settlement history independently before the first update. Preserve backups when correcting an old record. Never clear a hold by removing the policy file.
+
+The update checks for concurrent edits and writes the policy last. Each file replacement is atomic. A crash can leave new settlements or journal outcomes with the previous policy. Inspect all three files, keep the originals and repeat the preview before resuming. A damaged record or a conflicting writer can stop the command with a nonzero exit.
+
 ### Set optional entry conditions
 
 Both Python `place_guarded_order` and MCP `trade` support these inputs. They can only restrict a request.

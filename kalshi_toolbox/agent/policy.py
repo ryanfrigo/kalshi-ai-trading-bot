@@ -30,9 +30,12 @@ import math
 from typing import Any, Dict, List, Optional
 
 from kalshi_toolbox.agent.journal import is_pending
+from kalshi_toolbox.agent.journal_store import unique_fields
 from kalshi_toolbox.agent.learnings import reconcile_outcomes
+from kalshi_toolbox.agent.policy_history import valid_history
 from kalshi_toolbox.agent.runtime import record_path
 from kalshi_toolbox.agent.settle import settlement_to_record
+from kalshi_toolbox.utils.usage_files import open_record, replace_bytes_locked, writer_lock
 
 DEFAULT_POLICY_PATH = "data/runtime/edge_policy.json"
 
@@ -183,7 +186,7 @@ def policy_is_well_formed(policy: Any) -> bool:
     policy). A collection of the wrong type, or a rule without the fields the
     gate matches on, means the rules are unknown, which is a different thing.
     """
-    if not isinstance(policy, dict):
+    if not isinstance(policy, dict) or not valid_history(policy):
         return False
     for key, rule_ok in (("blocks", _block_is_well_formed),
                          ("warnings", _warning_is_well_formed),
@@ -349,18 +352,18 @@ def build_settled_records(
 def load_policy(path: str = DEFAULT_POLICY_PATH) -> Optional[Dict[str, Any]]:
     """Load the active gate policy, or None if none has been saved yet."""
     p = record_path(DEFAULT_POLICY_PATH, path)
-    if not p.exists():
-        return None
     try:
-        return json.loads(p.read_text())
+        with open_record(p) as f:
+            data = json.loads(f.read().decode("utf-8"), object_pairs_hook=unique_fields)
+        json.dumps(data, allow_nan=False)
+        return data
     except (ValueError, OSError, RecursionError):  # RecursionError: JSON nested too deep
         return None
 
 
 def save_policy(policy: Dict[str, Any], path: str = DEFAULT_POLICY_PATH) -> None:
-    """Persist the policy atomically (temp file + rename) as the active gate."""
+    """Explicitly install a private gate. Use save_improvement for a derived update."""
     p = record_path(DEFAULT_POLICY_PATH, path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(p.suffix + ".tmp")
-    tmp.write_text(json.dumps(policy, indent=2))
-    tmp.replace(p)
+    data = json.dumps(policy, allow_nan=False, indent=2).encode("utf-8")
+    with writer_lock(p):
+        replace_bytes_locked(p, data)
