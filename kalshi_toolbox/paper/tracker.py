@@ -11,7 +11,7 @@ import sqlite3
 import os
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Optional, List, Dict, Any
+from typing import Any, Callable, Dict, List, Optional
 from dataclasses import dataclass
 
 from kalshi_toolbox.utils.fees import taker_fee
@@ -148,12 +148,20 @@ def log_signal(
     strategy: str = "directional",
     *,
     once_per_market: bool = False,
+    current: Callable[[], bool] | None = None,
 ) -> Optional[int]:
     """Return the signal id, or None for a duplicate in once-per-market mode.
 
     ``side`` must be yes/no in any case (stored upper-case); ``entry_price`` must be
     a finite number strictly between 0 and 1. Anything else raises ValueError.
+
+    For scans, recheck the observation without I/O to the exchange before
+    opening the store and on both sides of the insert under the writer lock.
     """
+    def require_current():
+        if current is not None and current() is not True:
+            raise ValueError("The paper observation or ledger is no longer current")
+
     if not isinstance(side, str) or side.strip().upper() not in ("YES", "NO"):
         raise ValueError(f"side must be 'yes' or 'no', got {side!r}")
     side = side.strip().upper()
@@ -163,8 +171,11 @@ def log_signal(
         raise ValueError(f"entry_price must be a number, got {entry_price!r}") from None
     if not math.isfinite(entry_price) or not 0.0 < entry_price < 1.0:
         raise ValueError(f"entry_price must be finite and in (0, 1), got {entry_price!r}")
+    require_current()
     with closing(get_connection()) as conn, conn:
-        # The existence check and insert share the same SQLite writer lock.
+        # Wait for the writer lock before stamping the simulated entry.
+        conn.execute("BEGIN IMMEDIATE")
+        require_current()
         cur = conn.execute(
             """INSERT INTO signals
                (timestamp, market_id, market_title, side, entry_price, confidence, reasoning, strategy)
@@ -183,10 +194,11 @@ def log_signal(
                 market_id,
             ),
         )
+        require_current()  # A failing check rolls the pending insert back.
         return cur.lastrowid if cur.rowcount else None
 
 
-def _ledger_key() -> tuple[str, int, int]:
+def ledger_identity() -> tuple[str, int, int]:
     """Detect a path switch or replacement without rejecting unrelated inserts."""
     path = os.path.abspath(DB_PATH)
     info = os.stat(path, follow_symlinks=False)
@@ -196,9 +208,9 @@ def _ledger_key() -> tuple[str, int, int]:
 def pending_batch() -> tuple[tuple[str, int, int], list[dict]]:
     """Capture the ledger and pending rows before any public market reads."""
     _paper_file(os.fspath(DB_PATH))
-    key = _ledger_key()
+    key = ledger_identity()
     pending = get_pending_signals()
-    if key != _ledger_key():
+    if key != ledger_identity():
         raise ValueError("The paper ledger changed during the read")
     return key, pending
 
@@ -244,7 +256,7 @@ def settle_signal(signal_id: int, settlement_price: float | Decimal | None, *,
         if not yes_value.is_finite() or not 0 <= yes_value <= 1:
             raise ValueError(f"settlement_price must be finite and in [0, 1], got {settlement_price!r}")
         settlement_price = float(yes_value)
-    if expected is not None and _ledger_key() != expected[0]:
+    if expected is not None and ledger_identity() != expected[0]:
         raise ValueError("The paper ledger changed before settlement")
     with closing(get_connection()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -253,7 +265,7 @@ def settle_signal(signal_id: int, settlement_price: float | Decimal | None, *,
             raise ValueError("Duplicate paper signal ID")
         row = rows[0] if rows else None
         if expected is not None and (
-            not row or dict(row) != expected[1] or _ledger_key() != expected[0]
+            not row or dict(row) != expected[1] or ledger_identity() != expected[0]
         ):
             raise ValueError("The paper signal changed before settlement")
         if not row or row["outcome"] != "pending":
@@ -271,7 +283,7 @@ def settle_signal(signal_id: int, settlement_price: float | Decimal | None, *,
                WHERE id = ? AND outcome = 'pending'""",
             (outcome, settlement_price, float(round(pnl, 4)), at.isoformat(), signal_id),
         )
-        if change.rowcount != 1 or (expected is not None and _ledger_key() != expected[0]):
+        if change.rowcount != 1 or (expected is not None and ledger_identity() != expected[0]):
             raise ValueError("The paper ledger changed during settlement")
         return True
 

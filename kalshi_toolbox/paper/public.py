@@ -13,7 +13,7 @@ from email.utils import format_datetime, parsedate_to_datetime
 
 import httpx
 
-from kalshi_toolbox.utils.market_quote import FRESH_SECONDS, active_quote, market_row
+from kalshi_toolbox.utils.market_quote import FRESH_SECONDS, MarketQuote, active_quote, market_row
 from kalshi_toolbox.utils.strict_json import loads
 
 _TICKER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
@@ -23,6 +23,26 @@ def check_ticker(ticker: str) -> str:
     if not isinstance(ticker, str) or not _TICKER.fullmatch(ticker):
         raise ValueError("Invalid paper market identifier")
     return ticker
+
+
+@dataclass(frozen=True)
+class _ReadTime:
+    received: float
+    date: float
+    age: float
+
+    def current(self) -> bool:
+        elapsed = time.monotonic() - self.received
+        return (0 <= elapsed <= FRESH_SECONDS - self.age
+                and abs(time.time() - self.date) <= FRESH_SECONDS)
+
+
+class _TimedReply(dict):
+    """Keep local timing evidence separate from the untrusted market fields."""
+
+    def __init__(self, data: dict, clock: _ReadTime):
+        super().__init__(data)
+        self.clock = clock
 
 
 class PublicMarkets:
@@ -53,14 +73,18 @@ class PublicMarkets:
             stamp = response.headers.get("date", "")
             date = parsedate_to_datetime(stamp)
             age = response.headers.get("age", "0")
+            received = time.monotonic()
+            now = time.time()
             if (date.utcoffset() is None or format_datetime(date, usegmt=True) != stamp
-                    or not abs(time.time() - date.timestamp()) <= FRESH_SECONDS
-                    or not 0 <= time.monotonic() - start <= FRESH_SECONDS
+                    or not abs(now - date.timestamp()) <= FRESH_SECONDS
+                    or not 0 <= received - start <= FRESH_SECONDS
                     or not re.fullmatch(r"[0-9]+", age) or int(age) > FRESH_SECONDS):
                 raise ValueError("Unverified market response time")
             data = loads(payload)
             market_row(data, ticker)
-            return data
+            # Preserve the larger observed age even across wall clock corrections.
+            prior = max(int(age), now - date.timestamp())
+            return _TimedReply(data, _ReadTime(received, date.timestamp(), prior))
         finally:
             await response.aclose()
 
@@ -78,6 +102,12 @@ class Book:
     no_ask: Decimal
     yes_units: Decimal
     no_units: Decimal
+    observation: MarketQuote | None = None
+    clock: _ReadTime | None = None
+
+    def current(self) -> bool:
+        return (self.observation is not None and self.observation.current()
+                and (self.clock is None or self.clock.current()))
 
     def confirms(self, earlier: "Book") -> bool:
         if self.terms != earlier.terms:
@@ -93,9 +123,19 @@ class Book:
         return {"YES": self.yes_units, "NO": self.no_units}[side] >= 1
 
 
-def book(row: dict, ticker: str) -> Book:
+def read_book(payload: dict, ticker: str, started: float) -> tuple[dict, Book]:
+    """Carry the confirming request and HTTP age through the last local check."""
+    row = market_row(payload, ticker)
+    clock = payload.clock if isinstance(payload, _TimedReply) else None
+    if clock is not None and not clock.current():
+        raise ValueError("Expired market response")
+    return row, book(row, ticker, started=started, clock=clock)
+
+
+def book(row: dict, ticker: str, *, started: float | None = None,
+         clock: _ReadTime | None = None) -> Book:
     """Use current dollar asks and the corresponding displayed size, without guessing."""
-    quote = active_quote(row, check_ticker(ticker))
+    quote = active_quote(row, check_ticker(ticker), started=started)
     if not 0 < quote.yes_bid < quote.yes_ask < 1:
         raise ValueError("Expected two-sided dollar quotes")
     title = row.get("title")
@@ -118,4 +158,4 @@ def book(row: dict, ticker: str) -> Book:
              quote.close, quote.expiry, details)
     # One NO ask consumes one YES bid. Size on the YES ask is irrelevant to NO.
     return Book(terms, question, "\n".join((rules, extra)).strip(), quote.quoted_at,
-                quote.yes_ask, quote.no_ask, quote.ask_size, quote.bid_size)
+                quote.yes_ask, quote.no_ask, quote.ask_size, quote.bid_size, quote, clock)

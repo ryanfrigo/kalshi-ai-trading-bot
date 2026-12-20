@@ -7,10 +7,11 @@ Run python -m kalshi_toolbox.paper.runner --help for actions and costs.
 import argparse
 import asyncio
 import sys
+import time
 
 from kalshi_toolbox.paper import tracker
 from kalshi_toolbox.paper.dashboard import dashboard_path, generate_example, generate_html
-from kalshi_toolbox.paper.public import PublicMarkets, book, check_ticker
+from kalshi_toolbox.paper.public import PublicMarkets, check_ticker, read_book
 from kalshi_toolbox.paper.review import PaperReportError, dollars, read_report
 from kalshi_toolbox.paper.signals import ScanError, analyze, read_decision
 from kalshi_toolbox.utils.execution_time import execution_time
@@ -30,16 +31,22 @@ async def scan_and_log(ticker: str, *, decision: str | None = None, allow_provid
         local = read_decision(decision, ticker) if decision is not None else None
         if tracker.has_signal(ticker):
             return 0
+        source = tracker.ledger_identity()
         client = PublicMarkets()
         try:
-            raw = (await client.get_market(ticker))["market"]
-            first = book(raw, ticker)
+            started = time.monotonic()
+            raw, first = read_book(await client.get_market(ticker), ticker, started)
+            if tracker.ledger_identity() != source:
+                raise ScanError("The paper ledger changed during the market read.")
             if not first.has_unit("YES") and not first.has_unit("NO"):
                 return 0
             draft = await analyze(raw, first, local, logger, allow_provider=allow_provider)
             if draft is None:
                 return 0
-            latest = book((await client.get_market(ticker))["market"], ticker)
+            # The confirmation has its own age budget, including the read,
+            # closing the client and any contention for the SQLite writer.
+            started = time.monotonic()
+            _, latest = read_book(await client.get_market(ticker), ticker, started)
             if not latest.confirms(first):
                 raise ScanError("Market terms or quote chronology changed while evaluating the signal.")
             if not latest.has_unit(draft.side) or latest.ask(draft.side) > first.ask(draft.side):
@@ -50,6 +57,7 @@ async def scan_and_log(ticker: str, *, decision: str | None = None, allow_provid
             market_id=ticker, market_title=first.question, side=draft.side,
             entry_price=draft.entry_price, confidence=draft.confidence, reasoning=draft.rationale or "",
             strategy="paper-provider" if allow_provider else "paper-input", once_per_market=True,
+            current=lambda: tracker.ledger_identity() == source and latest.current(),
         )
         return int(signal is not None)
     except ScanError:
