@@ -161,6 +161,7 @@ async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
                 raise KalshiOrderBlocked("MARKET_STALE")
             opts["guarded_quote"] = quote
             opts["guarded_intent"] = reserved
+            opts["guarded_runtime"] = journal.runtime
         response = await client.place_order(**request, **opts)
     except asyncio.CancelledError:
         stop_current_run()

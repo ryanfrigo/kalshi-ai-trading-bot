@@ -346,6 +346,7 @@ class KalshiClient(TradingLoggerMixin):
             except (KeyError, TypeError, ValueError):
                 raise KalshiOrderBlocked("Missing order request identity") from None
             try:
+                review_paths = DispatchState.locations()
                 if dispatch_state is None:
                     dispatch_state = DispatchState.capture()
                 if reviewed_limits is None:
@@ -400,7 +401,7 @@ class KalshiClient(TradingLoggerMixin):
                 raise KalshiOrderBlocked("MARKET_STALE")
             if order_create:
                 try:
-                    unchanged = dispatch_state.unchanged()
+                    unchanged = dispatch_state.unchanged() and review_paths == DispatchState.locations()
                     stopped = dispatch_state.stopped()
                     if not stopped and unchanged:
                         unchanged = reviewed_limits == _order_limits()
@@ -708,6 +709,7 @@ class KalshiClient(TradingLoggerMixin):
         reduce_only: bool = False,
         guarded_quote: Optional[MarketQuote] = None,
         guarded_intent: Optional[Callable[[], bool]] = None,
+        guarded_runtime: Optional[tuple[Path, Path]] = None,
     ) -> Dict[str, Any]:
         """
         Place a trading order.
@@ -731,6 +733,7 @@ class KalshiClient(TradingLoggerMixin):
                 resting commitments and require a price-bounded IOC on the wire.
             guarded_quote: Local quote check for the guarded helpers. Never serialized.
             guarded_intent: Local reservation check after signing. Never serialized.
+            guarded_runtime: State and stop locations from before the first account read.
         
         Returns:
             Order response
@@ -768,6 +771,10 @@ class KalshiClient(TradingLoggerMixin):
             reviewed_limits = _order_limits()
             daily_pct, drawdown_pct, configured = reviewed_limits
             locations = DispatchState.locations()
+            if guarded_runtime is not None and locations != guarded_runtime:
+                stop_current_run()
+                gate_error = "RESERVATION_CHANGED"
+                raise ValueError("Runtime changed after reservation")
             gov = RiskGovernor(kalshi_client=self,
                                max_daily_loss_pct=daily_pct,
                                max_drawdown_pct=drawdown_pct)
@@ -811,6 +818,8 @@ class KalshiClient(TradingLoggerMixin):
                 # The limit-halt exception and explicit closes need the same
                 # inventory evidence. Keep any halt until all pages agree.
                 available = await available_to_sell(self, ticker, side)
+                if DispatchState.locations() != locations:
+                    raise ValueError("Runtime changed during exit review")
                 if self._within_held(count, available):
                     reduce_only = True
                     gate_error = None

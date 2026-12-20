@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Callable
 
 from kalshi_toolbox.agent.journal import DEFAULT_JOURNAL_PATH, is_pending, is_rejection
-from kalshi_toolbox.risk.risk_governor import runtime_file
+from kalshi_toolbox.risk.risk_governor import DispatchState, runtime_file
 from kalshi_toolbox.utils.order_evidence import identifier, requested_direction
 from kalshi_toolbox.utils.records import (
     RecordError, append_locked, read_records, replace_records, same_records, writer_lock,
@@ -40,10 +40,12 @@ def _ids(rows: list[dict], key: str) -> set[str]:
 class SubmissionJournal:
     path: Path
     before: list[dict]
+    runtime: tuple[Path, Path]
 
     @classmethod
     def snapshot(cls, custom_path: str | None) -> "SubmissionJournal":
         """Take a strict baseline before any asynchronous balance or position read."""
+        runtime = DispatchState.locations()
         path = runtime_file(DEFAULT_JOURNAL_PATH, custom_path).absolute()
         _check_permissions(path)
         rows = read_records(path)
@@ -60,7 +62,7 @@ class SubmissionJournal:
                 raise SubmissionHold("journal_conflict")
         _ids(rows, "client_order_id")
         _ids(rows, "order_id")
-        return cls(path, rows)
+        return cls(path, rows, runtime)
 
     def reserve(self, pending: dict, *, policy_check: Callable[[], bool] | None = None) -> None:
         """Sync the exact intent before allowing one attempt. A crash leaves a hold."""
@@ -68,6 +70,8 @@ class SubmissionJournal:
         if not is_pending(pending) or coid in _ids(self.before, "client_order_id"):
             raise SubmissionHold("journal_conflict")
         with writer_lock(self.path):
+            if self.runtime != DispatchState.locations():
+                raise SubmissionHold("runtime_changed")
             _check_permissions(self.path)
             if not same_records(read_records(self.path), self.before):
                 raise SubmissionHold("journal_changed")

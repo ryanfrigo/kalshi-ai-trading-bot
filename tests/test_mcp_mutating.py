@@ -234,6 +234,107 @@ async def test_risk_evidence_must_survive_signing(ex, monkeypatch, tmp_path, act
     assert json.loads(line)["status"] == "rejected" and "sensitive stop note" not in line
 
 
+def _relative_runtime(monkeypatch, tmp_path):
+    from kalshi_toolbox.risk import risk_governor
+
+    # The standard fixture makes these absolute. Model relative overrides
+    # only under ex, which first switches into this isolated directory.
+    assert Path.cwd() == tmp_path
+    monkeypatch.setattr(risk_governor, "DEFAULT_STATE_PATH", "data/runtime/risk_governor_state.json")
+    monkeypatch.setattr(risk_governor, "DEFAULT_HALT_FLAG_PATH", "data/runtime/TRADING_HALTED")
+
+
+@pytest.mark.parametrize("action", ["trade", "close"])
+@pytest.mark.parametrize("change", ["working directory", "runtime"])
+async def test_runtime_must_still_match_before_reserving(ex, monkeypatch, tmp_path, action, change):
+    from kalshi_toolbox.agent.submissions import SubmissionJournal
+
+    _relative_runtime(monkeypatch, tmp_path)
+    original = SubmissionJournal.reserve
+    other = tmp_path / "other"
+    other.mkdir()
+
+    def reserve(*args, **kwargs):
+        if change == "working directory":
+            monkeypatch.chdir(other)
+        else:
+            monkeypatch.setenv("KALSHI_RUNTIME_DIR", str(other))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(SubmissionJournal, "reserve", reserve)
+    ex.positions["T-A"] = "5.00"
+    args = {"side": "yes"} if action == "trade" else {}
+    result = await getattr(server, action)(ticker="T-A", count=1, confirm=True, **args)
+    assert not ex.posts and ex.gets_only()
+    assert result == {"ok": False, "reason": "runtime_changed", "journaled": False}
+    assert not (tmp_path / "data/runtime/decision_journal.jsonl").exists()
+    assert not list(other.iterdir())
+
+
+@pytest.mark.parametrize("action", ["trade", "close"])
+async def test_changing_runtime_after_the_reservation_cannot_move_the_gate(ex, monkeypatch, tmp_path, action):
+    original = KalshiClient.place_order
+
+    async def change(self, *args, **kwargs):
+        monkeypatch.setenv("KALSHI_RUNTIME_DIR", str(tmp_path / "other"))
+        return await original(self, *args, **kwargs)
+
+    ex.positions["T-A"] = "5.00"
+    args = {"side": "yes"} if action == "trade" else {}
+    with patch.object(KalshiClient, "place_order", change), pytest.raises(
+        KalshiAPIError, match="^RESERVATION_CHANGED$"
+    ):
+        await getattr(server, action)(ticker="T-A", count=1, confirm=True, **args)
+    assert not ex.posts and ex.gets_only()
+    assert json.loads(_journal_lines()[0])["status"] == "rejected"
+    assert not (tmp_path / "other").exists()
+
+
+async def test_relative_runtime_cannot_move_during_exit_review(ex, monkeypatch, tmp_path):
+    from kalshi_toolbox.utils import exposure
+
+    _relative_runtime(monkeypatch, tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    original = exposure.available_to_sell
+
+    async def available(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        if _IN_PLACE_ORDER.get():
+            monkeypatch.chdir(other)
+        return result
+
+    monkeypatch.setattr(exposure, "available_to_sell", available)
+    ex.positions["T-A"] = "5.00"
+    with pytest.raises(KalshiAPIError, match="^RISK_GATE_UNAVAILABLE$"):
+        await server.close(ticker="T-A", count=1, confirm=True)
+    assert not ex.posts and ex.gets_only()
+    assert not list(other.iterdir())
+
+
+@pytest.mark.parametrize("action", ["trade", "close"])
+async def test_relative_runtime_cannot_move_while_signing(ex, monkeypatch, tmp_path, action):
+    _relative_runtime(monkeypatch, tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+
+    def sign(self, timestamp, method, endpoint):
+        if method == "POST":
+            monkeypatch.chdir(other)
+        return "sig"
+
+    ex.positions["T-A"] = "5.00"
+    args = {"side": "yes"} if action == "trade" else {}
+    with patch.object(KalshiClient, "_sign_request", sign), pytest.raises(
+        KalshiAPIError, match="^RISK_GATE_UNAVAILABLE$"
+    ):
+        await getattr(server, action)(ticker="T-A", count=1, confirm=True, **args)
+    assert not ex.posts and ex.gets_only()
+    original = tmp_path / "data/runtime/decision_journal.jsonl"
+    assert json.loads(original.read_text())["status"] == "rejected"
+    assert not list(other.iterdir())
+
+
 @pytest.mark.parametrize("action", ["trade", "close"])
 @pytest.mark.parametrize("stage", ["governor", "signing"])
 @pytest.mark.parametrize("name", ["daily", "drawdown", "position", "unreadable"])
@@ -360,6 +461,7 @@ async def test_trade_confirm_true_places_exactly_one_gated_order(ex):
     assert "dispatch_state" not in p and "dispatch_state" not in _journal_lines()[0]
     assert "reviewed_limits" not in p and "reviewed_limits" not in _journal_lines()[0]
     assert "guarded_intent" not in p and "guarded_intent" not in _journal_lines()[0]
+    assert "guarded_runtime" not in p and "guarded_runtime" not in _journal_lines()[0]
 
 
 async def test_competing_write_immediately_after_the_baseline_lock_is_not_a_new_approval(ex, monkeypatch):
