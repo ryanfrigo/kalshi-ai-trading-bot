@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import fields
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -45,11 +45,17 @@ def _fields(data: dict, *names: str):
 def _when(raw) -> datetime:
     if not isinstance(raw, str) or not re.fullmatch(
         r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
-        r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})",
+        r"(?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
         raw,
     ):
         raise ValueError("Expected an ISO timestamp with an offset")
-    return datetime.fromisoformat(raw)
+    try:
+        stamp = datetime.fromisoformat(raw)
+        # Preserve the recorded offset, but only admit instants representable in UTC.
+        stamp.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        raise ValueError("Invalid timestamp") from None
+    return stamp
 
 
 def snapshot(data: dict) -> Snapshot:

@@ -98,6 +98,10 @@ def test_unavailable_or_subcent_prices_are_not_silent_drops(tmp_path):
     [
         {"ticker": "../../account"},
         {"captured_at": "2030-03-05"},
+        {"captured_at": "2031-03-01T01:00:00+00:60"},
+        {"close_time": "2031-03-01T02:00:00-03:75"},
+        {"captured_at": "0001-01-01T00:00:00+01:00"},
+        {"close_time": "9999-12-31T23:59:59-01:00"},
         {"close_time": "bad"},
         {"outcome": "yes"},
         {"orderbook_fp": None},
@@ -167,3 +171,16 @@ def test_documented_example_can_be_run_directly(tmp_path):
         400,
     )
     assert "1 trade in 1 event · net 290¢" in result
+
+
+def test_invalid_boundary_offset_cannot_silently_change_the_test_window():
+    stamp = "2030-01-02T05:00:00+00:60"
+    error = invoke("--demo", "--holdout-from", stamp, success=False)
+    assert "timestamp" in error and stamp not in error
+
+
+def test_equivalent_utc_offsets_define_the_same_boundary():
+    def split(stamp):
+        return invoke("--demo", "--holdout-from", stamp, "--json")
+
+    assert split("2030-01-02T05:00:00+05:30") == split("2030-01-01T23:30:00Z")
