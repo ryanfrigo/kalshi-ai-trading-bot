@@ -33,6 +33,7 @@ import aiosqlite
 
 from kalshi_toolbox.risk.risk_governor import OrderStop
 from kalshi_toolbox.utils.account_pages import account_ticker, fetch_all_pages, inventory_units
+from kalshi_toolbox.utils.funding import funding_from_balance
 from kalshi_toolbox.utils.position_sizing import kelly_fraction
 
 logger = logging.getLogger(__name__)
@@ -300,9 +301,9 @@ class SafeCompounder:
         logger.info("=" * 70)
 
         # Get portfolio state
-        bal = await self.client.get_balance()
-        portfolio = bal.get("portfolio_value", 0)
-        cash = bal.get("balance", 0)
+        funds = funding_from_balance(await self.client.get_balance())
+        portfolio = funds.equity - funds.cash
+        cash = funds.cash
 
         print(f"\n💰 Cash: ${cash/100:.2f} | Portfolio: ${portfolio/100:.2f} | "
               f"Total: ${(cash+portfolio)/100:.2f}\n", flush=True)
@@ -311,7 +312,6 @@ class SafeCompounder:
         # mode and its deprecated `side` filter matched other strategies' NO
         # orders; with a working v2 cancel it would wipe the whole account's
         # resting book. This strategy must never cancel orders it didn't place.
-        cancelled = 0
 
         # Step 1: Fetch all markets
         print("\n📡 Step 1: Fetching all active markets...", flush=True)
@@ -343,15 +343,16 @@ class SafeCompounder:
             print(f"    {opp['title']}", flush=True)
 
         # Step 4: Place orders
-        print(f"\nStep 4: Placing maker orders (ask - $0.01)...", flush=True)
+        action = "Previewing" if self.dry_run else "Submitting"
+        print(f"\nStep 4: {action} maker orders (ask - $0.01)...", flush=True)
         stats = await self._place_resting_orders(sorted_opps, portfolio, cash)
 
         elapsed = time.time() - start
         try:
-            bal = await self.client.get_balance()
-        except Exception as e:
-            logger.warning("Final balance read failed after placing orders: %s", e)
-            bal = None
+            final = funding_from_balance(await self.client.get_balance())
+        except Exception:
+            logger.warning("Final balance unavailable. Check the account before another run.")
+            final = None
 
         print(f"\n{'='*70}", flush=True)
         print(f"📊 SAFE COMPOUNDER REPORT", flush=True)
@@ -359,19 +360,20 @@ class SafeCompounder:
         print(f"  Markets scanned:      {len(markets)}", flush=True)
         print(f"  NO candidates:        {len(candidates)}", flush=True)
         print(f"  With edge > ${self.min_edge:.2f}:      {len(opportunities)}", flush=True)
-        print(f"  Orders placed:        {stats['placed']}", flush=True)
-        print(f"  Instantly filled:     {stats['filled']}", flush=True)
+        if self.dry_run:
+            print(f"  Orders planned:       {stats['placed']} (preview only)", flush=True)
+        else:
+            print(f"  Submitted:            {stats['placed']}", flush=True)
+            print("  Reconcile order IDs, fills and fees before counting any profit.", flush=True)
         print(f"  Skipped (existing):   {stats['skipped_existing']}", flush=True)
         print(f"  Errors:               {stats['errors']}", flush=True)
-        print(f"  Capital deployed:     ${stats['total_deployed']/100:.2f}", flush=True)
-        print(f"  Potential profit:     ${stats['total_potential_profit']/100:.2f}", flush=True)
-        print(f"  YES orders cancelled: {cancelled}", flush=True)
-        if bal is None:
+        print(f"  Limit value:          ${stats['total_deployed']/100:.2f} before fees", flush=True)
+        if final is None:
             print("  Cash:                 unavailable (balance read failed)", flush=True)
             print("  Portfolio:            unavailable (balance read failed)", flush=True)
         else:
-            print(f"  Cash:                 ${bal.get('balance', 0)/100:.2f}", flush=True)
-            print(f"  Portfolio:            ${bal.get('portfolio_value', 0)/100:.2f}", flush=True)
+            print(f"  Cash:                 ${final.cash/100:.2f}", flush=True)
+            print(f"  Portfolio:            ${(final.equity-final.cash)/100:.2f}", flush=True)
         print(f"  Elapsed:              {elapsed:.0f}s", flush=True)
         print(f"{'='*70}\n", flush=True)
 
@@ -647,6 +649,7 @@ class SafeCompounder:
         from kalshi_toolbox.clients.kalshi_client import KalshiOrderNotSent, KalshiOrderOutcomeUnknown
 
         stats = {
+            "dry_run": self.dry_run,
             "placed": 0,
             "skipped_existing": 0,
             "skipped_size": 0,
@@ -677,7 +680,7 @@ class SafeCompounder:
             return stats
 
         print(
-            f"\n{'='*70}\nPLACING MAKER ORDERS — Portfolio: ${portfolio/100:.2f} | "
+            f"\n{'='*70}\nMAKER ORDERS — Portfolio: ${portfolio/100:.2f} | "
             f"Cash: ${cash/100:.2f} | {'DRY RUN' if self.dry_run else 'LIVE'}\n"
             f"Max per position: ${portfolio * self.max_position_pct / 100:.2f} ({self.max_position_pct*100:.0f}%)\n"
             f"{'='*70}\n",
@@ -744,22 +747,11 @@ class SafeCompounder:
                 order = r.get("order", {})
                 if r.get("recovered_by_client_order_id") or order.get("recovered_by_client_order_id"):
                     raise KalshiOrderOutcomeUnknown("Recovered order needs fill reconciliation")
-                status = order.get("status", "resting")
                 filled = _to_int_count(order.get("fill_count_fp", order.get("fill_count", 0)))
 
                 if filled > 0:
                     stats["filled"] += filled
-                    print(
-                        f"  🎯 FILLED NO x{filled}/{contracts} @ ${price:.2f} | "
-                        f"edge:${opp['edge']:.2f} +${filled * opp['profit']/100:.2f} | {ticker}",
-                        flush=True,
-                    )
-                else:
-                    print(
-                        f"  ✅ NO x{contracts} @ ${price:.2f} | {status} | "
-                        f"edge:${opp['edge']:.2f} {opp['roi_pct']:.1f}% | {ticker}",
-                        flush=True,
-                    )
+                print(f"  Submitted NO x{contracts} at limit ${price:.2f} | {ticker}", flush=True)
 
                 stats["placed"] += 1
                 stats["total_potential_profit"] += profit

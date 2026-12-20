@@ -448,12 +448,16 @@ def test_run_live_end_to_end_posts_exactly_one_capped_no_buy(tmp_path):
     assert stats["placed"] == 1
 
 
-def test_run_dry_argument_overrides_a_live_constructor_and_posts_nothing(tmp_path):
+def test_run_dry_argument_overrides_a_live_constructor_and_posts_nothing(tmp_path, capsys):
     client, gov = _live_stack(tmp_path)
     with gov:
         stats = asyncio.run(SafeCompounder(client, dry_run=False, min_confidence=0.0).run(dry_run=True))
     assert client.posts == []
     assert stats["placed"] == 1                                  # planned, never sent
+    out = capsys.readouterr().out
+    assert stats["dry_run"] is True and "Orders planned:" in out
+    assert "Capital deployed:" not in out and "Orders placed:" not in out
+    assert "PLACING MAKER ORDERS" not in out and "Instantly filled" not in out
 
 
 def test_run_with_halt_flag_posts_zero_orders(tmp_path):
@@ -465,8 +469,8 @@ def test_run_with_halt_flag_posts_zero_orders(tmp_path):
 
 
 # ---- cli daily: halted / dry -> compounder is constructed dry ---------------------
-def _daily(live, halted):
-    decision = GovernorDecision(halted, ["DAILY_LOSS: x"] if halted else [], 100_000, 100_000, 100_000)
+def _daily(live, halted, *, decision=None, snapshots=None):
+    decision = decision or GovernorDecision(halted, ["DAILY_LOSS: x"] if halted else [], 100_000, 100_000, 100_000)
 
     class Gov:
         def __init__(self, **kw):
@@ -478,12 +482,13 @@ def _daily(live, halted):
     client = MagicMock()
     client.close = AsyncMock()
     compounder = MagicMock()
-    compounder.run = AsyncMock(return_value={})
+    compounder.run = AsyncMock(return_value={"placed": 2, "total_deployed": 1100})
+    snapshots = snapshots or AsyncMock(return_value={"equity_cents": 100_000})
     made = MagicMock(return_value=compounder)
     with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor", Gov), \
          patch("kalshi_toolbox.clients.kalshi_client.KalshiClient", return_value=client), \
          patch("kalshi_toolbox.strategies.safe_compounder.SafeCompounder", made), \
-         patch("kalshi_toolbox.data.collector.snapshot_account", AsyncMock(return_value={"equity_cents": 100_000})), \
+         patch("kalshi_toolbox.data.collector.snapshot_account", snapshots), \
          patch("kalshi_toolbox.utils.logging_setup.setup_logging"):
         cli.cmd_daily(argparse.Namespace(live=live, log_level="INFO"))
     return made.call_args.kwargs["dry_run"]
@@ -497,6 +502,36 @@ def _daily(live, halted):
 ])
 def test_cmd_daily_goes_live_only_when_asked_and_not_halted(live, halted, dry):
     assert _daily(live, halted) is dry
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_daily_halt_is_a_preview_in_output_and_both_snapshots(live, capsys):
+    snapshots = AsyncMock(return_value={"equity_cents": 1025})
+    decision = GovernorDecision(True, ["STATE_CORRUPT"], 1025, 0, 0)
+    assert _daily(live, True, decision=decision, snapshots=snapshots)
+    out = capsys.readouterr().out
+    assert "day P&L unavailable" in out and "drawdown unavailable" in out
+    assert "PREVIEW" in out and "planned=2" in out and "limit value=$11.00" in out
+    assert "deployed=" not in out and "filled=" not in out and "exits still allowed" not in out
+    assert snapshots.await_count == 2
+    for call in snapshots.await_args_list:
+        meta = call.kwargs["meta"]
+        assert meta["live"] is False and meta["requested_live"] is live
+
+
+def test_daily_bad_read_with_prior_state_cannot_show_a_total_loss(capsys):
+    decision = GovernorDecision(True, ["EQUITY_UNREADABLE"], 0, 1200, 1300)
+    assert _daily(False, True, decision=decision)
+    out = capsys.readouterr().out
+    assert "equity unavailable" in out and "day P&L unavailable" in out
+    assert "drawdown unavailable" in out
+
+
+def test_daily_verified_loss_still_shows_in_the_governor_line(capsys):
+    decision = GovernorDecision(True, ["DAILY_LOSS"], 1100, 1200, 1300)
+    assert _daily(True, True, decision=decision)
+    out = capsys.readouterr().out
+    assert "day P&L $-1.00" in out and "drawdown 15.4%" in out
 
 
 # ---- toolbelt.place_guarded_order -------------------------------------------------

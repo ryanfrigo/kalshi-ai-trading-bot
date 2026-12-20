@@ -121,8 +121,8 @@ def position_row_units(row: dict, *, allow_legacy: bool = False) -> int:
     return units
 
 
-def account_ticker(row: dict) -> str:
-    ticker = row.get("ticker")
+def account_ticker(row: dict, key: str = "ticker") -> str:
+    ticker = row.get(key)
     if (not isinstance(ticker, str) or not ticker or not ticker.isprintable()
             or any(c.isspace() for c in ticker)):
         raise ValueError("Invalid account ticker")

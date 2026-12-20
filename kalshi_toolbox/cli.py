@@ -143,7 +143,7 @@ def cmd_daily(args: argparse.Namespace) -> None:
     Unlike ``run`` (an infinite loop), ``daily`` executes a single cycle and
     exits — the right shape for a cron/launchd schedule. The risk governor runs
     FIRST: if the account is down past the daily-loss or drawdown limit (or a
-    manual halt file exists), new buys are skipped (exits still allowed).
+    manual halt file exists), this cycle runs in preview mode.
     """
     from kalshi_toolbox.utils.logging_setup import setup_logging
 
@@ -160,41 +160,49 @@ def cmd_daily(args: argparse.Namespace) -> None:
         try:
             gov = RiskGovernor(kalshi_client=client)
             decision = await gov.check()
+            check = decision.to_dict()
+            trade_live = live and not decision.halted
+            mode = "LIVE" if trade_live else "PREVIEW"
+            run_meta = {"requested_live": live, "live": trade_live, "halted": decision.halted}
+            current = check["current_equity_cents"]
+            pnl = check["daily_pnl_cents"]
+            drawdown = check["drawdown_pct"]
+            equity_text = f"${current/100:.2f}" if current else "unavailable"
+            pnl_text = f"${pnl/100:+.2f}" if pnl is not None else "unavailable"
+            dd_text = f"{drawdown:.1f}%" if drawdown is not None else "unavailable"
 
             print("=" * 60)
-            print(f"  DAILY RUN — {'LIVE' if live else 'DRY-RUN'} — {datetime.now():%Y-%m-%d %H:%M}")
+            print(f"  DAILY RUN — {mode} — {datetime.now():%Y-%m-%d %H:%M}")
             print("=" * 60)
             print(
                 f"  Governor: {'🛑 HALTED' if decision.halted else '✅ OK'} | "
-                f"equity ${decision.current_equity_cents/100:.2f} | "
-                f"day P&L ${decision.daily_pnl_cents/100:+.2f} | "
-                f"dd {decision.drawdown_pct:.1f}%"
+                f"equity {equity_text} | day P&L {pnl_text} | drawdown {dd_text}"
             )
             for r in decision.reasons:
                 print(f"   ! {r}")
 
             await snapshot_account(
                 client, tag="daily_open",
-                meta={"governor": decision.to_dict(), "live": live},
+                meta={**run_meta, "governor": check},
             )
 
-            trade_live = live and not decision.halted
             if decision.halted and live:
-                print("  Governor HALTED — skipping new buys (exits still allowed).")
+                print("  Governor HALTED — preview only. No orders will be sent.")
 
             compounder = SafeCompounder(client=client, dry_run=not trade_live)
             results = await compounder.run()
 
             snap = await snapshot_account(
                 client, tag="daily_close",
-                meta={"results": results, "live": live, "halted": decision.halted},
+                meta={**run_meta, "results": results},
             )
 
+            activity = (f"submitted={results.get('placed', 0)} (reconcile fills separately)"
+                        if trade_live else f"planned={results.get('placed', 0)}")
             print("=" * 60)
             print(
-                f"  RESULT: orders={results.get('placed', 0)} "
-                f"filled={results.get('filled', 0)} "
-                f"deployed=${results.get('total_deployed', 0)/100:.2f} "
+                f"  {mode}: {activity} "
+                f"limit value=${results.get('total_deployed', 0)/100:.2f} "
                 f"errors={results.get('errors', 0)} | "
                 f"equity ${snap['equity_cents']/100:.2f}"
             )
@@ -1091,64 +1099,11 @@ def cmd_status(args: argparse.Namespace) -> None:
 
     async def _status() -> None:
         from kalshi_toolbox.clients.kalshi_client import KalshiClient
-        from kalshi_toolbox.utils.account_pages import fetch_all_pages
+        from kalshi_toolbox.utils.account_report import account_status, status_lines
 
         client = KalshiClient()
         try:
-            # Fetch balance
-            balance_resp = await client.get_balance()
-            balance_cents = balance_resp.get("balance", 0)
-            balance_usd = balance_cents / 100.0
-
-            # Fetch positions — Kalshi API v2 returns event_positions and market_positions
-            portfolio_value_cents = balance_resp.get("portfolio_value", 0)
-            portfolio_value_usd = portfolio_value_cents / 100.0
-
-            # Every page: one page undercounts a large account and looks complete.
-            event_positions = await fetch_all_pages(client.get_positions, "event_positions")
-            active_positions = [
-                p for p in event_positions
-                if float(p.get("event_exposure_dollars", "0")) > 0
-            ]
-
-            # Display
-            print("=" * 56)
-            print("  PORTFOLIO STATUS")
-            print("=" * 56)
-            print(f"  Available Cash:     ${balance_usd:>10,.2f}")
-            print(f"  Position Value:     ${portfolio_value_usd:>10,.2f}")
-            print(f"  Total Portfolio:    ${balance_usd + portfolio_value_usd:>10,.2f}")
-            print(f"  Active Positions:   {len(active_positions):>10}")
-
-            total_exposure = 0.0
-            total_realized_pnl = 0.0
-            total_fees = 0.0
-
-            if active_positions:
-                print()
-                print(f"  {'Event':<30} {'Exposure':>10} {'Cost':>10} {'P&L':>10} {'Fees':>8}")
-                print(f"  {'-'*30} {'-'*10} {'-'*10} {'-'*10} {'-'*8}")
-
-                for pos in active_positions:
-                    ticker = pos.get("event_ticker", "???")
-                    exposure = float(pos.get("event_exposure_dollars", "0"))
-                    cost = float(pos.get("total_cost_dollars", "0"))
-                    pnl = float(pos.get("realized_pnl_dollars", "0"))
-                    fees = float(pos.get("fees_paid_dollars", "0"))
-                    total_exposure += exposure
-                    total_realized_pnl += pnl
-                    total_fees += fees
-                    print(
-                        f"  {ticker:<30} ${exposure:>8.2f} ${cost:>8.2f} "
-                        f"${pnl:>8.2f} ${fees:>6.2f}"
-                    )
-
-                print()
-                print(f"  Total Exposure:     ${total_exposure:>10,.2f}")
-                print(f"  Total Realized P&L: ${total_realized_pnl:>10,.2f}")
-                print(f"  Total Fees Paid:    ${total_fees:>10,.2f}")
-
-            print("=" * 56)
+            print("\n".join(status_lines(await account_status(client))))
         finally:
             await client.close()
 

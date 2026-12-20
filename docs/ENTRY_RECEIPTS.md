@@ -6,6 +6,20 @@ Start with the [offline study](PAPER_STUDY.md). It needs no account. The portfol
 
 Spell out long options on `run`, `daily`, `trade`, `close` and `close-all`. The parser rejects abbreviated confirmations, policy overrides and strategy flags before opening a client. Update any local scripts that used prefixes. The [custom example](../examples/06_custom_bot.py) permits repeated previews only. Run its fictional mode with `python3 -SB -m examples.06_custom_bot --demo 1` from the checkout.
 
+### Read the account summary
+
+CLI and MCP `status` share the same [balance](https://docs.kalshi.com/api-reference/portfolio/get-balance) and [positions](https://docs.kalshi.com/api-reference/portfolio/get-positions) checks. They use the account scope of those requests. Neither tool identifies manual positions. Keep the output private.
+
+The table covers **events with positive exposure**. It excludes events with zero exposure, including any gains or fees on those rows. One event can include several markets. An absent cost, fee or realized result appears as `unavailable` in the CLI and `null` in MCP. A missing fee on one row withholds the fee subtotal. Malformed amounts, duplicate events and incomplete pages stop the summary.
+
+The display preserves supported fractional dollars when the corresponding whole cents agree. For example, $1.0010 in position value can appear alongside a 100¢ governor reading. These tools still require whole cents in the balance reply. Account requests are separate observations and may span changes.
+
+### Distinguish a preview from a submission
+
+The daily summary and its opening and closing records distinguish `requested_live` from the cycle's actual `live` mode. If the governor halts a requested live run, the cycle is a preview. A later stop can also prevent a live cycle from sending anything. Neither flag proves that any order filled.
+
+In the legacy compounder, `dry_run` identifies a preview. For compatibility, `placed` counts plans in a preview, and `total_deployed` is the total face cost at the requested limits before fees. A resting order can fill partially or never fill. The legacy `filled` counter counts whole contracts per response and can miss fractions. Reconcile by order ID before calculating spend, exposure or profit. Do not use the preview as an allocation check.
+
 ## Python and MCP previews
 
 The Python helpers `place_guarded_order` and `close_position` default to `dry=True`. The MCP tools `trade` and `close` default to `confirm=false`. Use literal booleans for confirmation, preview and policy flags. Strings such as `"false"`, numbers and null are invalid. Use JSON integers for contract counts and numbers for limit prices in dollars. A malformed request can raise an MCP validation error or return `ok=false`. Stop on either result.

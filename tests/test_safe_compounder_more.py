@@ -478,11 +478,13 @@ def test_fractional_or_missing_fill_fields_never_overcount_fills():
     assert stats["filled"] == 0 and stats["placed"] == 1
 
 
-def test_instant_partial_fill_is_counted_and_the_full_order_is_still_booked():
+def test_instant_partial_fill_is_counted_and_the_full_order_is_still_booked(capsys):
     client = Exchange(fill={"KXA": 40})
     stats = _place(client, [_opp("KXA")])
     assert stats["filled"] == 40 and stats["placed"] == 1
     assert stats["total_deployed"] == pytest.approx(112 * 89)
+    out = capsys.readouterr().out
+    assert "Submitted NO x112 at limit $0.89" in out and "FILLED NO" not in out
 
 
 def test_v2_fill_count_fp_is_preferred_over_the_v1_fill_count():
@@ -512,6 +514,19 @@ def test_balance_failure_at_start_places_nothing_and_raises():
     assert client.placed == []
 
 
+@pytest.mark.parametrize("bad", [
+    {"balance": True, "portfolio_value": 100}, {"portfolio_value": 100},
+    {"balance": 0, "portfolio_value": 10, "portfolio_value_dollars": "4"},
+])
+def test_invalid_starting_balance_stops_before_scanning(bad):
+    class Partial:
+        async def get_balance(self):
+            return bad
+
+    with pytest.raises(ValueError):
+        _run(_compounder(Partial()).run())
+
+
 def test_run_still_returns_stats_when_the_final_balance_read_fails():
     class Flaky(Exchange):
         calls = 0
@@ -529,13 +544,16 @@ def test_run_still_returns_stats_when_the_final_balance_read_fails():
     assert stats["placed"] == 1
 
 
-def test_failed_final_balance_read_is_reported_as_unavailable(capsys):
+@pytest.mark.parametrize("missing", [True, False])
+def test_failed_final_balance_read_is_reported_as_unavailable(capsys, missing):
     class Flaky(Exchange):
         calls = 0
 
         async def get_balance(self):
             Flaky.calls += 1
             if Flaky.calls > 1:
+                if missing:
+                    return {"balance": 0}
                 raise RuntimeError("503")
             return await super().get_balance()
 

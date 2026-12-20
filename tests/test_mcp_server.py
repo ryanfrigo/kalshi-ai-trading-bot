@@ -173,6 +173,32 @@ async def test_status_raises_on_a_failed_later_page(patched_client):
     patched_client.close.assert_awaited_once()
 
 
+async def test_status_missing_money_is_unknown_and_explicit_zero_is_preserved(patched_client):
+    patched_client.get_balance.return_value = {
+        "balance": 0, "portfolio_value": 100, "portfolio_value_dollars": "1.0010",
+    }
+    row = {**_event_row("E", "0.0011"), "realized_pnl_dollars": "0", "fees_paid_dollars": "-0.0001"}
+    patched_client.get_positions.return_value = {"event_positions": [row], "cursor": ""}
+    out = await server.status()
+    assert out["equity"] == out["portfolio"] == 1.001
+    assert out["active_positions"] == [
+        {"event": "E", "exposure": 0.0011, "cost": None, "realized_pnl": 0.0, "fees": -0.0001},
+    ]
+
+
+@pytest.mark.parametrize("balance, rows", [
+    ({"balance": 100}, []),
+    ({"balance": 100, "portfolio_value": 20}, [_event_row("A"), _event_row("A")]),
+    ({"balance": 100, "portfolio_value": 20}, [_event_row("A", "NaN")]),
+])
+async def test_status_refuses_inconsistent_money_or_ambiguous_events(patched_client, balance, rows):
+    patched_client.get_balance.return_value = balance
+    patched_client.get_positions.return_value = {"event_positions": rows, "cursor": ""}
+    with pytest.raises(ValueError):
+        await server.status()
+    patched_client.close.assert_awaited_once()
+
+
 @pytest.mark.parametrize("reply", [
     {}, {"event_positions": []}, {"event_positions": None, "cursor": ""},
     {"event_positions": [], "cursor": "", "success": False},

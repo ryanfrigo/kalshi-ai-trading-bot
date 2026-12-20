@@ -183,34 +183,11 @@ async def policy() -> Dict[str, Any]:
 @mcp.tool(annotations=_READ_ONLY)
 async def status() -> Dict[str, Any]:
     """Portfolio balance, position value, and active event positions. Read-only.
-    Mirrors ``cli.py status`` as structured JSON."""
+    Mirrors ``cli.py status`` as structured JSON. Missing event costs, realized
+    P&L or fees are null. The list only covers events with positive exposure."""
+    from kalshi_toolbox.utils.account_report import account_status
 
-    from kalshi_toolbox.utils.account_pages import fetch_all_pages
-
-    async def _run(c):
-        bal = await c.get_balance()
-        cash = (bal.get("balance", 0) or 0) / 100.0
-        pv = (bal.get("portfolio_value", 0) or 0) / 100.0
-        positions = await fetch_all_pages(c.get_positions, "event_positions")
-        active = [
-            {
-                "event": p.get("event_ticker"),
-                "exposure": float(p.get("event_exposure_dollars", "0") or 0),
-                "cost": float(p.get("total_cost_dollars", "0") or 0),
-                "realized_pnl": float(p.get("realized_pnl_dollars", "0") or 0),
-                "fees": float(p.get("fees_paid_dollars", "0") or 0),
-            }
-            for p in positions
-            if float(p.get("event_exposure_dollars", "0") or 0) > 0
-        ]
-        return {
-            "cash": round(cash, 2),
-            "portfolio": round(pv, 2),
-            "equity": round(cash + pv, 2),
-            "active_positions": active,
-        }
-
-    return await _with_client(_run)
+    return await _with_client(account_status)
 
 
 @mcp.tool(annotations=_READ_ONLY)

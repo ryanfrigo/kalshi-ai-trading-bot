@@ -144,6 +144,51 @@ def test_status_refuses_a_null_list_even_with_an_end_marker(monkeypatch, capsys)
     assert "Active Positions" not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("balance", [
+    {}, {"balance": True, "portfolio_value": 80}, {"balance": 100.5, "portfolio_value": 0},
+    {"balance": 10, "portfolio_value": 0, "success": False},
+    {"balance": 20, "portfolio_value": 10, "portfolio_value_dollars": "0.1900"},
+])
+def test_status_requires_a_whole_consistent_balance(monkeypatch, capsys, balance):
+    state = _fake_client(monkeypatch, balance=balance)
+    with pytest.raises(SystemExit) as error:
+        cli.cmd_status(NS())
+    assert error.value.code == 1 and state.closed == 1
+    assert "PORTFOLIO STATUS" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("row", [
+    {}, _row(""), _row("BAD\nHEADER"), _row("BAD", "-1"), _row("BAD", "1e4"),
+    _row("BAD", "NaN"), _row("BAD", False), _row("BAD", "0.1234567"),
+    {**_row("BAD"), "realized_pnl_dollars": "inf"},
+    {**_row("BAD"), "total_cost_dollars": "-1"},
+    {**_row("BAD"), "fees_paid_dollars": None}, _row("FIRST", "0"),
+])
+def test_status_never_prints_partial_totals(monkeypatch, capsys, row):
+    _paged_client(monkeypatch, {
+        None: {"event_positions": [_row("FIRST")], "cursor": "another"},
+        "another": {"event_positions": [row], "cursor": ""},
+    })
+    with pytest.raises(SystemExit) as error:
+        cli.cmd_status(NS())
+    assert error.value.code == 1
+    text = capsys.readouterr().out
+    assert "PORTFOLIO STATUS" not in text and "FIRST" not in text and "BAD" not in text
+
+
+def test_status_separates_active_event_subtotals_and_unknown_cells(monkeypatch, capsys):
+    _fake_client(monkeypatch, positions={"cursor": "", "event_positions": [
+        {**_row("A", "1.0040"), "realized_pnl_dollars": "-0.0012", "fees_paid_dollars": "0"},
+        {**_row("B", "0.0011"), "fees_paid_dollars": "0.000001"},
+        {**_row("C", "0"), "realized_pnl_dollars": "4000.25"},
+    ]})
+    cli.cmd_status(NS())
+    text = capsys.readouterr().out
+    assert "Active events only" in text and "4000.25" not in text
+    assert "1.0051" in text and "-0.0012" in text and "0.000001" in text
+    assert "Total Realized P&L: unavailable" in text
+
+
 # --- history --------------------------------------------------------------------------
 
 TRADE_LOGS = """CREATE TABLE trade_logs (id INTEGER PRIMARY KEY, market_id TEXT, side TEXT,

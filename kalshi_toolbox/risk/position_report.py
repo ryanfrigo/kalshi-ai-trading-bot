@@ -12,9 +12,9 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
-import re
 
 from kalshi_toolbox.utils.account_pages import fetch_all_pages, inventory_units
+from kalshi_toolbox.utils.account_report import dollars as _amount, json_number as _number
 from kalshi_toolbox.utils.market_evidence import exit_bids, market_for_ticker
 
 
@@ -23,29 +23,11 @@ def family_of(ticker: str) -> str:
     return ticker.split("-", 1)[0] or "other"
 
 
-def _amount(value) -> Decimal:
-    """Nonnegative dollars, including up to six places for quantity × price."""
-    if type(value) not in (str, int, float, Decimal):
-        raise ValueError("Invalid dollar amount")
-    text = format(Decimal(str(value)), "f") if type(value) is float else str(value)
-    if not re.fullmatch(r"(?:[0-9]{1,13}(?:\.[0-9]{1,6})?|\.[0-9]{1,6})", text):
-        raise ValueError("Invalid dollar amount")
-    return Decimal(text)
-
-
 def _equity(value) -> Decimal:
     amount = _amount(value)
     if not amount:
         raise ValueError("Expected positive equity")
     return amount
-
-
-def _number(amount: Decimal) -> float:
-    # Keep JSON compatible without silently changing a large high-precision total.
-    result = float(amount)
-    if Decimal(str(result)) != amount:
-        raise ValueError("Dollar total exceeds supported precision")
-    return result
 
 
 def _mark(reply: dict, ticker: str, side: str) -> tuple[Decimal | None, str]:
