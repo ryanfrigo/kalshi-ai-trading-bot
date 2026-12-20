@@ -263,7 +263,7 @@ async def test_stale_yesterday_tracker_resets(make, sleeps):
 async def test_unwritable_budget_dir_does_not_raise_into_the_caller(make, sleeps, monkeypatch):
     # decide.py / strategies call get_completion without a try for budget-store errors.
     c = make({SONNET: [resp()]})
-    monkeypatch.setattr(orc.os, "makedirs", lambda *a, **k: (_ for _ in ()).throw(PermissionError("ro")))
+    monkeypatch.setattr("os.makedirs", lambda *a, **k: (_ for _ in ()).throw(PermissionError("ro")))
     try:
         out = await c.get_completion("hi")
     except PermissionError:

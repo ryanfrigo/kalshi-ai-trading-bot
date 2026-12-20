@@ -33,3 +33,4 @@ class DailyUsageTracker:
     daily_limit: float = 10.0  # Default $10/day (override via DAILY_AI_COST_LIMIT env var)
     is_exhausted: bool = False
     last_exhausted_time: Optional[datetime] = None
+    unavailable: bool = False

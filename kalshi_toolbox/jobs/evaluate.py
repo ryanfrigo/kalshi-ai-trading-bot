@@ -4,11 +4,11 @@ Enhanced evaluation system with cost monitoring and trading performance analysis
 
 import asyncio
 import aiosqlite
-import os
-import pickle
+from pathlib import Path
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
+from kalshi_toolbox.clients.usage_record import parse_usage, usage_bytes
 from kalshi_toolbox.utils.database import DatabaseManager
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
@@ -21,21 +21,19 @@ def _read_xai_tracker_from_pickle() -> Optional[dict]:
     Returns a plain dict with keys: date, total_cost, request_count,
     daily_limit, is_exhausted — or None if the file is missing/unreadable.
     """
-    usage_file = "logs/daily_ai_usage.pkl"
     try:
-        if os.path.exists(usage_file):
-            with open(usage_file, "rb") as f:
-                tracker = pickle.load(f)
-            today = datetime.now().strftime("%Y-%m-%d")
-            if getattr(tracker, "date", None) == today:
+        data = usage_bytes(Path("logs/daily_ai_usage.pkl"))
+        if data is not None:
+            tracker = parse_usage(data, monitoring=True)
+            if tracker.date == datetime.now().date().isoformat():
                 return {
                     "date": tracker.date,
-                    "total_cost": getattr(tracker, "total_cost", 0.0),
-                    "request_count": getattr(tracker, "request_count", 0),
-                    "daily_limit": getattr(tracker, "daily_limit", 50.0),
-                    "is_exhausted": getattr(tracker, "is_exhausted", False),
+                    "total_cost": tracker.total_cost,
+                    "request_count": tracker.request_count,
+                    "daily_limit": tracker.daily_limit,
+                    "is_exhausted": tracker.is_exhausted,
                 }
-    except Exception:
+    except (OSError, ValueError):
         pass
     return None
 

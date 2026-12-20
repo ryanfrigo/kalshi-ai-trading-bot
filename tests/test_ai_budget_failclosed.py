@@ -1,5 +1,7 @@
 """AI spend cap fails closed. Fully offline: no network, no LLM calls."""
 import asyncio
+import builtins
+import os
 import pickle
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
@@ -211,6 +213,29 @@ async def test_new_day_clears_yesterdays_spend_under_a_lower_limit(client, monke
     _store(client, date=YESTERDAY, total_cost=30.0, is_exhausted=True)
     assert await client._check_daily_limits() is True
     assert client.daily_tracker.total_cost == 0.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing", [False, True])
+async def test_readable_directory_cannot_grant_a_budget_without_writes(
+    client, monkeypatch, tmp_path, existing
+):
+    if existing:
+        _store(client, total_cost=1.25, request_count=2)
+    path = tmp_path / "usage.pkl"
+    before = path.read_bytes() if existing else None
+    real_open = builtins.open
+
+    def read_only(name, mode="r", **kwargs):
+        if isinstance(name, (str, os.PathLike)) and os.path.abspath(name) == str(path):
+            if set(mode).intersection("wax+"):
+                raise PermissionError("read-only budget")
+        return real_open(name, mode, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", read_only)
+    for meter in (client, _make(type(client), tmp_path)):
+        assert await meter._check_daily_limits() is False
+    assert (path.read_bytes() if path.exists() else None) == before
 
 
 @pytest.mark.asyncio

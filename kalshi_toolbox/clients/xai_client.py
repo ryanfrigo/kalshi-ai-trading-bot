@@ -13,14 +13,10 @@ This file holds:
 """
 
 import asyncio
-import math
-import os
-import pickle
-import time
-from dataclasses import dataclass
-from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, Optional
 
+from kalshi_toolbox.clients.budget import DailyBudget, add_cost, serialized
+from kalshi_toolbox.clients.usage_record import amount
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin
 
@@ -38,7 +34,7 @@ from kalshi_toolbox.clients.llm_types import TradingDecision, DailyUsageTracker 
 # XAIClient — cost-tracking wrapper (delegates completions to OpenRouter)
 # ---------------------------------------------------------------------------
 
-class XAIClient(TradingLoggerMixin):
+class XAIClient(DailyBudget, TradingLoggerMixin):
     """
     Compatibility shim that replaces the old xAI SDK client.
 
@@ -63,6 +59,8 @@ class XAIClient(TradingLoggerMixin):
         self.request_count = 0
 
         # Daily usage tracking (persisted to disk)
+        self._usage_lock = asyncio.Lock()
+        self._budget_write_failed = False
         self.usage_file = "logs/daily_ai_usage.pkl"
         self.daily_tracker = self._load_daily_tracker()
 
@@ -81,130 +79,6 @@ class XAIClient(TradingLoggerMixin):
     # Daily cost tracking
     # ------------------------------------------------------------------
 
-    def _load_daily_tracker(self) -> DailyUsageTracker:
-        """Load or create daily usage tracker."""
-        today = datetime.now().strftime("%Y-%m-%d")
-        daily_limit = getattr(settings.trading, "daily_ai_cost_limit", 10.0)
-        try:
-            os.makedirs("logs", exist_ok=True)
-        except OSError as exc:
-            # Fail closed: without the budget file the daily cap can't bind.
-            self.logger.error(
-                f"Budget dir unusable ({exc}); treating today's AI budget as exhausted"
-            )
-            return DailyUsageTracker(
-                date=today,
-                daily_limit=daily_limit,
-                total_cost=daily_limit,
-                is_exhausted=True,
-                last_exhausted_time=datetime.now(),
-            )
-
-        if not os.path.exists(self.usage_file):
-            return DailyUsageTracker(date=today, daily_limit=daily_limit)
-
-        try:
-            with open(self.usage_file, "rb") as f:
-                tracker = pickle.load(f)
-            if not isinstance(tracker, DailyUsageTracker):
-                raise TypeError(f"unexpected type {type(tracker).__name__}")
-        except Exception as e:
-            # Fail closed: a reset to $0 here would silently void the daily cap.
-            self.logger.error(
-                f"Failed to load daily tracker ({e}); treating today's AI budget as exhausted"
-            )
-            tracker = DailyUsageTracker(
-                date=today,
-                daily_limit=daily_limit,
-                # cost at the limit so the un-exhaust sync can't clear this later
-                total_cost=daily_limit,
-                is_exhausted=True,
-                last_exhausted_time=datetime.now(),
-            )
-            # Persist so any other process/client instance also refuses.
-            try:
-                with open(self.usage_file, "wb") as f:
-                    pickle.dump(tracker, f)
-            except Exception as save_exc:
-                self.logger.error(f"Failed to persist exhausted tracker: {save_exc}")
-            return tracker
-
-        if tracker.date != today:
-            return DailyUsageTracker(date=today, daily_limit=daily_limit)
-        tracker.daily_limit = daily_limit
-        if tracker.is_exhausted and tracker.total_cost < daily_limit:
-            tracker.is_exhausted = False
-        return tracker
-
-    def _save_daily_tracker(self):
-        """Save daily usage tracker to disk."""
-        try:
-            os.makedirs("logs", exist_ok=True)
-            with open(self.usage_file, "wb") as f:
-                pickle.dump(self.daily_tracker, f)
-        except Exception as e:
-            self.logger.error(f"Failed to save daily tracker: {e}")
-
-    def _update_daily_cost(self, cost: float):
-        """Update daily cost tracking."""
-        self.daily_tracker.total_cost += cost
-        self.daily_tracker.request_count += 1
-        self._save_daily_tracker()
-
-        if self.daily_tracker.total_cost >= self.daily_tracker.daily_limit:
-            self.daily_tracker.is_exhausted = True
-            self.daily_tracker.last_exhausted_time = datetime.now()
-            self._save_daily_tracker()
-            self.logger.warning(
-                "Daily AI cost limit reached — trading paused until tomorrow.",
-                daily_cost=self.daily_tracker.total_cost,
-                daily_limit=self.daily_tracker.daily_limit,
-                requests_today=self.daily_tracker.request_count,
-            )
-
-    async def _check_daily_limits(self) -> bool:
-        """
-        Returns True if we can proceed, False if daily limit reached.
-        Called by bot before each trading cycle.
-        """
-        self.daily_tracker = self._load_daily_tracker()
-
-        # The flag alone is not enough: a limit lowered below today's spend, or a crash
-        # between the two saves in _update_daily_cost, leaves spend at the cap and the flag unset.
-        # NaN compares false against everything, and float() takes "nan" and "inf" from
-        # DAILY_AI_COST_LIMIT, so only spend below a finite limit leaves the cap open.
-        limit = self.daily_tracker.daily_limit
-        if not self.daily_tracker.is_exhausted and not (
-            math.isfinite(limit) and self.daily_tracker.total_cost < limit
-        ):
-            self.daily_tracker.is_exhausted = True
-            self.daily_tracker.last_exhausted_time = datetime.now()
-            self._save_daily_tracker()
-
-        if self.daily_tracker.is_exhausted:
-            now = datetime.now()
-            if self.daily_tracker.date != now.strftime("%Y-%m-%d"):
-                self.daily_tracker = DailyUsageTracker(
-                    date=now.strftime("%Y-%m-%d"),
-                    daily_limit=self.daily_tracker.daily_limit,
-                )
-                self._save_daily_tracker()
-                self.logger.info("New day — daily AI limits reset")
-                return True
-
-            self.logger.info(
-                "Daily AI limit reached — request skipped",
-                daily_cost=self.daily_tracker.total_cost,
-                daily_limit=self.daily_tracker.daily_limit,
-            )
-            return False
-
-        return True
-
-    # ------------------------------------------------------------------
-    # OpenRouter delegation
-    # ------------------------------------------------------------------
-
     def _get_openrouter_client(self):
         """Lazy-init OpenRouter client."""
         if self._openrouter_client is None:
@@ -216,6 +90,36 @@ class XAIClient(TradingLoggerMixin):
                 self.logger.error(f"Failed to init OpenRouter client: {e}")
         return self._openrouter_client
 
+    async def _delegate(self, client, method, **kwargs):
+        """One invocation can produce several charged attempts and no usable answer."""
+        before = client.total_cost
+        start_count = getattr(client, "request_count", None)
+        answer = None
+        try:
+            answer = await method(**kwargs)
+        except Exception:
+            self.logger.error("The delegated model request failed.")
+        finally:
+            after = client.total_cost
+            end_count = getattr(client, "request_count", None)
+            if not amount(before) or not amount(after) or after < before:
+                self._budget_write_failed = True
+            else:
+                charge = add_cost(after, -before)
+                count = (
+                    end_count - start_count
+                    if type(start_count) is int and type(end_count) is int
+                    else int(answer is not None or charge > 0)
+                )
+                if count < 0 or (count == 0 and charge > 0):
+                    self._budget_write_failed = True
+                elif count:
+                    self.request_count += count
+                    self.total_cost = add_cost(self.total_cost, charge)
+                    self._update_daily_cost(charge, requests=count)
+        return None if self._budget_write_failed else answer
+
+    @serialized
     async def get_completion(
         self,
         prompt: str,
@@ -237,31 +141,19 @@ class XAIClient(TradingLoggerMixin):
         if client is None:
             return None
 
-        spent_before = client.total_cost
-        try:
-            result = await client.get_completion(
-                prompt=prompt,
-                model=self.primary_model,
-                max_tokens=max_tokens or self.max_tokens,
-                temperature=temperature if temperature is not None else self.temperature,
-                strategy=strategy,
-                query_type=query_type,
-                market_id=market_id,
-            )
+        return await self._delegate(
+            client,
+            client.get_completion,
+            prompt=prompt,
+            model=self.primary_model,
+            max_tokens=max_tokens or self.max_tokens,
+            temperature=temperature if temperature is not None else self.temperature,
+            strategy=strategy,
+            query_type=query_type,
+            market_id=market_id,
+        )
 
-            # Mirror cost into our daily tracker
-            if result is not None:
-                cost = client.total_cost - spent_before  # real spend OpenRouterClient booked
-                self.total_cost += cost
-                self.request_count += 1
-                self._update_daily_cost(cost)
-
-            return result
-
-        except Exception as e:
-            self.logger.error(f"XAIClient.get_completion failed: {e}")
-            return None
-
+    @serialized
     async def get_trading_decision(
         self,
         market_data: Dict,
@@ -276,26 +168,14 @@ class XAIClient(TradingLoggerMixin):
         if client is None:
             return None
 
-        spent_before = client.total_cost
-        try:
-            decision = await client.get_trading_decision(
-                market_data=market_data,
-                portfolio_data=portfolio_data,
-                news_summary=news_summary,
-                model=self.primary_model,
-            )
-
-            if decision is not None:
-                cost = client.total_cost - spent_before  # real spend OpenRouterClient booked
-                self.total_cost += cost
-                self.request_count += 1
-                self._update_daily_cost(cost)
-
-            return decision
-
-        except Exception as e:
-            self.logger.error(f"XAIClient.get_trading_decision failed: {e}")
-            return None
+        return await self._delegate(
+            client,
+            client.get_trading_decision,
+            market_data=market_data,
+            portfolio_data=portfolio_data,
+            news_summary=news_summary,
+            model=self.primary_model,
+        )
 
     async def search(self, query: str, max_length: int = 300) -> str:
         """

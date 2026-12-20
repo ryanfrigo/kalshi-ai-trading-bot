@@ -7,18 +7,18 @@ Gemini, DeepSeek, and other frontier models for market analysis.
 import asyncio
 import json
 import math
-import os
-import pickle
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from json_repair import repair_json
 from openai import AsyncOpenAI
 
 from kalshi_toolbox.clients.llm_types import TradingDecision, DailyUsageTracker
+from kalshi_toolbox.clients.budget import DailyBudget, Reservation, serialized
+from kalshi_toolbox.clients.usage_record import amount
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin, log_error_with_context
 
@@ -99,7 +99,7 @@ class ModelCostTracker:
 # OpenRouterClient
 # ---------------------------------------------------------------------------
 
-class OpenRouterClient(TradingLoggerMixin):
+class OpenRouterClient(DailyBudget, TradingLoggerMixin):
     """
     Async client that accesses multiple frontier models through OpenRouter.
 
@@ -153,6 +153,8 @@ class OpenRouterClient(TradingLoggerMixin):
         self.request_count: int = 0
 
         # Daily usage tracker (same pattern as XAIClient)
+        self._usage_lock = asyncio.Lock()
+        self._budget_write_failed = False
         self.usage_file = "logs/daily_openrouter_usage.pkl"
         self._db_cost_tasks: set = set()
         self.daily_tracker: DailyUsageTracker = self._load_daily_tracker()
@@ -167,94 +169,13 @@ class OpenRouterClient(TradingLoggerMixin):
         )
 
     # ------------------------------------------------------------------
-    # Daily usage persistence (mirrors XAIClient)
+    # Mirror gateway charges to the database once
     # ------------------------------------------------------------------
 
-    def _load_daily_tracker(self) -> DailyUsageTracker:
-        """Load or create a daily usage tracker from disk."""
-        today = datetime.now().strftime("%Y-%m-%d")
-        daily_limit = getattr(settings.trading, "daily_ai_cost_limit", 50.0)
-        try:
-            os.makedirs("logs", exist_ok=True)
-        except OSError as exc:
-            # Fail closed: without the budget file the daily cap can't bind.
-            self.logger.error(
-                f"Budget dir unusable ({exc}); treating today's AI budget as exhausted"
-            )
-            return DailyUsageTracker(
-                date=today,
-                daily_limit=daily_limit,
-                total_cost=daily_limit,
-                is_exhausted=True,
-                last_exhausted_time=datetime.now(),
-            )
-
-        if not os.path.exists(self.usage_file):
-            return DailyUsageTracker(date=today, daily_limit=daily_limit)
-
-        try:
-            with open(self.usage_file, "rb") as fh:
-                tracker = pickle.load(fh)
-            if not isinstance(tracker, DailyUsageTracker):
-                raise TypeError(f"unexpected type {type(tracker).__name__}")
-        except Exception as exc:
-            # Fail closed: a reset to $0 here would silently void the daily cap.
-            self.logger.error(
-                f"Failed to load daily tracker ({exc}); treating today's AI budget as exhausted"
-            )
-            tracker = DailyUsageTracker(
-                date=today,
-                daily_limit=daily_limit,
-                # cost at the limit so the un-exhaust sync can't clear this later
-                total_cost=daily_limit,
-                is_exhausted=True,
-                last_exhausted_time=datetime.now(),
-            )
-            # Persist so any other process/client instance also refuses.
-            try:
-                with open(self.usage_file, "wb") as fh:
-                    pickle.dump(tracker, fh)
-            except Exception as save_exc:
-                self.logger.error(f"Failed to persist exhausted tracker: {save_exc}")
-            return tracker
-
-        if tracker.date != today:
-            return DailyUsageTracker(date=today, daily_limit=daily_limit)
-        # Always sync daily_limit from settings (user may have changed it)
-        if tracker.daily_limit != daily_limit:
-            tracker.daily_limit = daily_limit
-            # Un-exhaust if new limit is higher than current cost
-            if tracker.is_exhausted and tracker.total_cost < daily_limit:
-                tracker.is_exhausted = False
-        return tracker
-
-    def _save_daily_tracker(self) -> None:
-        """Persist the daily tracker to disk."""
-        try:
-            os.makedirs("logs", exist_ok=True)
-            with open(self.usage_file, "wb") as fh:
-                pickle.dump(self.daily_tracker, fh)
-        except Exception as exc:
-            self.logger.error(f"Failed to save daily tracker: {exc}")
-
-    def _update_daily_cost(self, cost: float) -> None:
-        """Add *cost* to the daily tracker and check the limit."""
-        self.daily_tracker.total_cost += cost
-        self.daily_tracker.request_count += 1
-        self._save_daily_tracker()
-
-        if self.daily_tracker.total_cost >= self.daily_tracker.daily_limit:
-            self.daily_tracker.is_exhausted = True
-            self.daily_tracker.last_exhausted_time = datetime.now()
-            self._save_daily_tracker()
-            self.logger.warning(
-                "Daily OpenRouter cost limit reached",
-                daily_cost=self.daily_tracker.total_cost,
-                daily_limit=self.daily_tracker.daily_limit,
-                requests_today=self.daily_tracker.request_count,
-            )
-
-        self._record_db_cost(cost)
+    def _update_daily_cost(self, cost: float, *, hold: Reservation | None = None) -> None:
+        super()._update_daily_cost(cost, hold=hold)
+        if amount(cost):
+            self._record_db_cost(cost)
 
     def _record_db_cost(self, cost: float) -> None:
         """Best-effort mirror of *cost* into the DB so decide.py's budget check binds."""
@@ -282,50 +203,6 @@ class OpenRouterClient(TradingLoggerMixin):
             await self.db_manager.upsert_daily_cost(cost)
         except Exception as exc:
             self.logger.error(f"Failed to record daily cost in DB: {exc}")
-
-    async def _check_daily_limits(self) -> bool:
-        """Return True if we are within the daily spending limit."""
-        self.daily_tracker = self._load_daily_tracker()
-
-        # The flag alone is not enough: a limit lowered below today's spend, or a crash
-        # between the two saves in _update_daily_cost, leaves spend at the cap and the flag unset.
-        # NaN compares false against everything, and float() takes "nan" and "inf" from
-        # DAILY_AI_COST_LIMIT, so only spend below a finite limit leaves the cap open.
-        limit = self.daily_tracker.daily_limit
-        if not self.daily_tracker.is_exhausted and not (
-            math.isfinite(limit) and self.daily_tracker.total_cost < limit
-        ):
-            self.daily_tracker.is_exhausted = True
-            self.daily_tracker.last_exhausted_time = datetime.now()
-            self._save_daily_tracker()
-
-        if self.daily_tracker.is_exhausted:
-            now = datetime.now()
-            if self.daily_tracker.date != now.strftime("%Y-%m-%d"):
-                # New day -- reset
-                self.daily_tracker = DailyUsageTracker(
-                    date=now.strftime("%Y-%m-%d"),
-                    daily_limit=self.daily_tracker.daily_limit,
-                )
-                self._save_daily_tracker()
-                self.logger.info(
-                    "New day -- OpenRouter daily limits reset",
-                    daily_limit=self.daily_tracker.daily_limit,
-                )
-                return True
-
-            self.logger.info(
-                "OpenRouter daily limit reached -- request skipped",
-                daily_cost=self.daily_tracker.total_cost,
-                daily_limit=self.daily_tracker.daily_limit,
-            )
-            return False
-
-        return True
-
-    # ------------------------------------------------------------------
-    # Cost calculation
-    # ------------------------------------------------------------------
 
     def _calculate_cost(
         self, model: str, input_tokens: int, output_tokens: int
@@ -556,6 +433,7 @@ class OpenRouterClient(TradingLoggerMixin):
     # Public API: get_completion
     # ------------------------------------------------------------------
 
+    @serialized
     async def get_completion(
         self,
         prompt: str,
@@ -626,6 +504,7 @@ class OpenRouterClient(TradingLoggerMixin):
     # Public API: get_trading_decision
     # ------------------------------------------------------------------
 
+    @serialized
     async def get_trading_decision(
         self,
         market_data: Dict[str, Any],

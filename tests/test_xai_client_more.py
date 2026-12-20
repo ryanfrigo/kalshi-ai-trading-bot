@@ -197,7 +197,7 @@ async def test_unreadable_budget_file_fails_closed(make, payload):
 async def test_unwritable_budget_dir_fails_closed_without_raising(make, monkeypatch):
     d = FakeOR()
     c = make(d, limit=4.0)
-    monkeypatch.setattr(xc.os, "makedirs", lambda *a, **k: (_ for _ in ()).throw(PermissionError("ro")))
+    monkeypatch.setattr("os.makedirs", lambda *a, **k: (_ for _ in ()).throw(PermissionError("ro")))
     assert await c.get_completion("p") is None
     assert await c.get_trading_decision({}, {}) is None
     assert d.calls == []
@@ -264,18 +264,17 @@ async def test_request_counter_counts_successes_only(make):
     assert c.request_count == 1 and c.daily_tracker.request_count == 1
 
 
-@pytest.mark.xfail(strict=True, reason="xai_client.py:96 default daily limit is 10.0 here but "
-                   "openrouter_client.py:171 defaults to 50.0 when settings lacks the field; the two "
-                   "trackers (separate pickle files) enforce different caps, 5x apart")
 def test_both_clients_default_to_the_same_daily_limit(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    with patch.object(xc, "settings", SimpleNamespace(trading=SimpleNamespace(
+    with patch("kalshi_toolbox.clients.budget.settings", SimpleNamespace(trading=SimpleNamespace())), \
+         patch.object(xc, "settings", SimpleNamespace(trading=SimpleNamespace(
             primary_model="m", fallback_model="f", ai_temperature=0, ai_max_tokens=1))), \
          patch("kalshi_toolbox.clients.openrouter_client.settings", SimpleNamespace(
             trading=SimpleNamespace(ai_temperature=0, ai_max_tokens=1),
             api=SimpleNamespace(openrouter_api_key=DUMMY_KEY, openrouter_base_url="https://x.invalid"))):
         assert XAIClient()._load_daily_tracker().daily_limit == \
-            OpenRouterClient(api_key=DUMMY_KEY)._load_daily_tracker().daily_limit
+            OpenRouterClient(api_key=DUMMY_KEY)._load_daily_tracker().daily_limit == 0
+        assert XAIClient()._load_daily_tracker().is_exhausted
 
 
 # --------------------------------------------------------------------------- what decide.py receives
