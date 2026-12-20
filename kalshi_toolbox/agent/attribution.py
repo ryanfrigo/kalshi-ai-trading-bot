@@ -9,12 +9,15 @@ from pathlib import Path
 from typing import NamedTuple
 
 from kalshi_toolbox.agent.journal import compatible_with_account, is_rejection
-from kalshi_toolbox.utils.balances import exact_amounts, fixed_count
+from kalshi_toolbox.agent.order_terms import verify_saved_terms
+from kalshi_toolbox.utils.balances import exact_amounts, fixed_count, require_whole_alias
 from kalshi_toolbox.utils.order_evidence import (
     direction as _direction,
     identifier as _identifier,
     requested_direction as _legacy,
     require_primary_subaccount as _primary,
+    terminal_snapshot,
+    verify_quantity,
 )
 from kalshi_toolbox.utils.pagination import fetch_all_pages
 from kalshi_toolbox.utils.records import read_records
@@ -43,6 +46,7 @@ class _Fill(NamedTuple):
     exchange: int | None
     direction: str
     quantity: Decimal
+    request: str | None
 
 
 def _fill(row: dict) -> _Fill:
@@ -50,33 +54,67 @@ def _fill(row: dict) -> _Fill:
     ticker = _identifier(row.get("ticker", row.get("market_ticker")))
     exchange = row.get("exchange_index")
     qty = fixed_count(row["count_fp"])
+    require_whole_alias(row, "count", qty, 1)
+    request = _identifier(row["client_order_id"]) if "client_order_id" in row else None
     if (
         row.get("market_ticker", ticker) != ticker
         or qty <= 0
-        or exchange is not None
-        and (type(exchange) is not int or exchange < 0)
+        or ("exchange_index" in row and (type(exchange) is not int or exchange < 0))
     ):
         raise ValueError("invalid fill")
-    return _Fill(_identifier(row["order_id"]), ticker, exchange, _direction(row), qty)
+    return _Fill(_identifier(row["order_id"]), ticker, exchange, _direction(row), qty, request)
+
+
+def _check_receipt(row: dict, quantity: Decimal, requested: Decimal) -> None:
+    """Recheck any stored receipt. A partial observation alone needs no terminal order."""
+    if "terminal_receipt" not in row:
+        if "order_type" in row and (
+            "client_order_id" not in row
+            or "requested_price" in row
+            or "original_count" in row
+        ):
+            raise ValueError("incomplete guarded request")
+        return
+    verify_saved_terms(row)
+    if "order_type" not in row:
+        # Older snapshots store normalized amounts without the request binding.
+        receipt = row["terminal_receipt"]
+        if not isinstance(receipt, dict) or terminal_snapshot(receipt) != receipt:
+            raise ValueError("invalid saved receipt")
+        if verify_quantity(receipt, requested) != quantity:
+            raise ValueError("inconsistent saved quantity")
 
 
 @exact_amounts()
 def _classify(parts: list[_Fill], decisions: list[dict], manual: bool) -> str:
     first = parts[0]
-    if len({(p.ticker, p.exchange, p.direction) for p in parts}) != 1 or len(decisions) > 1:
+    requests = {p.request for p in parts if p.request is not None}
+    if (
+        len({(p.ticker, p.exchange, p.direction) for p in parts}) != 1
+        or len(decisions) > 1
+        or len(requests) > 1
+    ):
         return "conflict"
     if not decisions:
         return "manual_confirmed" if manual else "unassigned"
     row = decisions[0]
     if not compatible_with_account(row):
         return "conflict"
-    if manual or row.get("voided", False) is not False or row.get("status") == "pending":
+    if (
+        manual
+        or row.get("voided", False) is not False
+        or row.get("status") in ("pending", "rejected")
+        or row.get("order_outcome") in ("outcome_unknown", "rejected")
+        or (requests and row.get("client_order_id") not in requests)
+        or ("order_type" in row and first.exchange not in (None, 0))
+    ):
         return "conflict"
     # The journal stores requested or reconciled size. A window may contain
     # only a subset of an order's fills. Never infer the remainder.
     try:
         quantity = fixed_count(str(row["count"]))
         requested = fixed_count(str(row.get("original_count", row["count"])))
+        _check_receipt(row, quantity, requested)
         if (
             first.ticker == row["ticker"]
             and first.direction == _legacy(row)
@@ -86,7 +124,7 @@ def _classify(parts: list[_Fill], decisions: list[dict], manual: bool) -> str:
             and sum(p.quantity for p in parts) <= quantity <= requested
         ):
             return "journal_linked"
-    except (KeyError, ValueError):
+    except (KeyError, ValueError, TypeError, ArithmeticError, OSError):
         pass
     return "conflict"
 
@@ -97,16 +135,25 @@ def review_sources(
     """Compare exact order IDs. Never return IDs, market names, cash, rates or text."""
     flags = set()
     decisions = defaultdict(list)
-    requests = Counter(_identifier(r["client_order_id"]) for r in journal if "client_order_id" in r)
+    # A request ID can disprove an order link but can never supply a missing one.
+    claims = defaultdict(set)
     for row in journal:
         _primary(row)
+        oid = row.get("order_id")
+        if oid is not None and oid != "":
+            oid = _identifier(oid)
+        if "client_order_id" in row:
+            claims[_identifier(row["client_order_id"])].add(oid)
         if is_rejection(row):
             continue
-        oid = row.get("order_id")
-        if oid is None or oid == "" or row.get("status") == "pending":
+        if (
+            not oid
+            or row.get("status") in ("pending", "rejected")
+            or row.get("order_outcome") in ("outcome_unknown", "rejected")
+        ):
             flags.add("journal_gap")
-        if oid is not None and oid != "":
-            decisions[_identifier(oid)].append(row)
+        if oid:
+            decisions[oid].append(row)
     owner = set()
     for row in manual:
         if set(row) != {"order_id"}:
@@ -123,7 +170,10 @@ def review_sources(
             continue
         seen[fid] = fill
         orders[fill.order].append(fill)
+        if fill.request is not None:
+            claims[fill.request].add(fill.order)
 
+    disputed = {oid for group in claims.values() if len(group) > 1 for oid in group}
     if not orders:
         flags.add("empty")
     if owner.difference(orders):
@@ -133,7 +183,7 @@ def review_sources(
     routes = Counter()
     for oid, parts in orders.items():
         rows = decisions.get(oid, [])
-        if any(requests[r.get("client_order_id")] > 1 for r in rows):
+        if oid in disputed:
             source = "conflict"
         else:
             source = _classify(parts, rows, oid in owner)
