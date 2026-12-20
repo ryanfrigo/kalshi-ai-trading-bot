@@ -186,8 +186,35 @@ def log_signal(
         return cur.lastrowid if cur.rowcount else None
 
 
+def _ledger_key() -> tuple[str, int, int]:
+    """Detect a path switch or replacement without rejecting unrelated inserts."""
+    path = os.path.abspath(DB_PATH)
+    info = os.stat(path, follow_symlinks=False)
+    return path, info.st_dev, info.st_ino
+
+
+def pending_batch() -> tuple[tuple[str, int, int], list[dict]]:
+    """Capture the ledger and pending rows before any public market reads."""
+    _paper_file(os.fspath(DB_PATH))
+    key = _ledger_key()
+    pending = get_pending_signals()
+    if key != _ledger_key():
+        raise ValueError("The paper ledger changed during the read")
+    return key, pending
+
+
+def check_pending(row: dict | sqlite3.Row) -> None:
+    """A pending row must be a complete entry with no prior outcome fields."""
+    price = row["entry_price"]
+    if (row["outcome"] != "pending" or row["side"] not in ("YES", "NO")
+            or type(price) not in (int, float) or not 0 < price < 1
+            or any(row[name] is not None for name in ("settlement_price", "pnl", "settled_at"))):
+        raise ValueError("Conflicting pending paper record")
+
+
 def settle_signal(signal_id: int, settlement_price: float | Decimal | None, *,
-                  void: bool = False, settled_at: Optional[datetime] = None) -> bool:
+                  void: bool = False, settled_at: Optional[datetime] = None,
+                  expected: tuple[tuple[str, int, int], dict] | None = None) -> bool:
     """
     Settle a pending signal. ``settlement_price`` is the YES side's settlement value
     in [0, 1] (1.0 YES won, 0.0 NO won, 0.5 a half-and-half payout).
@@ -197,7 +224,11 @@ def settle_signal(signal_id: int, settlement_price: float | Decimal | None, *,
     win). ``void=True`` is a refund: P&L 0, outcome 'void'. A non-finite or
     out-of-range price raises ValueError and leaves the signal pending. Only
     pending signals are touched. Returns True only when this call changed the row.
+    After a public lookup, supply the original ledger key and signal as expected.
+    The comparison and update share one local writer transaction.
     """
+    if type(signal_id) is not int or type(void) is not bool:
+        raise ValueError("Expected an integer signal ID and boolean void flag")
     if settled_at is not None and settled_at.utcoffset() is None:
         raise ValueError("Expected a timezone-aware settlement timestamp")
     at = (settled_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -213,10 +244,21 @@ def settle_signal(signal_id: int, settlement_price: float | Decimal | None, *,
         if not yes_value.is_finite() or not 0 <= yes_value <= 1:
             raise ValueError(f"settlement_price must be finite and in [0, 1], got {settlement_price!r}")
         settlement_price = float(yes_value)
+    if expected is not None and _ledger_key() != expected[0]:
+        raise ValueError("The paper ledger changed before settlement")
     with closing(get_connection()) as conn, conn:
-        row = conn.execute("SELECT * FROM signals WHERE id = ?", (signal_id,)).fetchone()
-        if not row:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute("SELECT * FROM signals WHERE id = ?", (signal_id,)).fetchmany(2)
+        if len(rows) > 1:
+            raise ValueError("Duplicate paper signal ID")
+        row = rows[0] if rows else None
+        if expected is not None and (
+            not row or dict(row) != expected[1] or _ledger_key() != expected[0]
+        ):
+            raise ValueError("The paper signal changed before settlement")
+        if not row or row["outcome"] != "pending":
             return False
+        check_pending(row)
 
         if not void:
             payout = yes_value if row["side"] == "YES" else 1 - yes_value
@@ -229,7 +271,9 @@ def settle_signal(signal_id: int, settlement_price: float | Decimal | None, *,
                WHERE id = ? AND outcome = 'pending'""",
             (outcome, settlement_price, float(round(pnl, 4)), at.isoformat(), signal_id),
         )
-        return change.rowcount == 1
+        if change.rowcount != 1 or (expected is not None and _ledger_key() != expected[0]):
+            raise ValueError("The paper ledger changed during settlement")
+        return True
 
 
 def get_pending_signals() -> List[Dict]:

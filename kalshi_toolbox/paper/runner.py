@@ -59,7 +59,7 @@ async def scan_and_log(ticker: str, *, decision: str | None = None, allow_provid
 
 async def check_settlements(*, strict=False):
     """Check Kalshi for settled markets and update signal outcomes."""
-    pending = tracker.get_pending_signals()
+    source, pending = tracker.pending_batch()
     if not pending:
         logger.info("No pending signals to settle.")
         return 0
@@ -71,6 +71,7 @@ async def check_settlements(*, strict=False):
     try:
         for sig in pending:
             try:
+                tracker.check_pending(sig)
                 ticker = sig["market_id"]
                 response = await kalshi.get_market(ticker)
                 market = market_row(response, ticker)
@@ -86,7 +87,7 @@ async def check_settlements(*, strict=False):
                 value = evidence.yes_value
                 changed = tracker.settle_signal(
                     sig["id"], value,
-                    void=value is None, settled_at=evidence.at,
+                    void=value is None, settled_at=evidence.at, expected=(source, sig),
                 )
                 settled_count += int(changed)
             except Exception:
