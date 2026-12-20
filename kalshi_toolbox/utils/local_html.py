@@ -17,6 +17,22 @@ _ACCOUNT = re.compile(
 )
 
 
+def lock_inline_script(document: str) -> str:
+    """Restrict a local report to its single executable script.
+
+    An inert JSON data block can precede the script. Only substitute the CSP
+    placeholder in the header, never text inside a generated data value.
+    """
+    if document.count("<script>") != 1:
+        raise ValueError("Expected one executable script")
+    head, rest = document.split("<script>")
+    script, end, _ = rest.partition("</script>")
+    if not end or head.count("__SCRIPT_HASH__") != 1:
+        raise ValueError("Invalid report script")
+    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+    return head.replace("__SCRIPT_HASH__", digest) + "<script>" + rest
+
+
 def render_lesson(template: str, marker: str, example: object) -> str:
     """Embed a built-in JSON fixture and authorize exactly the resulting inline script."""
     if (
@@ -32,8 +48,7 @@ def render_lesson(template: str, marker: str, example: object) -> str:
         raise ValueError("Invalid lesson script")
     data = json.dumps(example, sort_keys=True, allow_nan=False, separators=(",", ":"))
     script = script.replace(marker, data.replace("<", "\\u003c"))
-    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
-    return head.replace("__SCRIPT_HASH__", digest) + "<script>" + script + end + tail
+    return lock_inline_script(head + "<script>" + script + end + tail)
 
 
 def write_local_html(destination: str, html: str, *, legacy_header: bytes = b"") -> None:

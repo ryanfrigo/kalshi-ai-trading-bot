@@ -1,10 +1,15 @@
 """A later win must not erase an earlier loss between recorded quotes."""
+import base64
+import hashlib
+import json
+import re
 from datetime import timedelta
 from itertools import permutations
 
 import pytest
 
 from kalshi_toolbox.sim import SimExchange, format_report, replay, summarize
+from kalshi_toolbox.sim.review import render_review
 from tests.test_sim import T0, buy_yes, outcome, row
 
 
@@ -14,6 +19,32 @@ def batch(*, first=0, last=1, first_at=2, last_at=4):
 
 def inputs():
     return [(T0, [row("LATE"), row("EARLY")])]
+
+
+async def test_interim_export_is_numeric_only_and_only_the_bundled_script_can_run():
+    result = await replay(inputs(), buy_yes, batch())
+    review = render_review([(result, summarize(result))])
+    active = re.findall(r"<script>(.*?)</script>", review, flags=re.S)
+    assert len(active) == 1
+    digest = base64.b64encode(hashlib.sha256(active[0].encode()).digest()).decode()
+    assert f"script-src 'sha256-{digest}'" in review
+    assert "script-src 'unsafe-inline'" not in review
+    assert 'id="payoutToggle"' in review
+    packed = re.search(r'<script id="data" type="application/json">(.*?)</script>', review)[1]
+    assert all(x not in packed for x in ("EARLY", "LATE", "2030-", "15:00:00"))
+    data = json.loads(packed)["runs"][0]
+    assert data["curve"] == [1000, 999.26, 1001.66]
+    assert data["interim"] == [[1, 995.46]]
+    assert data["max_drawdown_with_settlements_pct"] == 0.5
+
+
+@pytest.mark.parametrize("bad", ["PRIVATE", float("inf"), float("nan")])
+async def test_invalid_interim_data_stays_out_of_reports(bad):
+    result = await replay(inputs(), buy_yes, batch())
+    summary = summarize(result)
+    result.settlement_points.append((1, bad))
+    with pytest.raises(ValueError):
+        render_review([(result, summary)])
 
 
 @pytest.mark.parametrize("early,late,interim,maximum", [(0, 1, 995.46, 0.5), (1, 0, 1005.46, 0.4)])

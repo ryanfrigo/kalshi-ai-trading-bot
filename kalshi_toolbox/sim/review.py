@@ -7,7 +7,7 @@ from importlib.resources import files
 
 from kalshi_toolbox.sim.evidence import MIN_BINARY, MIN_GROUPS, RESAMPLES
 from kalshi_toolbox.sim.replay import ReplayResult
-from kalshi_toolbox.utils.local_html import write_local_html
+from kalshi_toolbox.utils.local_html import lock_inline_script, write_local_html
 
 # Never copy a trade, category, strategy name, journal, path, refusal or timestamp.
 FIELDS = (
@@ -20,6 +20,7 @@ FIELDS = (
     "closed_pnl",
     "fees",
     "max_drawdown_pct",
+    "max_drawdown_with_settlements_pct",
     "settled_contracts",
     "settled_fees",
     "binary_settled",
@@ -51,6 +52,7 @@ FIELDS = (
 def _series(result: ReplayResult, summary: dict) -> dict:
     series = {key: summary.get(key) for key in FIELDS}
     series["curve"] = [amount for _, amount in result.equity_curve]
+    series["interim"] = [list(point) for point in result.settlement_points]
     series["interval"] = summary.get("brier_gain_ci95")
     series["requireDepth"] = int(result.require_depth)
     return series
@@ -85,9 +87,10 @@ def render_review(
     template = files("kalshi_toolbox.sim").joinpath("review.html").read_text(encoding="utf-8")
     mode = "practice" if practice else "demo" if seed is not None else "private"
     template = template.replace("__MODE__", mode)
-    return template.replace(
+    html = template.replace(
         "__REVIEW_DATA__", json.dumps(payload, allow_nan=False, separators=(",", ":"))
     )
+    return lock_inline_script(html)
 
 
 def write_review(

@@ -4,7 +4,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-__SCRIPT_HASH__'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Strategy review · Kalshi AI Trading Bot</title>
 <style>
 :root{--ink:#17241e;--muted:#52635a;--paper:#f4f5ef;--line:#cfd5ca;--green:#00664a;--mint:#9ff7b1;--rust:#ab3523;--mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace}
@@ -54,6 +54,13 @@ h2{font-size:19px;letter-spacing:-.55px;line-height:1.25}
 .figure:focus-within{outline:2px solid var(--mint)}
 .chartfoot{color:#c2d3cb;font:12px var(--mono);min-height:27px}
 #cursorLabel{color:var(--trace)}
+.payouts{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;border-top:1px solid #36544b;margin-top:9px;padding-top:13px}
+.payouts p{font-size:13px;line-height:1.45;color:#d5e5dc;flex:1 1 200px}
+.chart #payoutToggle{border-radius:7px;border:1px solid #87ab9e;color:#ecfff5;padding:8px 11px;font-size:13px;font-weight:600;min-height:40px}
+#payoutToggle[aria-pressed=true]{background:#c2f5d7;color:#102b25;border-color:transparent}
+#payoutToggle:focus-visible{outline-color:var(--mint)}
+#payoutToggle span{font:600 11px var(--mono);margin-left:8px}
+@media print{.payouts{margin-top:3px;padding-top:5px;gap:5px}.payouts p,.chart #payoutToggle{font-size:10px}.chart #payoutToggle{min-height:0;padding:3px 7px}}
 .ledger{display:flex;flex-direction:column}
 .ledger dl{margin:16px 0 8px}
 .ledger .row{border-top:1px solid #e4e8df;padding:10px 0;justify-content:space-between}
@@ -90,7 +97,16 @@ footer{padding-bottom:30px;color:var(--muted);font-size:10px}
 @media(max-width:860px){.grid{grid-template-columns:1fr}.head{flex-wrap:wrap;gap:20px}.panel{padding:22px}.ledger dl{display:grid;grid-template-columns:1fr 1fr;gap:0 24px}.ledger .row:first-child{grid-column:span 2}}
 @media(max-width:570px){header{padding:16px 0}.logo{font-size:14px;gap:6px}.logo svg{width:24px;height:24px}.badge{font-size:9px;letter-spacing:.35px;gap:5px}#print{display:none}.panel{padding:17px}.grid{gap:14px}.ledger dl{display:block}.head{margin:25px 0 18px}.switch{width:100%}.switch button{flex:1;padding:10px 5px}.chart .switch{width:auto}.chart button{padding:7px}.chartfoot{font-size:10px}.bars .row{grid-template-columns:77px 1fr 56px;gap:9px}.bars .number{font-size:13px}#plot{height:184px}#movement{font-size:12px;padding-left:5px}.lower{margin-top:14px}.eyebrow{font-size:10px}.row{gap:8px}h1{letter-spacing:-1.8px}footer{flex-wrap:wrap}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+@page{margin:7mm}
 @media print{header{padding:10px 0}.exclusions{grid-template-columns:1.5fr 1fr 1fr;margin:13px 0;gap:15px}.exclusions div:first-child{grid-column:auto}.bars{margin:13px 0}.gains{padding:8px 0}details:not([open]){display:none}details[open]{break-inside:avoid}footer{padding:12px 0;border-top:1px solid var(--line);margin-top:12px}body{background:white;-webkit-print-color-adjust:exact;print-color-adjust:exact}#print,input,.switch button[aria-pressed=false]{display:none}main,header,footer{width:100%}.grid{grid-template-columns:1.65fr 1fr;gap:12px}.panel{padding:15px;break-inside:avoid}.ledger dl{display:block}.ledger .row{padding:7px 0}#plot{height:170px}.note{font-size:11px}details{margin:12px 0}h1{font-size:36px}.head{margin:15px 0}}
+@media print{
+  .figure:focus-within,button:focus-visible,.chart #payoutToggle:focus-visible{outline:0}
+  .chart #plot{height:155px;overflow:hidden}
+  .chart .big{font-size:34px}
+  .chart .figure{margin-top:8px}
+  .head{margin:10px 0}
+  .panel{padding:13px}
+}
 </style>
 </head>
 <body>
@@ -130,6 +146,10 @@ footer{padding-bottom:30px;color:var(--muted);font-size:10px}
         <input id="scrub" type="range" min="0" value="0" aria-label="Inspect a snapshot">
       </div>
       <div class="row chartfoot"><span id="start"></span><span id="cursorLabel"></span></div>
+      <div class="payouts" id="payouts" hidden>
+        <button type="button" id="payoutToggle" aria-pressed="false" aria-describedby="payoutHint">Interim payouts<span aria-hidden="true">OFF</span></button>
+        <p id="payoutHint" aria-live="polite"></p>
+      </div>
     </section>
     <section class="panel ledger">
       <h2>Trading summary</h2>
@@ -176,7 +196,8 @@ footer{padding-bottom:30px;color:var(--muted);font-size:10px}
   <p id="depthNote" class="note"></p>
   <details id="method"><summary>How to read this simulation</summary>
     <p id="design" class="note"></p>
-    <p class="note">The curve shows one point per snapshot, spaced evenly. The final point pays out all known settlements, including those after the final snapshot. Open positions keep their last bid mark, with zero for a missing bid on an observed row. Closed P&amp;L excludes them. Drawdown measures the decline from the highest equity observed so far.</p>
+    <p class="note">Points are evenly spaced. Final equity includes every known payout. Where available, switch on interim payouts to see changes between snapshots or before the last payout. Payments at the same instant count together. Each replaces the position’s previous mark. Other holdings keep their prior marks. Adding points never changes the trades or risk checks.</p>
+    <p class="note">Open positions keep their last bid mark, with zero for a missing bid on an observed row. Closed P&amp;L excludes them. Drawdown measures the decline from the highest equity observed so far. Both views can miss losses between observations.</p>
     <p class="note">The simulator uses the snapshot ask, no queue, no resting orders and an estimated general taker fee rounded up to whole cents per order. A displayed level can disappear before execution. Marks do not test exit size. The extra-cost slider holds trades fixed. AI, data and operating expenses are excluded.</p>
     <p class="note">The exclusions group closed trades by recorded event and by UTC entry date. They remove the largest net contribution even if all groups lost money. Event calculations require an identifier for every closed trade. Different events can still be related.</p>
     <p class="note" id="stats"></p>
@@ -199,7 +220,7 @@ function money(id,v) {
   el(id).classList.toggle("positive",v>0);
   el(id).classList.toggle("negative",v<0);
 }
-let run = data.runs[0], draw = false, index = 0;
+let run = data.runs[0], draw = false, index = -1, timed = false, view = [];
 el("strategies").hidden = !demo;
 el("origin").textContent = demo ? "Synthetic demo" : "Private backtest";
 if(practice){
@@ -227,8 +248,26 @@ function toggle(id,action) {
     render();
   });
 }
-toggle("strategies",i=>{run=data.runs[i];index=run.curve.length-1});
+toggle("strategies",i=>{run=data.runs[i];timed=false;index=-1});
 toggle("metric",i=>draw=i===1);
+function timeline(){
+  const path=[];
+  let p=0;
+  run.curve.forEach((value,i)=>{
+    const name=i===0?"Start":i===run.curve.length-1?"Final":"Snapshot "+i;
+    path.push({name,value,payout:false,tick:i===0||i===run.curve.length-1?name:"#"+i});
+    while(timed && p<run.interim.length && run.interim[p][0]===i){
+      path.push({name:"Payout "+(p+1),value:run.interim[p][1],payout:true,tick:"P"+(p+1)});
+      p++;
+    }
+  });
+  return path;
+}
+el("payoutToggle").onclick=()=>{
+  timed=!timed;
+  index=timed?timeline().findIndex(point=>point.payout):-1;
+  render();
+};
 function stress(){
   const cost = Number(el("friction").value);
   el("rate").textContent = cost+"¢";
@@ -237,11 +276,14 @@ function stress(){
   el("stressNote").textContent = "Closed P&L after "+usd(cost*run.settled_contracts/100)+" in added costs across "+num(run.settled_contracts)+" contracts. Fills stay fixed.";
 }
 el("friction").oninput=stress;
-function plot(){
-  const svg=el("plot"), w=svg.clientWidth, h=svg.clientHeight;
+function plot(printing=false){
+  const svg=el("plot");
+  const w=printing===true?420:svg.clientWidth, h=printing===true?155:svg.clientHeight;
   if(!w||!h) return;
+  // A print compositor may resize the SVG before ResizeObserver runs.
+  svg.setAttribute("viewBox","0 0 "+w+" "+h);
   let peak=0;
-  const values=run.curve.map(v=>{peak=Math.max(peak,v);return draw?100*(v/peak-1):v});
+  const values=view.map(({value:v})=>{peak=Math.max(peak,v);return draw?100*(v/peak-1):v});
   const last=values.length-1;
   const low=values.reduce((a,b)=>Math.min(a,b)), high=values.reduce((a,b)=>Math.max(a,b));
   const pad=Math.max((high-low)*.1,draw ? .05 : .01);
@@ -260,16 +302,17 @@ function plot(){
   for(let i=0;i<=4;i++){
     const j=Math.round(i*last/4);
     if(i&&j===Math.round((i-1)*last/4)) continue;
-    lines+=text(x(j),h-4,j===0?"Start":j===last?"Final":"#"+j,j===0?"start":j===last?"end":"middle");
+    lines+=text(x(j),h-4,view[j].tick,j===0?"start":j===last?"end":"middle");
   }
-  const title=index===0?"Start":index===last?"Final":"Snapshot "+index;
-  el("cursorLabel").textContent=title+" · "+label(values[index]);
+  el("cursorLabel").textContent=view[index].name+" · "+label(values[index]);
   el("scrub").setAttribute("aria-valuetext",el("cursorLabel").textContent);
   el("scrub").style.width=right+"px";
-  svg.setAttribute("aria-label",(draw?"Drawdown":"Equity")+" by snapshot. "+el("cursorLabel").textContent);
+  svg.setAttribute("aria-label",(draw?"Drawdown":"Equity")+(timed?" including interim payouts. ":" by snapshot. ")+el("cursorLabel").textContent);
+  const dots=timed && run.interim.length<=50 ? view.map((point,i)=>point.payout?
+    '<circle cx="'+x(i)+'" cy="'+y(values[i])+'" r="3.5" fill="#102b25" stroke="var(--trace)" stroke-width="2"/>':"").join(""):"";
   svg.innerHTML='<defs><linearGradient id="ink" x2="0" y2="1"><stop stop-color="var(--trace)" stop-opacity=".21"/><stop offset="1" stop-color="var(--trace)" stop-opacity="0"/></linearGradient></defs>'+lines+
     '<polygon points="0,'+base+' '+points+' '+right+','+base+'" fill="url(#ink)"/>'+
-    '<polyline fill="none" stroke="var(--trace)" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" points="'+points+'"/>'+
+    '<polyline fill="none" stroke="var(--trace)" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" points="'+points+'"/>'+dots+
     '<path d="M'+x(index)+' 0V'+base+'" stroke="#b4cfc6" opacity=".7"/>'+
     '<circle cx="'+x(index)+'" cy="'+y(values[index])+'" r="5" fill="var(--trace)" stroke="#102b25" stroke-width="2"/>';
 }
@@ -277,23 +320,32 @@ el("scrub").oninput=()=>{index=Number(el("scrub").value);plot()};
 el("scrub").onpointermove=e=>{
   if(e.pointerType!=="mouse")return;
   const r=e.target.getBoundingClientRect();
-  index=Math.max(0,Math.min(run.curve.length-1,Math.round((e.clientX-r.left)/r.width*(run.curve.length-1))));
+  index=Math.max(0,Math.min(view.length-1,Math.round((e.clientX-r.left)/r.width*(view.length-1))));
   e.target.value=index;
   plot();
 };
 function render(){
   const s=run, first=s.curve[0], last=s.curve.at(-1), change=100*(last/first-1);
-  el("source").textContent=(demo?"Generated markets  /  Seed "+data.seed:"Captured markets  /  Simulated fills")+"  /  "+s.days+" snapshots";
+  view=timeline();
+  if(index<0 || index>=view.length)index=view.length-1;
+  const maximum=timed?s.max_drawdown_with_settlements_pct:s.max_drawdown_pct;
+  el("payouts").hidden=!s.interim.length;
+  el("payoutToggle").setAttribute("aria-pressed",String(timed));
+  el("payoutToggle").querySelector("span").textContent=timed?"ON":"OFF";
+  el("payoutHint").textContent="Drawdown "+pct(s.max_drawdown_pct)+" at snapshots, "+
+    pct(s.max_drawdown_with_settlements_pct)+" with "+plural(s.interim.length,"extra point")+".";
+  el("scrub").setAttribute("aria-label",timed?"Inspect a snapshot or payout":"Inspect a snapshot");
+  el("source").textContent=(demo?"Generated markets  /  Seed "+data.seed:"Captured markets  /  Simulated fills")+"  /  "+plural(s.days,"snapshot");
   el("measure").textContent=draw?"Maximum drawdown":"Ending equity";
-  el("end").textContent=draw?pct(s.max_drawdown_pct):usd(last);
+  el("end").textContent=draw?pct(maximum):usd(last);
   el("movement").textContent=draw?"from peak":sign(change)+pct(Math.abs(change));
   el("start").textContent="Start "+usd(first);
   document.querySelector(".chart").classList.toggle("down",draw || change<0);
-  el("scrub").max=s.curve.length-1;
+  el("scrub").max=view.length-1;
   el("scrub").value=index;
   money("pnl",s.closed_pnl);
   el("fees").textContent=usd(s.fees);
-  el("drawdown").textContent=pct(s.max_drawdown_pct);
+  el("drawdown").textContent=pct(maximum);
   el("settled").textContent=num(s.settled)+" / "+num(s.fills);
   el("win").textContent=s.win_rate===null?"—":pct(s.win_rate*100);
   el("halted").textContent=s.halted_days+" / "+s.days;
@@ -344,8 +396,9 @@ function render(){
     demo?"Generated outcomes only. The signal model receives a noisy estimate of the hidden probability. The reckless bot buys YES regardless of price. The selected seed illustrates risk controls.":"Local replay only. The strategy receives captured snapshots and the simulator applies risk limits. Inspect remaining positions and gaps before interpreting the result. Keep this report private.";
   stress();plot();
 }
-index=run.curve.length-1;
 new ResizeObserver(plot).observe(el("plot"));
+window.addEventListener("beforeprint",()=>plot(true));
+window.addEventListener("afterprint",plot);
 render();
 </script>
 </body>
