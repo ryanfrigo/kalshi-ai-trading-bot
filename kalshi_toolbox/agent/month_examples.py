@@ -46,14 +46,14 @@ def _held(ticker: str, size: str, mark: str) -> dict:
     return {ticker: dict(position_fp=size, mark_dollars=mark)}
 
 
-def examples() -> dict[str, str]:
+def examples(*, corrected: bool = False) -> dict[str, str]:
     """A deposit, a losing settlement, a withdrawal and a partial exit."""
     return {
         "2032-01": _month(
             1,
             {
                 1: ("100", {}),
-                2: ("94.90", _held("ALPHA", "10", "0.80")),
+                2: ("94.90", _held("ALPHA", "10", "0.90" if corrected else "0.80")),
                 3: ("94.90", _held("ALPHA", "10", "0.70")),
                 4: ("144.90", _held("ALPHA", "10", "0.60")),
             },
