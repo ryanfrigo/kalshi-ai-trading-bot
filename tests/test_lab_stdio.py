@@ -79,11 +79,28 @@ async def exchange(command, tmp_path):
             assert json.loads(response["content"][0]["text"]) == result
         assert result["result"] == {"status": "withheld", "row": 5, "issue": "cash"}
 
+        for case, issue in (("swapped_fees", "fee"), ("missing_page", "cursor")):
+            response = await call("statement_demo", mismatch=case)
+            assert not response.get("isError")
+            expected = {
+                "fictional": True,
+                "result": {
+                    "status": "withheld",
+                    "issue": issue,
+                    "checkpoints": "balanced",
+                    "evidence": "fills",
+                },
+            }
+            assert response["structuredContent"] == expected
+            assert json.loads(response["content"][0]["text"]) == expected
+
         for name, args in [
             ("trade", {"confirm": True}),
             ("checkup", {}),
             ("fixture-private", {}),
             ("statement_demo", {"path": "fixture-private"}),
+            ("statement_demo", {"mismatch": "swapped_fees", "pages": "fixture-private"}),
+            ("statement_demo", {"mismatch": "fixture-private"}),
             ("book_demo", {"side": "fixture-private"}),
             ("book_demo", {"limit_cents": False}),
         ]:

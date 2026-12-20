@@ -8,8 +8,11 @@ from mcp import types
 from mcp.server.lowlevel import Server
 from pydantic import BaseModel, ConfigDict, Field
 
+from kalshi_toolbox.agent import fill_audit
+from kalshi_toolbox.agent.activity_example import DEMO
 from kalshi_toolbox.agent.activity_page import fictional_replay
 from kalshi_toolbox.agent.investigation import fictional_case
+from kalshi_toolbox.agent.receipt_example import fictional_pages, swapped_fees
 from kalshi_toolbox.utils.balances import exact_amounts
 from kalshi_toolbox.utils.depth import demo_book, review_depth
 from kalshi_toolbox.utils.fees import review_quote
@@ -63,18 +66,32 @@ class Ownership(_Exercise):
 
 
 class Statement(_Exercise):
-    """Reconcile a fictional statement after transfers. Inject a cash or inventory mismatch to see when to withhold all results."""
+    """Reconcile a fictional statement and its fill receipts. Try swapped_fees or missing_page to learn why balanced checkpoints alone cannot support a result."""
 
-    mismatch: Literal["none", "cash", "inventory"] = "none"
+    mismatch: Literal["none", "cash", "inventory", "swapped_fees", "missing_page"] = "none"
 
     def solve(self) -> dict:
         case = fictional_replay()
-        if self.mismatch != "none":
+        if self.mismatch in ("cash", "inventory"):
             return {
                 "status": "withheld",
                 "issue": self.mismatch,
                 "row": case["errors"][self.mismatch],
             }
+        ledger = swapped_fees() if self.mismatch == "swapped_fees" else DEMO
+        pages = fictional_pages(missing_page=self.mismatch == "missing_page")
+        check = fill_audit.compare(ledger, pages)
+        if check["status"] != "matched":
+            if check.get("reason") not in ("fee", "cursor"):
+                raise ValueError("Unexpected fictional receipt failure")
+            return {
+                "status": "withheld",
+                "issue": check["reason"],
+                "checkpoints": "balanced",
+                "evidence": "fills",
+            }
+        if self.mismatch != "none":
+            raise ValueError("Undetected fictional mismatch")
         start, end = case["points"][0], case["points"][-1]
         return {
             "status": "balanced",
@@ -142,11 +159,15 @@ async def _check() -> dict[str, bool]:
         ("book_demo", {}, "filled", "6.50"),
         ("ownership_demo", {"receipt": "matched"}, "journal_cents", -240),
         ("statement_demo", {"mismatch": "cash"}, "status", "withheld"),
+        ("statement_demo", {"mismatch": "swapped_fees"}, "issue", "fee"),
+        ("statement_demo", {"mismatch": "missing_page"}, "issue", "cursor"),
+        ("statement_demo", {}, "status", "balanced"),
         ("payoff_demo", {"price_cents": 40, "contracts": 10}, "estimated_fee_cents", 17),
     ):
         try:
             answer = await run_exercise(name, args)
-            checks[name] = answer["fictional"] is True and answer["result"][field] == expected
+            passed = answer["fictional"] is True and answer["result"][field] == expected
+            checks[name] = checks.get(name, True) and passed
         except Exception:
             checks[name] = False
     return checks

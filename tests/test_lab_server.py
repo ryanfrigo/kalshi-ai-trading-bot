@@ -167,3 +167,64 @@ def test_only_explicit_check_flag_is_supported(monkeypatch):
     with pytest.raises(SystemExit) as error:
         lab_server.main()
     assert "fixture-private" not in str(error.value)
+
+
+@pytest.mark.parametrize("mismatch,reason", [("swapped_fees", "fee"), ("missing_page", "cursor")])
+async def test_receipt_audit_can_withhold_a_balanced_statement(mismatch, reason, monkeypatch):
+    from kalshi_toolbox.agent import activity, activity_example, fill_audit
+    from kalshi_toolbox.lab_server import run_exercise
+
+    original = fill_audit.compare
+    checked = []
+
+    def trace(ledger, pages):
+        assert activity.review_jsonl(ledger) == activity.review_jsonl(activity_example.DEMO)
+        checked.append(original(ledger, pages))
+        return checked[-1]
+
+    monkeypatch.setattr(fill_audit, "compare", trace)
+    result = await run_exercise("statement_demo", {"mismatch": mismatch})
+    assert checked[-1] == {"status": "withheld", "reason": reason, "coverage_verified": False}
+    assert result == {
+        "fictional": True,
+        "result": {
+            "status": "withheld",
+            "issue": reason,
+            "checkpoints": "balanced",
+            "evidence": "fills",
+        },
+    }
+    valid = await run_exercise("statement_demo", {})
+    assert valid["result"]["status"] == "balanced" and checked[-1]["status"] == "matched"
+    assert result == await run_exercise("statement_demo", {"mismatch": mismatch})
+
+
+async def test_a_failed_receipt_check_never_falls_back_to_totals(monkeypatch):
+    from kalshi_toolbox.agent import fill_audit
+    from kalshi_toolbox.lab_server import run_exercise, _check
+
+    def failed(*args):
+        raise RuntimeError("private details")
+
+    monkeypatch.setattr(fill_audit, "compare", failed)
+    with pytest.raises(ValueError, match="^The fictional exercise could not be verified") as caught:
+        await run_exercise("statement_demo", {})
+    assert "private" not in str(caught.value)
+    assert not (await _check())["statement_demo"]
+
+
+async def test_later_balanced_case_does_not_erase_an_earlier_failed_check(monkeypatch):
+    from kalshi_toolbox import lab_server
+
+    solve = lab_server.Statement.solve
+
+    def ignore_fee_swap(self):
+        return {"status": "balanced"} if self.mismatch == "swapped_fees" else solve(self)
+
+    monkeypatch.setattr(lab_server.Statement, "solve", ignore_fee_swap)
+    assert await lab_server._check() == {
+        "statement_demo": False,
+        "book_demo": True,
+        "payoff_demo": True,
+        "ownership_demo": True,
+    }
