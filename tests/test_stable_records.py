@@ -208,3 +208,29 @@ def test_bounded_copy_distinguishes_a_missing_original_from_a_mid_read_loss(tmp_
     with pytest.raises(RecordError, match="changed"):
         with records.stable_copy(path, 4096):
             pytest.fail("missing under reader")
+
+
+def test_only_missing_at_entry_is_optional_for_a_stable_copy(tmp_path):
+    path = tmp_path / "absent"
+    with records.stable_copy(path, 512, missing_ok=True) as payload:
+        assert payload is None
+    with pytest.raises(FileNotFoundError):
+        with records.stable_copy(path, 512):
+            pytest.fail("no payload")
+    path.write_bytes(b"")
+    with records.stable_copy(path, 512, missing_ok=True) as payload:
+        assert payload == b""
+    path.unlink()
+    path.symlink_to("missing")
+    with pytest.raises(RecordError):
+        with records.stable_copy(path, 512, missing_ok=True):
+            pytest.fail("broken link")
+
+
+@pytest.mark.parametrize("value", [False, None, 1, "yes", object()])
+def test_replace_needs_explicit_confirmation(tmp_path, value):
+    path = sample(tmp_path)
+    with records.writer_lock(path), pytest.raises(RecordError):
+        records.replace_bytes_locked(path, b"{}", unchanged=lambda: value)
+    assert path.read_bytes() == VALID
+    assert {p.name for p in tmp_path.iterdir()} == {path.name, path.name + ".lock"}

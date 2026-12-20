@@ -21,7 +21,7 @@ are PURE — no ``datetime.now``, no file IO. ``date`` is injected. The honesty
 rule is absolute: a group with fewer than ``min_n`` settled trades earns **no
 opinion** — the policy never asserts a constraint the sample can't support.
 
-IO (load/save ``data/runtime/edge_policy.json``) lives in the CLI layer.
+Only the storage helpers at the end of this module access local files.
 """
 from __future__ import annotations
 
@@ -36,11 +36,13 @@ from kalshi_toolbox.agent.settle import settlement_to_record
 
 from kalshi_toolbox.risk.risk_governor import runtime_file
 from kalshi_toolbox.utils.records import (
-    RecordError, open_record, replace_bytes_locked, same_records, writer_lock,
+    RecordError, replace_bytes_locked, same_records, stable_copy, writer_lock,
 )
 from kalshi_toolbox.utils.strict_json import loads
 
 DEFAULT_POLICY_PATH = "data/runtime/edge_policy.json"
+# Allow space for the history fingerprints while bounding each local read.
+_MAX_POLICY_BYTES = 32 * 1024 * 1024
 
 POLICY_VERSION = 1
 
@@ -365,13 +367,13 @@ def load_policy(
     """Strict callers distinguish a missing file from an unreadable gate."""
     p = runtime_file(DEFAULT_POLICY_PATH, path)
     try:
-        with open_record(p) as stream:
-            policy = loads(stream.read().decode("utf-8"))
-        if not policy_is_well_formed(policy):
-            raise ValueError
+        with stable_copy(p, _MAX_POLICY_BYTES, missing_ok=True) as data:
+            if data is None:
+                return None
+            policy = loads(data.decode("utf-8"), exact_numbers=True)
+            if not policy_is_well_formed(policy):
+                raise ValueError
         return policy
-    except FileNotFoundError:
-        return None
     except (ValueError, OSError, RecursionError):
         if strict:
             raise RecordError("Saved gate is unreadable. Preserve and inspect it privately.") from None
@@ -396,14 +398,21 @@ def save_policy(
     p = runtime_file(DEFAULT_POLICY_PATH, path).absolute()
     try:
         encoded = json.dumps(policy, indent=2, allow_nan=False).encode("utf-8")
-        if not policy_is_well_formed(loads(encoded)):
+        if len(encoded) > _MAX_POLICY_BYTES:
+            raise ValueError
+        proposed = loads(encoded, exact_numbers=True)
+        if not policy_is_well_formed(proposed):
             raise ValueError
     except (ValueError, TypeError, OverflowError, RecursionError):
         raise RecordError("Refusing to save an invalid policy") from None
 
     with writer_lock(p):
         if expected is _UNSET:
-            load_policy(str(p), strict=True)
-        elif not policy_matches(str(p), expected):
+            expected = load_policy(str(p), strict=True)
+        elif policy_matches(str(p), expected) is not True:
             raise RecordError("Saved gate changed during review. Reconcile before retrying.")
-        replace_bytes_locked(p, encoded)
+        # Recheck after the temporary file is synced. An uncoordinated
+        # edit could have landed between the first read and the write.
+        replace_bytes_locked(p, encoded, unchanged=lambda: policy_matches(str(p), expected))
+        if policy_matches(str(p), proposed) is not True:
+            raise RecordError("Cannot confirm the saved gate. Inspect it before trying again.")

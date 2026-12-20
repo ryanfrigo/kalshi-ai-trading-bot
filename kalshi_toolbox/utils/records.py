@@ -107,10 +107,17 @@ def _record_stream(path: Path, *, strict: bool):
 
 
 @contextmanager
-def stable_copy(path: Path, limit: int):
-    """Check a bounded local copy again after parsing and before releasing a result."""
+def stable_copy(path: Path, limit: int, *, missing_ok: bool = False):
+    """Check a bounded copy again after parsing and before releasing a result.
+
+    Optional readers get None only for initial absence. A later file error
+    must never be treated as an empty history or a missing restriction.
+    """
     with _record_stream(path, strict=True) as stream:
         if stream is None:
+            if missing_ok:
+                yield None
+                return
             raise FileNotFoundError
         info = os.fstat(stream.fileno())
         if info.st_size > limit:
@@ -205,7 +212,7 @@ def replace_bytes_locked(
             out.flush()
             os.fsync(out.fileno())
             out.close()
-            if unchanged is not None and not unchanged():
+            if unchanged is not None and unchanged() is not True:
                 raise RecordError("Record changed before replacement.")
             _install(path, tmp, before)
         finally:

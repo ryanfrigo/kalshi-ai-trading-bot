@@ -313,13 +313,13 @@ class RiskGovernor:
     def load_state(self) -> Dict:
         """Only a missing initial baseline may use first-run behavior."""
         try:
-            with stable_copy(self.state_path, _MAX_STATE_BYTES) as data:
+            with stable_copy(self.state_path, _MAX_STATE_BYTES, missing_ok=True) as data:
+                if data is None:
+                    return {}
                 state = loads(data.decode("utf-8"), exact_numbers=True)
                 if not _valid_state(state):
                     raise ValueError
             return state
-        except FileNotFoundError:
-            return {}
         except (ValueError, OSError, RecursionError):
             raise RiskStateCorrupt("Unverified risk baseline") from None
 
