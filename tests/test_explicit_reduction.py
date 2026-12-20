@@ -14,7 +14,9 @@ ORDER = dict(ticker=TICKER, order_id="earlier", book_side="ask", remaining_count
 
 def trader(position="2.75", orders=None):
     client = KalshiClient.__new__(KalshiClient)
-    client.get_positions = AsyncMock(return_value={"cursor": "", "market_positions": _pos(position)})
+    client.get_positions = AsyncMock(
+        return_value={"cursor": "", "market_positions": _pos(position)}
+    )
     client.get_orders = AsyncMock(return_value={"orders": orders or [], "cursor": ""})
     client._make_authenticated_request = AsyncMock(
         return_value={"order_id": "fictional", "fill_count": "0"}
@@ -122,3 +124,44 @@ async def test_manual_stop_wins_even_with_enough_inventory():
         await close(client)
     client.get_positions.assert_not_awaited()
     client._make_authenticated_request.assert_not_awaited()
+
+
+@pytest.mark.parametrize("side,position,book", [("yes", "2.75", "ask"), ("no", "-2.75", "bid")])
+@pytest.mark.parametrize(
+    "tail",
+    [
+        {"cursor": "", "orders": [dict(ORDER, remaining_count_fp="0.26")]},
+        {"orders": []},
+        {"orders": [], "cursor": None},
+        {"orders": [], "cursor": "more"},
+        {"orders": [], "cursor": "", "error": "unknown"},
+        {"orders": [dict(ORDER, order_id=None)], "cursor": ""},
+        {"orders": [ORDER, ORDER], "cursor": ""},
+        {"orders": [dict(ORDER, remaining_count_fp="0.251")], "cursor": ""},
+        OSError("hidden"),
+    ],
+)
+async def test_implicit_reduction_during_halt_checks_every_resting_page(side, position, book, tail):
+    client = trader(position)
+    if isinstance(tail, dict):
+        tail = {**tail, "orders": [dict(order, book_side=book) for order in tail["orders"]]}
+    client.get_orders.side_effect = [{"cursor": "more", "orders": []}, tail]
+    with _gov(LIMIT_HALT), pytest.raises(KalshiOrderBlocked, match="RISK_HALT"):
+        await close(client, side, reduce_only=False)
+    assert client.get_orders.await_count == 2
+    client._make_authenticated_request.assert_not_awaited()
+
+
+@pytest.mark.parametrize("side,position,book", [("yes", "2.75", "ask"), ("no", "-2.75", "bid")])
+async def test_implicit_halt_exit_with_exact_net_holding_remains_exchange_capped(
+    side, position, book
+):
+    client = trader(position, [dict(ORDER, book_side=book)])
+    with _gov(LIMIT_HALT):
+        response = await close(client, side, reduce_only=False)
+    client.get_orders.assert_awaited_once_with(ticker=TICKER, status="resting")
+    client.get_positions.assert_awaited_once()
+    assert response["reduce_only_ioc"] is True
+    client._make_authenticated_request.assert_awaited_once()
+    data = client._make_authenticated_request.await_args.kwargs["json_data"]
+    assert data["time_in_force"] == "immediate_or_cancel" and data["reduce_only"] is True

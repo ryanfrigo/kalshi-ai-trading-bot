@@ -35,6 +35,8 @@ def _client(positions=None, positions_exc=None):
             return {"order_id": "abc"}
         if positions_exc:
             raise positions_exc
+        if path.endswith("/portfolio/orders"):
+            return {"cursor": "", "orders": []}
         return {"cursor": "", "market_positions": positions if positions is not None else []}
 
     client._make_authenticated_request = fake

@@ -760,17 +760,11 @@ class KalshiClient(TradingLoggerMixin):
                 gate_error = "RISK_HALT" + (": " + ", ".join(safe) if safe else "")
                 limit_only = bool(decision.reasons) and all(
                     r.startswith(("DAILY_LOSS:", "DRAWDOWN:")) for r in decision.reasons)
-                if limit_only and decision.current_equity_cents > 0 and action.lower() == "sell":
-                    # Explicit closes get the stricter net check below, under
-                    # a limit halt as well as during normal operation.
-                    if requested_reduction or self._within_held(
-                        count, await self._held_on_side(ticker, side)
-                    ):
-                        gate_error = None
-                        reduce_only = True
+                verify_exit = limit_only and decision.current_equity_cents > 0 and action.lower() == "sell"
             else:
                 if decision.current_equity_cents <= 0:
                     raise ValueError("Invalid risk decision")
+                verify_exit = requested_reduction
                 if not requested_reduction:
                     configured = settings.trading.max_position_size_pct
                     if type(configured) not in (int, float) or not 0 < configured <= 100:
@@ -784,14 +778,19 @@ class KalshiClient(TradingLoggerMixin):
                     cap_cents = decision.current_equity_cents * Fraction(str(configured)) / 100
                     if cost_cents > cap_cents:
                         gate_error = "POSITION_CAP"
-            if requested_reduction and not gate_error:
+            if verify_exit:
                 from kalshi_toolbox.utils.exposure import available_to_sell
 
+                # The limit-halt exception and explicit closes need the same
+                # inventory evidence. Keep any halt until all pages agree.
                 available = await available_to_sell(self, ticker, side)
-                if not self._within_held(count, available):
-                    gate_error = "EXIT_QUANTITY_CHANGED"
+                if self._within_held(count, available):
+                    reduce_only = True
+                    gate_error = None
+                else:
+                    gate_error = gate_error or "EXIT_QUANTITY_CHANGED"
         except Exception:
-            gate_error = "RISK_GATE_UNAVAILABLE"
+            gate_error = gate_error or "RISK_GATE_UNAVAILABLE"
             try:
                 self.logger.warning("Risk checks unavailable. Order refused.")
             except Exception:
