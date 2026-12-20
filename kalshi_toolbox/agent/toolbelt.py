@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from kalshi_toolbox.agent import journal, journal_store
+from kalshi_toolbox.agent.runtime import RuntimeConflict, record_path
 from kalshi_toolbox.clients.kalshi_client import KalshiOrderNotSent, KalshiOrderOutcomeUnknown
 from kalshi_toolbox.utils.account_pages import (
     filtered_page, hundredths, position_row_units, position_units, remaining_units,
@@ -427,12 +428,15 @@ async def place_guarded_order(
     side = side.lower() if isinstance(side, str) else ""
     if side not in ("yes", "no"):
         return {"ok": False, "reason": "side must be 'yes' or 'no'"}
-    if not dry:
-        try:
-            path = Path(journal_path or journal.DEFAULT_JOURNAL_PATH).absolute()
+    try:
+        resolved_policy_path = str(record_path(DEFAULT_POLICY_PATH, policy_path or None))
+        if not dry:
+            path = record_path(journal.DEFAULT_JOURNAL_PATH, journal_path or None).absolute()
             revision = journal_store.record_version(path)
-        except (OSError, TypeError, ValueError):
-            return _not_sent()
+    except RuntimeConflict:
+        return _not_sent("runtime_conflict")
+    except (OSError, TypeError, ValueError):
+        return _not_sent()
     gov = governor or RiskGovernor(kalshi_client=kalshi_client)
     decision = await gov.check()
     if decision.halted:
@@ -441,7 +445,6 @@ async def place_guarded_order(
     # Edge Policy gate — the settled record constrains the next decision.
     policy_note: Optional[Dict[str, Any]] = None
     haircut_applied = False
-    resolved_policy_path = policy_path or DEFAULT_POLICY_PATH
     policy = load_policy(resolved_policy_path)
     if (not policy_is_well_formed(policy) if policy is not None
             else Path(resolved_policy_path).exists()):
@@ -590,8 +593,10 @@ async def close_position(
     ticker = clean
     if not dry:
         try:
-            path = Path(journal_path or journal.DEFAULT_JOURNAL_PATH).absolute()
+            path = record_path(journal.DEFAULT_JOURNAL_PATH, journal_path or None).absolute()
             revision = journal_store.record_version(path)
+        except RuntimeConflict:
+            return _not_sent("runtime_conflict")
         except (OSError, TypeError, ValueError):
             return _not_sent()
     pos = await kalshi_client.get_positions(ticker=ticker)

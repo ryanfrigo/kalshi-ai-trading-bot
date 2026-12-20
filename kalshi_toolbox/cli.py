@@ -595,10 +595,12 @@ def cmd_policy(args: argparse.Namespace) -> None:
         return
 
     _render_policy(policy)
+    if getattr(args, "demo", False):
+        return
     active = load_policy()
     if active is None:
         print("  No active gate saved yet. Run `cli improve` to persist this as")
-        print("  the pre-trade gate (data/runtime/edge_policy.json).")
+        print("  the pre-trade gate in the active runtime directory.")
     elif active != policy:
         print("  NOTE: the saved active gate differs from this fresh derivation.")
         print("  Run `cli improve` to update it.")
@@ -647,10 +649,13 @@ def cmd_improve(args: argparse.Namespace) -> None:
             load_policy, policy_is_well_formed, save_policy, DEFAULT_POLICY_PATH,
         )
 
-        loaded = load_policy(DEFAULT_POLICY_PATH)
-        if Path(DEFAULT_POLICY_PATH).exists() and not (loaded is not None and policy_is_well_formed(loaded)):
-            print(f"  Saved gate at {DEFAULT_POLICY_PATH} is unreadable, so trading stays refused and "
-                  f"nothing was written. Inspect it, then delete it to rebuild.", file=sys.stderr)
+        from kalshi_toolbox.agent.runtime import record_path
+
+        gate_path = record_path(DEFAULT_POLICY_PATH)
+        loaded = load_policy(gate_path)
+        if gate_path.exists() and not (loaded is not None and policy_is_well_formed(loaded)):
+            print(f"  Saved gate at {gate_path} is unreadable, so trading stays refused and "
+                  f"nothing was written. Preserve and verify the original before rebuilding.", file=sys.stderr)
             sys.exit(1)
 
         # 1. SETTLE — pull authoritative outcomes (fall back to local on failure).
@@ -698,13 +703,13 @@ def cmd_improve(args: argparse.Namespace) -> None:
         gate_kept = type(old_n) is int and new_n < old_n
         if gate_kept:
             print(f"  (saved gate kept: it came from {old_n} settled trades, this run has {new_n}. "
-                  f"Delete {DEFAULT_POLICY_PATH} to rebuild.)", file=sys.stderr)
+                  f"Check the original inputs for {gate_path} before rebuilding.)", file=sys.stderr)
             new_policy = old_policy
         delta = diff_policy(old_policy, new_policy)
 
         # 5. PERSIST — save as the active gate (unless dry).
         if not dry and not gate_kept:
-            save_policy(new_policy, DEFAULT_POLICY_PATH)
+            save_policy(new_policy, gate_path)
 
         if as_json:
             print(json.dumps({
@@ -733,9 +738,9 @@ def cmd_improve(args: argparse.Namespace) -> None:
         if dry:
             print("  DRY: nothing written (no settlements recorded, journal + gate untouched).")
         elif gate_kept:
-            print(f"  Kept the saved gate → {DEFAULT_POLICY_PATH}")
+            print(f"  Kept the saved gate → {gate_path}")
         else:
-            print(f"  Saved active gate → {DEFAULT_POLICY_PATH}")
+            print(f"  Saved active gate → {gate_path}")
         print("=" * 64)
 
     asyncio.run(_i())
@@ -855,7 +860,7 @@ def _print_edge_report(report: dict, as_json: bool) -> None:
 
 
 def cmd_report(args: argparse.Namespace) -> None:
-    """Render a private record report (data/runtime/report.md) from persisted data.
+    """Render a private record report in the active runtime directory.
 
     Reads only what the loop already persists — the settlements corpus, the
     decision journal, and the saved Edge Policy — and renders one markdown
@@ -864,7 +869,7 @@ def cmd_report(args: argparse.Namespace) -> None:
     failing. Pass --stdout to print instead of writing the file.
     """
     from datetime import date as _date
-    from pathlib import Path
+    from kalshi_toolbox.agent.runtime import save_report
     from kalshi_toolbox.utils.logging_setup import setup_logging
 
     setup_logging(log_level="WARNING")
@@ -922,9 +927,7 @@ def cmd_report(args: argparse.Namespace) -> None:
     if getattr(args, "stdout", False):
         print(md)
         return
-    out = Path("data/runtime/report.md")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(md, encoding="utf-8")
+    out = save_report(md)
     print(f"wrote {out}")
 
 
@@ -1871,18 +1874,18 @@ def build_parser() -> argparse.ArgumentParser:
     # --- report ---
     p_report = subparsers.add_parser(
         "report",
-        help="Render a private record report (data/runtime/report.md) from persisted data. Offline-capable.",
+        help="Render a private report in the active runtime directory. Offline-capable.",
         description=(
             "Render one markdown report about your own account from what the "
             "loop already persists: the settlements corpus, the decision "
             "journal, and the saved Edge Policy. The report stays on your "
             "machine. The live account snapshot is best-effort; without keys "
             "the report still renders and notes the snapshot's absence. Pass "
-            "--stdout to print instead of writing data/runtime/report.md."
+            "--stdout to print instead of writing report.md in the runtime directory."
         ),
     )
     p_report.add_argument("--stdout", action="store_true",
-                          help="Print the markdown instead of writing data/runtime/report.md")
+                          help="Print the markdown instead of writing report.md in the runtime directory")
     p_report.set_defaults(func=cmd_report)
 
     # --- policy ---

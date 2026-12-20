@@ -25,11 +25,11 @@ load/append/CLI layer.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from kalshi_toolbox.agent.journal import is_pending
 from kalshi_toolbox.agent.journal_store import updated_rows
+from kalshi_toolbox.agent.runtime import record_path
 from kalshi_toolbox.agent.settle import settlement_pnl
 
 DEFAULT_LEARNINGS_PATH = "data/runtime/learnings.jsonl"
@@ -391,7 +391,7 @@ def flag_rules(
 # ---------------------------------------------------------------------------
 
 def load_learnings(path: str = DEFAULT_LEARNINGS_PATH) -> List[Dict[str, Any]]:
-    p = Path(path)
+    p = record_path(DEFAULT_LEARNINGS_PATH, path)
     if not p.exists():
         return []
     out: List[Dict[str, Any]] = []
@@ -428,7 +428,7 @@ def append_learnings(
         existing.add(key)
         new.append(c)
     if new:
-        p = Path(path)
+        p = record_path(DEFAULT_LEARNINGS_PATH, path)
         p.parent.mkdir(parents=True, exist_ok=True)
         with p.open("a") as f:
             for c in new:

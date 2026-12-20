@@ -6,8 +6,9 @@ find out whether the near-certain-NO edge is real on Kalshi.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from kalshi_toolbox.agent.runtime import record_path
 
 DEFAULT_SETTLEMENTS_PATH = "data/runtime/settlements.jsonl"
 
@@ -127,7 +128,7 @@ async def fetch_settlements(kalshi_client, limit: int = 200) -> List[Dict[str, A
 
 
 def load_settlements(path: str = DEFAULT_SETTLEMENTS_PATH) -> List[Dict[str, Any]]:
-    p = Path(path)
+    p = record_path(DEFAULT_SETTLEMENTS_PATH, path)
     if not p.exists():
         return []
     rows = []
@@ -145,7 +146,7 @@ def record_settlements(rows: List[Dict[str, Any]], path: str = DEFAULT_SETTLEMEN
     seen = {(r.get("ticker"), r.get("settled_time")) for r in load_settlements(path)}
     new = [r for r in rows if (r.get("ticker"), r.get("settled_time")) not in seen]
     if new:
-        p = Path(path)
+        p = record_path(DEFAULT_SETTLEMENTS_PATH, path)
         p.parent.mkdir(parents=True, exist_ok=True)
         with p.open("a") as f:
             for r in new:

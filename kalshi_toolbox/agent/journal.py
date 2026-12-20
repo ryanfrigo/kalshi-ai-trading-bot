@@ -10,10 +10,10 @@ Stored as JSONL under the ignored runtime directory. Updates replace a checked s
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from kalshi_toolbox.agent import journal_store
+from kalshi_toolbox.agent.runtime import record_path
 
 DEFAULT_JOURNAL_PATH = "data/runtime/decision_journal.jsonl"
 
@@ -89,17 +89,17 @@ def is_pending(record: Dict[str, Any]) -> bool:
 
 
 def append_decision(record: Dict[str, Any], path: str = DEFAULT_JOURNAL_PATH) -> None:
-    journal_store.append(record, Path(path))
+    journal_store.append(record, record_path(DEFAULT_JOURNAL_PATH, path))
 
 
 def write_journal(records: List[Dict[str, Any]], path: str = DEFAULT_JOURNAL_PATH) -> None:
     """Create a journal or persist a reconciliation of its unchanged snapshot."""
-    journal_store.save(records, Path(path))
+    journal_store.save(records, record_path(DEFAULT_JOURNAL_PATH, path))
 
 
 def load_journal(path: str = DEFAULT_JOURNAL_PATH) -> List[Dict[str, Any]]:
     """Return readable records. Incomplete snapshots cannot be written back."""
-    return journal_store.read(Path(path))
+    return journal_store.read(record_path(DEFAULT_JOURNAL_PATH, path))
 
 
 def reconcile_fills(

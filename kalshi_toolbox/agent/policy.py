@@ -27,11 +27,11 @@ from __future__ import annotations
 
 import json
 import math
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from kalshi_toolbox.agent.journal import is_pending
 from kalshi_toolbox.agent.learnings import reconcile_outcomes
+from kalshi_toolbox.agent.runtime import record_path
 from kalshi_toolbox.agent.settle import settlement_to_record
 
 DEFAULT_POLICY_PATH = "data/runtime/edge_policy.json"
@@ -342,7 +342,7 @@ def build_settled_records(
 
 def load_policy(path: str = DEFAULT_POLICY_PATH) -> Optional[Dict[str, Any]]:
     """Load the active gate policy, or None if none has been saved yet."""
-    p = Path(path)
+    p = record_path(DEFAULT_POLICY_PATH, path)
     if not p.exists():
         return None
     try:
@@ -353,7 +353,7 @@ def load_policy(path: str = DEFAULT_POLICY_PATH) -> Optional[Dict[str, Any]]:
 
 def save_policy(policy: Dict[str, Any], path: str = DEFAULT_POLICY_PATH) -> None:
     """Persist the policy atomically (temp file + rename) as the active gate."""
-    p = Path(path)
+    p = record_path(DEFAULT_POLICY_PATH, path)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(p.suffix + ".tmp")
     tmp.write_text(json.dumps(policy, indent=2))

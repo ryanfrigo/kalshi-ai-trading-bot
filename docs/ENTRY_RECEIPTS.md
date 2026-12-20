@@ -10,6 +10,17 @@ Spell out long options on `run`, `daily`, `trade`, `close` and `close-all`. The 
 
 The Python helpers `place_guarded_order` and `close_position` default to `dry=True`. The MCP tools `trade` and `close` default to `confirm=false`. Use literal booleans for confirmation, preview and policy flags. Strings such as `"false"`, numbers and null are invalid. Use JSON integers for contract counts and numbers for limit prices in dollars. A malformed request can raise an MCP validation error or return `ok=false`. Stop on either result.
 
+### Find existing records before upgrading
+
+The default decision journal, saved policy, settlements, learnings and private report now share the governor's runtime directory. Changing the terminal folder no longer starts a fresh journal. From a source checkout, the default directory is `data/runtime` at the package's project root. A wheel can resolve this under the Python installation. Set the same absolute `KALSHI_RUNTIME_DIR` for the CLI, Python and MCP. Keep that directory private and outside shared or tracked folders.
+
+1. Stop writers. Back up the existing records, governor state, halt flag and audit file together. Check every previous launch directory, environment and installation.
+2. Compare timestamps and reconcile pending requests, fills and policy history before choosing a directory. Never switch to an empty directory to clear a hold. The software does not move or merge any files.
+3. With the intended configuration, inspect the active directory locally with `python -c "from kalshi_toolbox.agent.runtime import runtime_dir; print(runtime_dir())"`. Keep the path private.
+4. If another set of records is visible under the launch folder or installation, the default helpers stop. A confirmed order can return `runtime_conflict`. A policy override cannot resolve a directory conflict. Preserve the originals and review them before resuming.
+
+This check cannot discover an old folder elsewhere on disk. Custom library paths stay separate. The directional bot's database, provider cost ledger and exchange account each need their own checks. A shared local folder alone cannot isolate manual positions.
+
 ### Set optional entry conditions
 
 Both Python `place_guarded_order` and MCP `trade` support these inputs. They can only restrict a request.

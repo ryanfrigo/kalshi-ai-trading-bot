@@ -108,7 +108,7 @@ def test_improve_writes_settlements_journal_and_gate_and_closes_client(improve):
     assert _labels(load_policy()) == ["KXL"]
     assert "LOOP: pulled 5 settlement(s), reconciled 5 new outcome(s)" in out
     assert "+ BLOCK category=KXL (n=5, $-45.00)" in out
-    assert f"Saved active gate → {DEFAULT_POLICY_PATH}" in out
+    assert f"Saved active gate → {Path(DEFAULT_POLICY_PATH).absolute()}" in out
     assert err == ""
 
 
@@ -231,7 +231,7 @@ def test_lost_records_and_a_failed_pull_keep_the_block(improve):
     assert Path(DEFAULT_POLICY_PATH).read_bytes() == saved
     assert "saved gate kept: it came from 5 settled trades, this run has 0" in err
     assert DEFAULT_POLICY_PATH in err
-    assert f"Kept the saved gate → {DEFAULT_POLICY_PATH}" in out
+    assert f"Kept the saved gate → {Path(DEFAULT_POLICY_PATH).absolute()}" in out
     assert "Saved active gate" not in out
     assert "unblock" not in out
     assert "category=KXL" in out  # the gate shown is the one still in force
