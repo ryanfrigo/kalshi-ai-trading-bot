@@ -210,6 +210,9 @@ async def find_order_by_request(coid: str, ticker: str, client) -> dict | None:
 @exact_amounts()
 def verify_submission(order: dict, submitted: dict) -> None:
     """Require a recovered GET to describe the exact YES-leg order sent."""
+    if not isinstance(submitted, dict):
+        raise ValueError("invalid submitted order")
+    require_primary(submitted)
     if order["client_order_id"] != identifier(submitted["client_order_id"]):
         raise ValueError("wrong request")
     action = {"bid": "buy", "ask": "sell"}[submitted["side"]]

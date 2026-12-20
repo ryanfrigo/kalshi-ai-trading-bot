@@ -88,6 +88,9 @@ def verify_acknowledgement(data: object, submitted: dict) -> Acknowledgement:
     """Reject contradictory fields even when they are duplicated outside 'order'."""
     if not isinstance(data, dict) or not isinstance(order := data.get("order", data), dict):
         raise ValueError("missing order acknowledgement")
+    if not isinstance(submitted, dict):
+        raise ValueError("invalid submitted order")
+    require_primary(submitted)
     # A claimed order must be addressable by the independent detail lookup.
     oid = order_path_id(order.get("order_id"))
     identifier(submitted["client_order_id"])

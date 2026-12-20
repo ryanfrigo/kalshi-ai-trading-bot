@@ -23,6 +23,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.config.trading_mode import run_blocks_write, stop_current_run
 from kalshi_toolbox.risk.risk_governor import DispatchState, halt_reason_codes
+from kalshi_toolbox.utils.account_scope import require_primary
 from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin
 from kalshi_toolbox.utils.exposure import SaleReview
 from kalshi_toolbox.utils.market_quote import MarketQuote
@@ -343,19 +344,33 @@ class KalshiClient(TradingLoggerMixin):
             body = json.dumps(json_data, separators=(',', ':'))
         
         # Add query parameters to URL if present
-        if params:
-            query_string = urlencode(params)
+        query_string = urlencode(params) if params else ""
+        if query_string:
             url = f"{url}?{query_string}"
         
         order_create = ambiguous_order_create or (
             method.upper() == "POST" and endpoint.rstrip("/") == "/trade-api/v2/portfolio/events/orders"
         )
         if order_create:
+            # Decode the actual wire image once. A caller still has a reference
+            # to its dict while we wait, including after the request leaves.
+            supplied = json_data
             try:
+                json_data = exchange_object(body)
                 identifier(json_data["client_order_id"])
                 identifier(json_data["ticker"])
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError, RecursionError):
                 raise KalshiOrderBlocked("Missing order request identity") from None
+            # Recovery is restricted to the primary account and exchange.
+            # Refuse any other partition before signing or sending a request.
+            try:
+                require_primary(json_data)
+                if params is not None:
+                    if not isinstance(params, dict):
+                        raise ValueError
+                    require_primary(params)
+            except ValueError:
+                raise KalshiOrderBlocked("Unsupported order scope") from None
             try:
                 review_paths = DispatchState.locations()
                 if dispatch_state is None:
@@ -415,6 +430,19 @@ class KalshiClient(TradingLoggerMixin):
                     stop_current_run()
                     raise KalshiOrderBlocked("RESERVATION_CHANGED")
             if order_create:
+                # Compare encoded terms, since False and 0 compare equal in
+                # Python. Once dispatched, only the original terms can guide
+                # acknowledgement checks or a read-only lookup.
+                try:
+                    same_request = (
+                        json.dumps(supplied, separators=(',', ':')) == body
+                        and (urlencode(params) if params else "") == query_string
+                    )
+                except (TypeError, ValueError, RuntimeError):
+                    same_request = False
+                if not same_request:
+                    stop_current_run()
+                    raise KalshiOrderBlocked("RESERVATION_CHANGED")
                 try:
                     unchanged = dispatch_state.unchanged() and review_paths == DispatchState.locations()
                     stopped = dispatch_state.stopped()
