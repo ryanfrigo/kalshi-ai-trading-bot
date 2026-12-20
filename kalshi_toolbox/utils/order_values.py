@@ -47,11 +47,22 @@ def resting_prices(row: dict) -> tuple[Decimal | None, Decimal | None]:
     return yes, no
 
 
+def book_price(raw: object) -> Decimal:
+    """Check a single quoted price before normalizing any trailing zeros.
+
+    This limit does not apply to a weighted average, accumulated cost or fee.
+    """
+    value = fixed_amount(raw)
+    if value.as_tuple().exponent < -4:
+        raise ValueError("invalid book price")
+    return value
+
+
 def execution_prices(row: dict) -> tuple[Decimal | None, Decimal | None]:
     """Check raw execution precision before a matching cents field can hide it."""
     for field in ("yes_price_dollars", "no_price_dollars"):
-        if field in row and fixed_amount(row[field]).as_tuple().exponent < -4:
-            raise ValueError("invalid execution price")
+        if field in row:
+            book_price(row[field])
     return resting_prices(row)
 
 

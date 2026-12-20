@@ -17,7 +17,7 @@ from kalshi_toolbox.utils.order_evidence import (
     require_primary,
     requested_direction,
 )
-from kalshi_toolbox.utils.order_values import reported_contracts
+from kalshi_toolbox.utils.order_values import book_price, execution_prices, reported_contracts
 from kalshi_toolbox.utils.strict_json import successful_reply
 
 
@@ -58,7 +58,7 @@ def _terms(row: dict, sent: dict, oid: str, count: Decimal, price: Decimal) -> N
     for key in ("reduce_only", "post_only", "cancel_order_on_pause"):
         if key in row and row[key] is not sent.get(key, False):
             raise ValueError("changed order condition")
-    if "ts_ms" in row and (type(row["ts_ms"]) is not int or row["ts_ms"] <= 0):
+    if "ts_ms" in row and (type(row["ts_ms"]) is not int or not 0 < row["ts_ms"] < 2**63):
         raise ValueError("invalid receipt timestamp")
 
     intent = "yes" if sent["side"] == "bid" else "no"
@@ -76,16 +76,11 @@ def _terms(row: dict, sent: dict, oid: str, count: Decimal, price: Decimal) -> N
         value = reported_count(row, name)
         if value is not None and value != count:
             raise ValueError("changed quantity")
-    for key, wanted in (
-        ("price", price),
-        ("yes_price_dollars", price),
-        ("no_price_dollars", 1 - price),
-    ):
-        if key in row and fixed_amount(row[key]) != wanted:
-            raise ValueError("changed book price")
-    for key, wanted in (("yes_price", price), ("no_price", 1 - price)):
-        if key in row and (type(row[key]) is not int or row[key] != wanted * 100):
-            raise ValueError("conflicting price units")
+    if "price" in row and book_price(row["price"]) != price:
+        raise ValueError("changed book price")
+    yes, no = execution_prices(row)
+    if (yes is not None and yes != price) or (no is not None and no != 1 - price):
+        raise ValueError("changed book price")
 
 
 @exact_amounts()
@@ -98,7 +93,7 @@ def verify_acknowledgement(data: object, submitted: dict) -> Acknowledgement:
     identifier(submitted["client_order_id"])
     identifier(submitted["ticker"])
     count = fixed_count(submitted["count"])
-    price = fixed_amount(submitted["price"])
+    price = book_price(submitted["price"])
     if (
         not count
         or not 0 < price < 1
@@ -116,7 +111,7 @@ def verify_acknowledgement(data: object, submitted: dict) -> Acknowledgement:
             if outer is not None and outer != expected:
                 raise ValueError("conflicting response counts")
         for field in ("status", "average_fill_price", "average_fee_paid", "ts_ms"):
-            if field in data and data[field] != order.get(field):
+            if field in data and (field not in order or data[field] != order[field]):
                 raise ValueError("conflicting execution fields")
 
     ioc = submitted["time_in_force"] == "immediate_or_cancel"
