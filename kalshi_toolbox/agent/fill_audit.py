@@ -3,6 +3,7 @@
 The command and an inspectable example are in kalshi_toolbox.agent.receipts.
 Matching these two inputs cannot prove provenance, completeness or ownership.
 """
+
 from __future__ import annotations
 
 from datetime import datetime
@@ -185,7 +186,26 @@ def _chain(pages, start, end):
     return records
 
 
-def _pages(text, scope, start, end):
+class _OrderLinks:
+    """A single order can fill on several dates. Keep supplied links across gaps."""
+
+    def __init__(self):
+        self.exchange: dict[str, int] = {}
+        self.by_order: dict[str, str] = {}
+        self.by_request: dict[str, str] = {}
+
+    def observe(self, record: _Receipt):
+        order = record.fill.identity[0]
+        if self.exchange.setdefault(order, record.exchange) != record.exchange:
+            raise _Hold("partition")
+        if record.request is not None and (
+            self.by_request.setdefault(record.request, order) != order
+            or self.by_order.setdefault(order, record.request) != record.request
+        ):
+            raise _Hold("identity")
+
+
+def _pages(text, scope, start, end, links):
     if len(text.encode("utf-8")) > activity._LIMIT:
         raise _Hold("pages")
     rows = [exchange_object(line) for line in text.removesuffix("\n").split("\n")]
@@ -211,31 +231,21 @@ def _pages(text, scope, start, end):
         if history[k] != recent[k]:
             raise _Hold("overlap")
     combined = history | recent
-    exchange, by_order, by_request = {}, {}, {}
     for key, record in combined.items():
         primary = history if record.fill.time < cutoff else recent
         if key not in primary:
             raise _Hold("partition")
-        order = record.fill.identity[0]
-        if exchange.setdefault(order, record.exchange) != record.exchange:
-            raise _Hold("partition")
-        if record.request is not None and (
-            by_request.setdefault(record.request, order) != order
-            or by_order.setdefault(order, record.request) != record.request
-        ):
-            raise _Hold("identity")
+        links.observe(record)
     return combined
 
 
-def _match(ledger, pages):
+def _match(ledger, pages, links):
     scope, start, end, expected = _read_ledger(ledger)
-    saved = _pages(pages, scope, start, end)
+    saved = _pages(pages, scope, start, end, links)
     if expected.keys() - saved.keys():
         raise _Hold("missing")
     if saved.keys() - expected.keys():
         raise _Hold("extra")
-    if not expected:
-        raise _Hold("empty")
     for key, fill in expected.items():
         actual = saved[key].fill
         for name, a, b in zip(_Fill._fields, actual, fill):
@@ -247,15 +257,25 @@ def _withheld(code):
     return {"status": "withheld", "coverage_verified": False, "reason": code}
 
 
-def compare(ledger: str, pages: str) -> dict:
-    """Return only a categorical result. No paths, identifiers, values or timestamps."""
+def _compare_pairs(pairs) -> dict:
+    """Compare already paired copies after checking continuity in activity."""
+    links = _OrderLinks()
     try:
-        _match(ledger, pages)
+        for ledger, pages in pairs:
+            _match(ledger, pages, links)
+        # Quiet months still need complete pages. Never claim an empty match.
+        if not links.exchange:
+            raise _Hold("empty")
     except _Hold as issue:
         return _withheld(issue.args[0])
     except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError, RecursionError):
         return _withheld("pages")
     return {"status": "matched", "coverage_verified": False}
+
+
+def compare(ledger: str, pages: str) -> dict:
+    """Return only a categorical result. No paths, identifiers, values or timestamps."""
+    return _compare_pairs([(ledger, pages)])
 
 
 def compare_files(ledger: Path, pages: Path) -> dict:

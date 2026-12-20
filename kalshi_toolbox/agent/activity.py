@@ -7,7 +7,6 @@ positive signed holding means YES and each negative holding means NO.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -309,15 +308,10 @@ def _month_names(start: str, end: str) -> list[str]:
     return months
 
 
-def _review_months(names: list[str], read: Callable[[str], str]) -> dict:
+def _review_months(copies: dict[str, str]) -> dict:
     history = None
     monthly = {}
-    size = 0
-    for name in names:
-        text = read(name)
-        size += len(text.encode("utf-8"))
-        if size > _LIMIT:
-            raise ReviewError("ledger_range")
+    for name, text in copies.items():
         monthly[name], current = _review(text, name)
         if history is None:
             history = current
@@ -343,6 +337,27 @@ def _review_months(names: list[str], read: Callable[[str], str]) -> dict:
     return {"months": monthly, "totals": totals}
 
 
+@contextmanager
+def _month_copies(directory: Path, names: list[str]):
+    """Keep all requested copies open through the last check, including paired reviews."""
+    try:
+        root = directory.absolute()
+        if root.is_symlink() or not root.is_dir():
+            raise ReviewError("ledger_input")
+        with ExitStack() as stack:
+            copies = {}
+            size = 0
+            for name in names:
+                data = stack.enter_context(stable_copy(root / (name + ".jsonl"), _LIMIT))
+                size += len(data)
+                if size > _LIMIT:
+                    raise ReviewError("ledger_range")
+                copies[name] = data.decode("utf-8-sig")
+            yield copies
+    except (OSError, UnicodeError, RecordError):
+        raise ReviewError("ledger_input") from None
+
+
 def review_months(directory: Path, *, start: str, end: str) -> dict:
     """Review YYYY-MM.jsonl copies for every month in the inclusive interval.
 
@@ -351,15 +366,5 @@ def review_months(directory: Path, *, start: str, end: str) -> dict:
     and omitted activity cannot be inferred from the supplied files.
     """
     names = _month_names(start, end)
-    try:
-        root = directory.absolute()
-        if root.is_symlink() or not root.is_dir():
-            raise ReviewError("ledger_input")
-        with ExitStack() as stack:
-
-            def read(name: str) -> str:
-                return stack.enter_context(_read(root / (name + ".jsonl")))
-
-            return _review_months(names, read)
-    except OSError:
-        raise ReviewError("ledger_input") from None
+    with _month_copies(directory, names) as copies:
+        return _review_months(copies)

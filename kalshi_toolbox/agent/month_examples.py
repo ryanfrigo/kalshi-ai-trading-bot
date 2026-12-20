@@ -2,7 +2,7 @@
 
 import calendar
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 
 def _event(at: str, kind: str, ident: str, ticker: str, fee: str, **terms) -> dict:
@@ -136,6 +136,63 @@ def examples() -> dict[str, str]:
                     revenue="3",
                 ),
                 dict(at="2032-03-03T16:00:00Z", type="rebate", id="rebate", amount="0.02"),
+            ],
+        ),
+    }
+
+
+def receipt_examples(*, conflict: bool = False) -> dict[str, str]:
+    """Independent page fixtures. Each active month matches when checked alone."""
+    cutoff = dict(source="cutoff", scope="fiction", trades_created_ts="2032-02-15T00:00:00Z")
+
+    def receipt(n, request, ticker, day, side, qty, price, fee):
+        return dict(
+            fill_id=f"f{n}",
+            order_id=f"o{n}",
+            client_order_id=request,
+            ticker=ticker,
+            book_side=side,
+            count_fp=qty,
+            yes_price_dollars=price,
+            fee_cost=fee,
+            created_time=f"2032-{day}T12:00:00Z",
+            subaccount_number=0,
+            exchange_index=0,
+        )
+
+    def pages(number, **sources):
+        def boundary(i):
+            return int(datetime(2032, i, 1, tzinfo=timezone.utc).timestamp())
+
+        query = dict(min_ts=boundary(number), max_ts=boundary(number + 1), subaccount=0, limit=100)
+        rows = [cutoff]
+        for source, fills in sources.items():
+            rows.append(
+                dict(
+                    source=source,
+                    scope="fiction",
+                    query=query,
+                    response=dict(fills=fills, cursor=""),
+                )
+            )
+        rows.append(cutoff)
+        return "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows)
+
+    return {
+        "2032-01": pages(
+            1,
+            historical=[
+                receipt(1, "r1", "ALPHA", "01-01", "bid", "10.00", "0.50", "0.10"),
+            ],
+        ),
+        "2032-02": pages(2, historical=[], portfolio=[]),
+        "2032-03": pages(
+            3,
+            portfolio=[
+                receipt(
+                    2, "r1" if conflict else "r2", "BETA", "03-01", "bid", "5.00", "0.60", "0.05"
+                ),
+                receipt(3, "r3", "BETA", "03-02", "ask", "2.00", "0.75", "0.02"),
             ],
         ),
     }
