@@ -11,7 +11,10 @@ the output is reproducible and testable. All IO lives in the CLI.
 
 from __future__ import annotations
 
+import re
+from datetime import date as calendar_date
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any, Dict, List, Optional
 
 __all__ = ["render_report"]
@@ -19,6 +22,11 @@ __all__ = ["render_report"]
 
 def _money(v: Any) -> str:
     """Keep the sign and any significant fractions of a cent in settled cash."""
+    if type(v) is str:
+        if not re.fullmatch(r"-?[0-9]{1,30}(?:\.[0-9]{1,6})?", v):
+            return "unknown"
+    elif not _number(v):
+        return "unknown"
     value = Decimal(str(v))
     sign = "-" if value < 0 else "+"
     amount = format(value.copy_abs(), ",.6f").rstrip("0")
@@ -30,6 +38,81 @@ def _pct(v: Any) -> str:
     return f"{float(v) * 100:.0f}%"
 
 
+def _date(value: Any) -> str:
+    try:
+        if type(value) is str and calendar_date.fromisoformat(value).isoformat() == value:
+            return value
+    except ValueError:
+        pass
+    return "unknown"
+
+
+def _number(value: Any) -> bool:
+    if type(value) is Decimal:
+        return value.is_finite() and -30 <= value.adjusted() < 30
+    return type(value) in (float, int) and abs(value) < 10**30
+
+
+def _count(value: Any) -> str:
+    return str(value) if type(value) is int and 0 <= value < 2**63 else "unknown"
+
+
+def _band(row: dict) -> str:
+    """Rebuild probabilities from typed endpoints instead of copying a label."""
+    low, high = row.get("lo"), row.get("hi")
+    if not _number(low) or not _number(high) or not 0 <= low < high <= 1:
+        return "unknown"
+    return f"[{low:.2f},{high:.2f}" + ("]" if high == 1 else ")")
+
+
+def _account_cents(value: Any) -> int | None:
+    if not _number(value) or not 0 <= value < 2 * 10**17:
+        return None
+    numerator, denominator = Decimal(str(value)).as_integer_ratio()
+    cents, remainder = divmod(numerator * 100, denominator)
+    return cents if not remainder else None
+
+
+def _dollars(cents: int) -> str:
+    whole, fraction = divmod(abs(cents), 100)
+    return f"${whole:,}.{fraction:02d}"
+
+
+def _peak_history(rebase: dict, gov: dict, current: int) -> str | None:
+    """Use every known peak, including a high observed after the latest reset."""
+    prior = rebase.get("prior_peak_cents")
+    active = gov.get("peak_equity_cents", current)
+    if type(prior) is not int or not 0 < prior < 2**64:
+        return None
+    if "peak_equity_cents" in gov and (type(active) is not int or not 0 < active < 2**64):
+        return None
+    peak = max(current, prior, active)
+    tenths, remainder = divmod((peak - current) * 1000, peak)
+    tenths += 2 * remainder >= peak
+    return f"| Drawdown from all-time peak ({_dollars(peak)}) | {tenths // 10}.{tenths % 10}% |"
+
+
+def _matches_governor(gov: dict, total: int) -> bool:
+    """Check the source cents when available, allowing the governor's two-decimal rounding."""
+    dd = gov.get("drawdown_pct")
+    daily = gov.get("daily_pnl_cents")
+    if not _number(dd) or not 0 <= dd <= 100 or type(daily) is not int or abs(daily) >= 2**64:
+        return False
+    if "sod_equity_cents" in gov:
+        start = gov["sod_equity_cents"]
+        if type(start) is not int or not 0 < start < 2**64 or total - start != daily:
+            return False
+    if "peak_equity_cents" in gov:
+        peak = gov["peak_equity_cents"]
+        if type(peak) is not int or not 0 < peak < 2**64 or peak < gov.get("sod_equity_cents", 0):
+            return False
+        peak = max(peak, total)
+        measured = Fraction(100 * (peak - total), peak)
+        if abs(measured - Fraction(str(dd))) > Fraction(1, 200):
+            return False
+    return True
+
+
 def _account_section(equity: Optional[Dict[str, Any]]) -> List[str]:
     if not equity:
         return [
@@ -39,68 +122,71 @@ def _account_section(equity: Optional[Dict[str, Any]]) -> List[str]:
             "",
         ]
     gov = equity.get("governor") or {}
-    # read_errors holds tickers, which this report does not print: use it, never print it.
+    # Read errors can include tickers. Never interpolate them or the halt note.
     errors = equity.get("read_errors") or []
-    balance_read = "balance" not in errors
-    # A corrupt state file leaves the governor no baselines to measure from.
-    state_ok = (
-        not any(r.startswith("STATE_CORRUPT") for r in gov.get("reasons") or [])
-        and gov.get("drawdown_pct") is not None
-        and gov.get("daily_pnl_cents") is not None
+    total, cash = _account_cents(equity.get("equity")), _account_cents(equity.get("cash"))
+    balance_read = (
+        "balance" not in errors and total is not None and cash is not None and cash <= total
     )
     unavailable = "unavailable (read failed)"
-    equity_cell = f"${float(equity.get('equity', 0)):,.2f}" if balance_read else unavailable
-    cash_cell = f"${float(equity.get('cash', 0)):,.2f}" if balance_read else unavailable
-    n_open = len(equity.get("positions") or [])
-    open_cell = (
-        f"at least {n_open} (read incomplete)"
-        if any(e.startswith("position") for e in errors)
-        else str(n_open)
-    )
+    positions = equity.get("positions")
+    open_cell = unavailable
+    if isinstance(positions, list):
+        incomplete = any(isinstance(e, str) and e.startswith("position") for e in errors)
+        open_cell = f"at least {len(positions)} (read incomplete)" if incomplete else str(len(positions))
     lines = [
         "## Account (whole account)",
         "",
-        "These are **whole-account** figures. If the account is also traded by "
-        "hand or by another program, equity, drawdown and day P&L include those "
-        "positions too. The edge of the journaled trades is measured below, "
-        "from the decision journal against settled outcomes.",
+        "These are **whole-account** figures. Equity changes can include external cash flows "
+        "and positions traded by hand or by another program. Review the journal separately.",
         "",
         "| Metric | Value |",
         "|---|---|",
-        f"| Equity | {equity_cell} |",
-        f"| Cash | {cash_cell} |",
+        f"| Equity | {_dollars(total) if balance_read else unavailable} |",
+        f"| Cash | {_dollars(cash) if balance_read else unavailable} |",
         f"| Open positions | {open_cell} |",
     ]
+    observed = gov.get("current_equity_cents", total)
+    consistent = (
+        balance_read
+        and type(observed) is int
+        and observed == total
+        and not any(str(r).startswith("STATE_CORRUPT") for r in gov.get("reasons") or [])
+    )
     rebase = equity.get("rebase")
-    if rebase and balance_read:
-        # The governor's peak was re-baselined, so its drawdown restarts near 0.
-        # Show the all-time figure too, so the report never hides a drawdown.
-        peak = rebase["prior_peak_cents"] / 100
-        all_time = (peak - float(equity.get("equity", 0))) / peak * 100
-        lines.append(f"| Drawdown from all-time peak (${peak:,.2f}) | {all_time:.1f}% |")
+    peak = None
+    if rebase is not None and balance_read:
+        peak = _peak_history(rebase, gov, total) if consistent and isinstance(rebase, dict) else None
+        lines.append(peak or "| Peak history unavailable | Review the saved peaks and account snapshot. |")
     if gov:
-        dd_label = (
-            f"Drawdown since governor re-baseline ({rebase['date']})" if rebase
-            else "Drawdown from peak"
-        )
-        if balance_read and state_ok:
-            # Without a balance or baselines these would be false.
+        dd = gov.get("drawdown_pct")
+        daily = gov.get("daily_pnl_cents")
+        valid = consistent and _matches_governor(gov, total)
+        if valid:
+            label = "Drawdown from peak"
+            if isinstance(rebase, dict):
+                label = f"Drawdown since governor re-baseline ({_date(rebase.get('date'))})"
             lines += [
-                f"| {dd_label} | {gov.get('drawdown_pct', 0)}% |",
-                f"| Day P&L | {_money(gov.get('daily_pnl_cents', 0) / 100)} |",
+                f"| {label} | {dd}% |",
+                f"| Day P&L | {'-' if daily < 0 else '+'}{_dollars(daily)} |",
             ]
-        lines.append(f"| Governor halted | {'YES' if gov.get('halted') else 'no'} |")
+        elif balance_read:
+            lines.append("| Daily figures unavailable | Verify the saved baseline and snapshot. |")
+        status = "YES" if gov.get("halted") is True else "unknown"
+        if valid and gov.get("halted") is False:
+            status = "no"
+        lines.append(f"| Governor halted | {status} |")
+    if peak:
+        lines += [
+            "",
+            "_The all-time drawdown includes external cash flows and positions outside the "
+            "journal. The peak covers recorded observations only._",
+        ]
     if gov.get("preview"):
         lines += [
             "",
             "_The governor is a read-only preview. It cannot authorize orders, reset the day "
             "or save a new peak. Missing or stale baselines require separate review._",
-        ]
-    if rebase and balance_read:
-        lines += [
-            "",
-            "_The all-time drawdown includes withdrawals and any trades made "
-            "outside the journal, so it is not the journaled strategy's drawdown._",
         ]
     lines.append("")
     return lines
@@ -108,7 +194,14 @@ def _account_section(equity: Optional[Dict[str, Any]]) -> List[str]:
 
 def _verdict_section(edge: Dict[str, Any]) -> List[str]:
     def _metric(m: Optional[Dict[str, Any]]) -> str:
-        return f"{m['value']:.4f} (n={m['n']})" if m else "n/a"
+        return f"{m['value']:.4f} (n={_count(m['n'])})" if m else "n/a"
+
+    verdict = edge.get("verdict", "n/a")
+    if type(verdict) is not str or not re.fullmatch(r"[A-Za-z0-9 .,'’—()+$%>=/;-]{1,500}", verdict):
+        verdict = "REVIEW REQUIRED. Unexpected verdict text."
+
+    def optional_count(key: str) -> str:
+        return _count(edge[key]) if key in edge else "unchecked"
 
     checked = "n_scored" in edge
     verification = "Forward outcomes excluded" if checked else "Older forward outcomes to verify"
@@ -120,14 +213,17 @@ def _verdict_section(edge: Dict[str, Any]) -> List[str]:
     )
     details = []
     if checked:
-        details.append(f"| Scored after verification | {edge['n_scored']} |")
-        details.append(f"| Disputed outside forward sample | {edge.get('unverified_excluded', 0)} |")
+        details.append(f"| Scored after verification | {_count(edge['n_scored'])} |")
+        details.append(f"| Disputed outside forward sample | {_count(edge.get('unverified_excluded', 0))} |")
         cash = edge.get("settled_cash")
         if cash:
             stress = cash["net_without_best_event"]
+            units = cash.get("units")
+            if type(units) is not str or not re.fullmatch(r"[0-9]{1,30}\.[0-9]{2}", units):
+                units = "unknown"
             details.extend([
-                f"| Contracts in sample | {cash['units']} |",
-                f"| Distinct events | {cash['events'] if cash['events'] is not None else 'unknown'} |",
+                f"| Contracts in sample | {units} |",
+                f"| Distinct events | {_count(cash['events'])} |",
                 f"| Net after fees | {_money(cash['net_dollars'])} |",
                 f"| Net without best event | {_money(stress) if stress is not None else 'unknown'} |",
             ])
@@ -135,29 +231,30 @@ def _verdict_section(edge: Dict[str, Any]) -> List[str]:
     coverage = edge.get("forecast_coverage")
     if coverage:
         details.extend([
-            f"| Valid forecasts | {coverage['valid']} of {coverage['total']} |",
-            f"| Missing forecasts | {coverage['missing']} |",
-            f"| Invalid forecasts | {coverage['invalid']} |",
-            f"| Invalid outcomes | {coverage['invalid_outcomes']} |",
-            f"| Forecasts with an entry price | {coverage['paired']} |",
+            f"| Valid forecasts | {_count(coverage['valid'])} of {_count(coverage['total'])} |",
+            f"| Missing forecasts | {_count(coverage['missing'])} |",
+            f"| Invalid forecasts | {_count(coverage['invalid'])} |",
+            f"| Invalid outcomes | {_count(coverage['invalid_outcomes'])} |",
+            f"| Forecasts with an entry price | {_count(coverage['paired'])} |",
         ])
 
     return [
         "## Edge verdict (forward-only)",
         "",
-        f"> **{edge.get('verdict', 'n/a')}**",
+        f"> **{verdict}**",
         "",
         "Scores cover journal entries where the recorded resolution followed the trade. "
         f"{description}A timing check alone cannot establish out-of-sample performance.",
         "",
         "| Metric | Value |",
         "|---|---|",
-        f"| Settled trades (journal) | {edge.get('n_settled', 0)} |",
-        f"| Settled markets with unassigned buys | {edge.get('unassigned_settlements', 'unchecked')} |",
-        f"| {verification} | {edge.get('unverified_outcomes', 'unchecked')} |",
-        f"| Forward by timestamp | {edge.get('n_forward', 0)} |",
+        f"| Settled trades (journal) | {_count(edge.get('n_settled', 0))} |",
+        f"| Settled markets with unassigned buys | {optional_count('unassigned_settlements')} |",
+        f"| {verification} | {optional_count('unverified_outcomes')} |",
+        f"| Forward by timestamp | {_count(edge.get('n_forward', 0))} |",
         *details,
-        f"| Quarantined (suspect / unknown) | {edge.get('n_suspect', 0)} / {edge.get('n_unknown', 0)} |",
+        f"| Quarantined (suspect / unknown) | "
+        f"{_count(edge.get('n_suspect', 0))} / {_count(edge.get('n_unknown', 0))} |",
         f"| Brier score | {_metric(edge.get('brier'))} |",
         f"| Log loss | {_metric(edge.get('log_loss'))} |",
         "",
@@ -188,11 +285,12 @@ def _settlements_section(summary: Dict[str, Any]) -> List[str]:
     if by_side:
         lines += ["| Side held | n | Binary n | Binary win rate | P&L |", "|---|---|---|---|---|"]
         for side, d in sorted(by_side.items()):
+            side_name = side.upper() if side in ("yes", "no", "mixed", "YES", "NO", "MIXED") else "UNKNOWN"
             side_n = d.get("n", 0)
             binary = d.get("binary_n", side_n)
             side_wr = _pct(d.get("wins", 0) / binary) if binary else "n/a"
             lines.append(
-                f"| {side.upper()} | {side_n} | {binary} | {side_wr} | {_money(d.get('pnl', 0))} |"
+                f"| {side_name} | {side_n} | {binary} | {side_wr} | {_money(d.get('pnl', 0))} |"
             )
         lines.append("")
     return lines
@@ -223,7 +321,7 @@ def _calibration_section(edge: Dict[str, Any]) -> List[str]:
     ]
     for b in table:
         lines.append(
-            f"| {b.get('bucket')} | {b.get('n')} | "
+            f"| {_band(b)} | {_count(b.get('n'))} | "
             f"{_pct(b.get('predicted'))} | {_pct(b.get('actual'))} |"
         )
     lines.append("")
@@ -232,7 +330,7 @@ def _calibration_section(edge: Dict[str, Any]) -> List[str]:
         lines += [
             "### Forecast and entry price",
             "",
-            f"Both rows use the same {pair['n']} {'trade' if pair['n'] == 1 else 'trades'}. "
+            f"Both rows use the same {_count(pair['n'])} {'trade' if pair['n'] == 1 else 'trades'}. "
             "Lower scores are better. The entry price may reflect a later fill. "
             "It cannot establish which estimate was available pre-trade. "
             "Neither score measures profit or accounts for related events.",
@@ -250,40 +348,49 @@ def _policy_section(policy: Optional[Dict[str, Any]]) -> List[str]:
     lines = [
         "## Edge Policy — what the record currently blocks",
         "",
-        "The pre-trade gate the settled record has *earned*: categories the "
-        "account provably loses money in are blocked on the next `cli trade` "
-        "(the example strategies don't read the policy). It is re-derived "
-        "from the whole record each run, so a block lifts if the group's "
-        "net P&L returns to break-even.",
+        "This section describes the saved rules. It cannot confirm which rules were active "
+        "for a particular decision or predict future losses.",
         "",
     ]
     if not policy:
-        lines += ["_No derived policy yet (run `python cli.py improve`)._", ""]
+        lines += [
+            "_No readable policy. Preserve and check existing records privately before "
+            "considering `python cli.py improve`._", "",
+        ]
         return lines
     meta = policy.get("meta") or {}
     lines.append(
-        f"Derived from **{meta.get('settled_n', 0)} settled trades** "
-        f"on {meta.get('generated_date', '?')}."
+        f"Derived from **{_count(meta.get('settled_n'))} settled trades** "
+        f"on {_date(meta.get('generated_date'))}."
     )
     lines.append("")
     blocks = policy.get("blocks") or []
     if blocks:
-        lines += ["| Blocked | n | P&L |", "|---|---|---|"]
-        for b in blocks:
-            lines.append(
-                f"| {b.get('dimension')}={b.get('label')} | {b.get('n')} | "
-                f"{_money(b.get('pnl', 0))} |"
-            )
+        lines += [
+            "Labels are private. Row numbers follow the saved block list.", "",
+            "| Blocked | n | P&L |", "|---|---|---|",
+        ]
+        for number, block in enumerate(blocks, 1):
+            # Labels may be proprietary or contain Markdown. A numbered row
+            # still lets the operator find this entry in the original record.
+            dimension = block.get("dimension")
+            kind = dimension if dimension in ("category", "method") else "unknown"
+            pnl = block.get("pnl")
+            net = _money(pnl) if _number(pnl) else "unknown"
+            lines.append(f"| {kind} #{number} | {_count(block.get('n'))} | {net} |")
     else:
-        lines.append("_No blocks — no n≥5 group is net-negative._")
+        lines.append("_No blocks listed in the saved policy._")
     lines.append("")
     haircuts = policy.get("haircuts") or []
     if haircuts:
-        lines += ["Overconfidence haircuts:", ""]
+        lines += ["### Overconfidence adjustments", ""]
         for h in haircuts:
+            shrink, gap = h.get("shrink_to"), h.get("gap")
+            target = _pct(shrink) if _number(shrink) and 0 <= shrink <= 1 else "unknown"
+            difference = _pct(gap) if _number(gap) and 0 <= gap <= 1 else "unknown"
             lines.append(
-                f"- band {h.get('band')}: shrink to {_pct(h.get('shrink_to'))} "
-                f"(gap {_pct(h.get('gap'))}, n={h.get('n')})"
+                f"- Band {_band(h)}, shrink to {target} "
+                f"(gap {difference}, n={_count(h.get('n'))})"
             )
         lines.append("")
     return lines
@@ -309,7 +416,7 @@ def render_report(
     lines: List[str] = [
         "# Account Record Report",
         "",
-        f"_Generated by `python cli.py report` on {date}._",
+        f"_Generated by `python cli.py report` on {_date(date)}._",
         "",
         "A private report for your own Kalshi account, computed locally from "
         "Kalshi's settlements, your decision journal and the saved Edge Policy.",

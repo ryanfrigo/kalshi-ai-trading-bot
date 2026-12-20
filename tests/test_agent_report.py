@@ -178,7 +178,8 @@ def test_account_section_says_figures_are_whole_account():
 
 def test_policy_block_and_haircut_render():
     md = _render()
-    assert "category=KXCPI" in md
+    assert "KXCPI" not in md
+    assert "| category #1 | 6 | -$12.50 |" in md
     assert "shrink to 62%" in md
 
 
@@ -319,5 +320,5 @@ def test_a_governor_with_no_reasons_key_still_publishes_its_figures():
 
 def test_a_policy_with_no_blocks_says_so():
     md = _render(policy={"meta": {"settled_n": 3, "generated_date": "2026-07-02"}})
-    assert "_No blocks — no n≥5 group is net-negative._" in md
+    assert "_No blocks listed in the saved policy._" in md
     assert "| Blocked | n | P&L |" not in md
