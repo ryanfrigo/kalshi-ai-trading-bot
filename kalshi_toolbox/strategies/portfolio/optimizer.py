@@ -24,8 +24,6 @@ import math
 import numpy as np
 from typing import Dict, List
 from scipy.optimize import minimize
-import warnings
-warnings.filterwarnings('ignore')
 
 from kalshi_toolbox.utils.database import DatabaseManager
 from kalshi_toolbox.clients.kalshi_client import KalshiClient

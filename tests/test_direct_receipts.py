@@ -111,7 +111,7 @@ def test_nested_reply_cannot_hide_conflicting_fields(change):
     both_refuse({"order": reply(), **change})
 
 
-@pytest.mark.parametrize("side,action", itertools.product(("yes", "no"), ("buy", "sell")))
+@pytest.mark.parametrize("side,action", tuple(itertools.product(("yes", "no"), ("buy", "sell"))))
 def test_direction_and_improvement_are_measured_on_yes_book(side, action):
     intent = terms(side, action)
     wire = build_order_v2_payload(**intent)
