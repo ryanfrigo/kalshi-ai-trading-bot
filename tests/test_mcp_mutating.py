@@ -287,7 +287,7 @@ async def test_cap_counts_resting_buys(ex):
 # trade: price bounds 1..99c
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("price", [0.0, 0.004, -0.5, 0.995, 1.0, 1.5, 50.0])
+@pytest.mark.parametrize("price", [0.0, 0.004, -0.5, 0.505, 0.995, 1.0, 1.5, 50.0])
 @pytest.mark.parametrize("confirm", [False, True])
 async def test_trade_price_outside_1_to_99_cents_is_refused(ex, price, confirm):
     out = await server.trade(ticker="T-A", side="yes", count=1, price=price, confirm=confirm)
@@ -295,17 +295,16 @@ async def test_trade_price_outside_1_to_99_cents_is_refused(ex, price, confirm):
     assert ex.posts == []
 
 
-@pytest.mark.parametrize("price, cents", [(0.01, 1), (0.99, 99), (0.505, 50)])
+@pytest.mark.parametrize("price, cents", [(0.01, 1), (0.99, 99), (0.50, 50)])
 async def test_trade_price_on_the_bounds_is_accepted(ex, price, cents):
     out = await server.trade(ticker="T-A", side="yes", count=1, price=price, confirm=True)
     assert out["price_cents"] == cents and ex.posts[0]["price"] == f"{cents / 100:.4f}"
 
 
 @pytest.mark.parametrize("price", [math.nan, math.inf, -math.inf])
-async def test_trade_non_finite_price_raises_before_any_order(ex, price):
-    with pytest.raises((ValueError, OverflowError)):
-        await server.trade(ticker="T-A", side="yes", count=1, price=price, confirm=True)
-    assert ex.posts == []
+async def test_trade_non_finite_price_is_refused_before_any_read(ex, price):
+    out = await server.trade(ticker="T-A", side="yes", count=1, price=price, confirm=True)
+    assert not out["ok"] and not ex.log
 
 
 async def test_trade_with_empty_book_is_refused(ex):
@@ -453,15 +452,15 @@ async def test_close_with_no_position_is_refused(ex, fp):
     assert ex.posts == []
 
 
-@pytest.mark.parametrize("price, cents", [(5.0, 99), (0.99, 99), (0.01, 1)])
-async def test_close_explicit_price_is_clamped_to_99(ex, price, cents):
+@pytest.mark.parametrize("price, cents", [(0.99, 99), (0.01, 1)])
+async def test_close_preserves_explicit_price(ex, price, cents):
     ex.positions["T-A"] = "2.00"
     out = await server.close(ticker="T-A", price=price, confirm=True)
     assert out["price_cents"] == cents and ex.posts[0]["price"] == f"{cents / 100:.4f}"
 
 
-@pytest.mark.parametrize("price", [0.0, 0.004, -1.0])
-async def test_close_price_below_one_cent_is_refused(ex, price):
+@pytest.mark.parametrize("price", [0.0, 0.004, -1.0, 5.0])
+async def test_close_price_outside_cent_grid_is_refused(ex, price):
     ex.positions["T-A"] = "2.00"
     out = await server.close(ticker="T-A", price=price, confirm=True)
     assert out["ok"] is False and ex.posts == []

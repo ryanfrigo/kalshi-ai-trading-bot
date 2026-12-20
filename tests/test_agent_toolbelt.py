@@ -123,7 +123,7 @@ class _MarketClient:
         self._no_ask, self._yes_ask, self._cash = no_ask, yes_ask, cash
         self.placed = []
     async def get_market(self, ticker):
-        return {"market": {"status": "active",
+        return {"market": {"ticker": ticker, "status": "active",
                            "yes_bid_dollars": 0.03, "yes_ask_dollars": self._yes_ask,
                            "no_bid_dollars": round(1 - self._yes_ask - 0.02, 2),
                            "no_ask_dollars": self._no_ask}}
@@ -375,10 +375,10 @@ from kalshi_toolbox.agent.toolbelt import close_position
 
 class _FillClient(_MarketClient):
     def __init__(self, order):
-        super().__init__(no_ask=0.60)
+        super().__init__(no_ask=0.60, yes_ask=0.43)
         self.order = order
     async def get_positions(self, ticker=None):
-        return {"market_positions": [{"ticker": ticker, "position_fp": "5.00"}]}
+        return {"market_positions": [{"ticker": ticker, "position_fp": "5.00"}], "cursor": ""}
     async def _held_on_side(self, ticker, side):
         return 5.0
     async def place_order(self, **kw):

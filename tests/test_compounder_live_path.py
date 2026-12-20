@@ -503,7 +503,7 @@ class TClient:
 
     async def get_market(self, ticker):
         self.market_calls += 1
-        return {"market": {"status": self.status, "yes_bid_dollars": 0.03, "yes_ask_dollars": 0.10,
+        return {"market": {"ticker": ticker, "status": self.status, "yes_bid_dollars": 0.03, "yes_ask_dollars": 0.10,
                            "no_bid_dollars": 0.88, "no_ask_dollars": 0.95}}
 
     async def get_balance(self):

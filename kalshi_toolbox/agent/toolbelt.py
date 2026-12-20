@@ -17,6 +17,9 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from kalshi_toolbox.clients.kalshi_client import KalshiOrderOutcomeUnknown
+from kalshi_toolbox.utils.account_pages import hundredths, position_units
+from kalshi_toolbox.utils.entry_receipts import entry_ask
+from kalshi_toolbox.utils.market_evidence import exit_bids, market_for_ticker
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +35,23 @@ def _normalize_ticker(ticker) -> Optional[str]:
         return None
     t = ticker.strip().upper()
     return t if _TICKER_RE.fullmatch(t) else None
+
+
+def _limit_cents(price: object) -> int:
+    """Return zero for any limit we cannot represent exactly on a cent grid."""
+    if type(price) not in (float, int) or not 0 < price < 1:
+        return 0
+    try:
+        return hundredths(price)
+    except ValueError:
+        return 0
+
+
+def _active_market(data: dict, ticker: str) -> dict:
+    market = market_for_ticker(data, ticker)
+    if market["status"] != "active":
+        raise ValueError("Inactive market")
+    return market
 
 
 def cap_count(
@@ -258,7 +278,6 @@ async def place_guarded_order(
     ``override_policy=True`` forces it through anyway.
     """
     from kalshi_toolbox.risk.risk_governor import RiskGovernor
-    from kalshi_toolbox.utils.market_prices import get_market_prices, is_tradeable_market
     from kalshi_toolbox.agent.journal import (make_decision_record, append_decision,
                                    mark_outcome_unknown, DEFAULT_JOURNAL_PATH)
     from kalshi_toolbox.agent.policy import (load_policy, apply_policy, policy_is_well_formed,
@@ -274,7 +293,6 @@ async def place_guarded_order(
         return {"ok": False, "reason": "size capped to 0 (invalid count)"}
     if (
         type_ not in ("market", "limit")
-        or (price is not None and type(price) not in (int, float))
         or type(max_position_pct) not in (int, float)
         or (est_prob is not None and (type(est_prob) not in (float, int) or not 0 <= est_prob <= 1))
         or (expiration_ts is not None and (type(expiration_ts) is not int
@@ -288,6 +306,8 @@ async def place_guarded_order(
     if not max_position_pct <= cap_pct:  # also catches NaN
         max_position_pct = cap_pct
 
+    if price is not None and not _limit_cents(price):
+        return {"ok": False, "reason": "price out of range 1..99 cents or not whole cents"}
     clean = _normalize_ticker(ticker)
     if clean is None:
         return {"ok": False, "reason": f"invalid ticker {ticker!r}"}
@@ -329,15 +349,14 @@ async def place_guarded_order(
                            "est_prob_shrunk_to": est_prob}
 
     md = await kalshi_client.get_market(ticker)
-    m = md.get("market", {})
-    if m.get("status") != "active" or not is_tradeable_market(m):
-        return {"ok": False, "reason": f"market_not_tradeable(status={m.get('status')})"}
-
-    yb, ya, nb, na = get_market_prices(m)
-    chosen = price if price is not None else (na if side == "no" else ya)
-    price_cents = int(round(chosen * 100))
-    if not (1 <= price_cents <= 99):
-        return {"ok": False, "reason": f"price {price_cents}c out of range 1..99"}
+    try:
+        _active_market(md, ticker)
+        # An implicit price must quote at least one whole contract when size is
+        # supplied. An explicit resting limit need not cross the displayed ask.
+        ask = entry_ask(md, ticker=ticker, side=side, count=1 if price is None else 0)
+    except ValueError:
+        return {"ok": False, "reason": "market_not_tradeable"}
+    price_cents = _limit_cents(price) if price is not None else ask
 
     bal = await kalshi_client.get_balance()
     cash = int(bal.get("balance", 0) or 0)
@@ -411,17 +430,20 @@ async def place_guarded_order(
     return result
 
 
-def resolve_sell(position_fp, requested_count: Optional[int] = None):
-    """Resolve a close request to (side, count). Sells the side actually held
-    (YES if position_fp>0 else NO) and never more than is held. Returns
-    (None, 0) for a flat position."""
-    fp = float(position_fp)
-    if abs(fp) < 0.5:
+def _whole_lots(units: int, requested: Optional[int]):
+    held = abs(units) // 100
+    if not held or (requested is not None and (type(requested) is not int or requested <= 0)):
         return None, 0
-    side = "yes" if fp > 0 else "no"
-    held = int(round(abs(fp)))
-    count = held if requested_count is None else min(int(requested_count), held)
-    return side, max(0, count)
+    return "yes" if units > 0 else "no", held if requested is None else min(requested, held)
+
+
+def resolve_sell(position_fp, requested_count: Optional[int] = None):
+    """Only whole contracts on the side actually held can be sold."""
+    try:
+        units = hundredths(position_fp, signed=True)
+    except ValueError:
+        return None, 0
+    return _whole_lots(units, requested_count)
 
 
 async def close_position(
@@ -441,7 +463,6 @@ async def close_position(
     ``KalshiClient.place_order`` blocks the sell on MANUAL_HALT and allows a
     reduce-only IOC sell up to held on DAILY_LOSS / DRAWDOWN.
     """
-    from kalshi_toolbox.utils.market_prices import get_market_prices
     from kalshi_toolbox.agent.journal import (make_decision_record, append_decision,
                                    mark_outcome_unknown, DEFAULT_JOURNAL_PATH)
 
@@ -449,18 +470,21 @@ async def close_position(
         return {"ok": False, "reason": "invalid dry flag"}
     if (
         (count is not None and (type(count) is not int or not 0 < count < 2**53))
-        or (price is not None and type(price) not in (int, float))
         or not isinstance(rationale, str)
     ):
         return {"ok": False, "reason": "invalid sale terms"}
+    if price is not None and not _limit_cents(price):
+        return {"ok": False, "reason": "price out of range 1..99 cents or not whole cents"}
     clean = _normalize_ticker(ticker)
     if clean is None:
         return {"ok": False, "reason": f"invalid ticker {ticker!r}", "ticker": ticker}
     ticker = clean
     pos = await kalshi_client.get_positions(ticker=ticker)
-    mine = [p for p in pos.get("market_positions", []) if p.get("ticker") == ticker]
-    fp = float(mine[0].get("position_fp", "0")) if mine else 0.0
-    side, n = resolve_sell(fp, count)
+    try:
+        units = position_units(pos, ticker, allow_empty=True)
+    except ValueError:
+        return {"ok": False, "reason": "sellable_unreadable", "ticker": ticker}
+    side, n = _whole_lots(units, count)
     if not side or n < 1:
         return {"ok": False, "reason": "no position to close", "ticker": ticker}
 
@@ -470,20 +494,21 @@ async def close_position(
     sellable = await _sellable_contracts(kalshi_client, ticker, side)
     if sellable is None:
         return {"ok": False, "reason": "sellable_unreadable", "ticker": ticker, "side": side}
-    n = min(n, int(math.floor(sellable + 1e-9)))
+    n = min(n, math.floor(sellable))
     if n < 1:
         return {"ok": False, "reason": "nothing sellable (resting orders cover the holding)",
                 "ticker": ticker, "side": side}
 
-    m = (await kalshi_client.get_market(ticker)).get("market", {})
-    yb, ya, nb, na = get_market_prices(m)
+    md = await kalshi_client.get_market(ticker)
+    try:
+        yb, nb = exit_bids(_active_market(md, ticker))
+    except ValueError:
+        return {"ok": False, "reason": "market_not_tradeable", "ticker": ticker}
     bid = yb if side == "yes" else nb
-    sell_price = price if price is not None else bid
-    price_cents = int(round(sell_price * 100))
-    if price_cents < 1:
-        return {"ok": False, "reason": f"no bid to sell into ({side} bid {bid:.2f})",
+    price_cents = _limit_cents(price if price is not None else bid)
+    if not price_cents:
+        return {"ok": False, "reason": "no bid in whole cents",
                 "ticker": ticker, "side": side, "count": n}
-    price_cents = min(99, price_cents)
 
     coid = str(uuid.uuid4())
     if dry:

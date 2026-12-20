@@ -6,6 +6,8 @@ Start with the [offline study](PAPER_STUDY.md). It needs no account. The portfol
 
 The Python helpers `place_guarded_order` and `close_position` default to `dry=True`. The MCP tools `trade` and `close` default to `confirm=false`. Use literal booleans for confirmation, preview and policy flags. Strings such as `"false"`, numbers and null are invalid. Use JSON integers for contract counts and numbers for limit prices in dollars. A malformed request can raise an MCP validation error or return `ok=false`. Stop on either result.
 
+A buy at 0.29 keeps its 29¢ limit. A limit of 0.295 is refused. If you omit the price, the helper needs a whole-cent ask for a buy or a whole-cent bid for a sale. A limit may rest without filling. A holding of 2.75 supports at most two whole contracts before subtracting resting orders. An incomplete inventory read or a market response for a different ticker blocks the close.
+
 These previews can read an authenticated account. Confirming a request can send an order. A boolean cannot establish user consent, prove who owns a position or enforce a dedicated allocation. Keep tools that can place orders disconnected from untrusted inputs. For experiments without credentials, use the [paper study](PAPER_STUDY.md).
 
 ## Which records count

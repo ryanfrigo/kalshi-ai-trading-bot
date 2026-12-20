@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from decimal import Context, Decimal, localcontext
 import re
 
+from kalshi_toolbox.utils.market_evidence import exit_bids
+
 
 @dataclass(frozen=True)
 class EntryReceipt:
@@ -112,6 +114,9 @@ def entry_ask(data: object, *, ticker: str, side: str, count: int) -> int:
             raise ValueError("Missing or invalid ask")
     if min(asks.values()) >= 99 or asks[side] > 99:
         raise ValueError("Unavailable ask")
+    yes_bid, no_bid = exit_bids(market)
+    if sum(asks.values()) < 100 or yes_bid > asks["yes"] / 100 or no_bid > asks["no"] / 100:
+        raise ValueError("Crossed market")
     size = side + "_ask_size_fp"
     if size in market and _amount(market[size], count=True) < count:
         raise ValueError("Insufficient displayed size")
