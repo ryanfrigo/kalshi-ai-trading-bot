@@ -1,189 +1,362 @@
-"""
-Generate a static HTML dashboard for paper trading signals.
-Can be served via GitHub Pages or opened locally.
-"""
+"""Render a private, offline paper signal report. No account or provider calls."""
 
-import os
+import argparse
 from datetime import datetime, timezone
-from .tracker import get_all_signals, get_stats
+import os
+from pathlib import Path
+from stat import S_ISREG
+import tempfile
+
+from .signal_review import Summary, example, summarize
+from .tracker import DB_PATH, get_all_signals
+
+REPORT = Path(DB_PATH).with_name("paper_ledger.html")
+_MARKER = "<!doctype html>\n<!-- KalshiBot local paper ledger v1 -->\n"
 
 
-def generate_html(output_path: str = None) -> str:
-    """Generate the dashboard HTML and optionally write to file."""
-    stats = get_stats()
-    signals = get_all_signals()
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+def _money(units: int | None, *, detailed=False) -> str:
+    if units is None:
+        return "—"
+    digits = 4 if detailed or units % 100 else 2
+    return ("−" if units < 0 else "") + f"${abs(units) / 10000:,.{digits}f}"
 
-    # Build cumulative P&L series for chart
-    settled = [s for s in reversed(signals) if s["outcome"] != "pending"]
-    cum_pnl = []
-    running = 0.0
-    for s in settled:
-        running += s["pnl"] or 0
-        cum_pnl.append({"x": s["settled_at"] or s["timestamp"], "y": round(running, 2)})
 
-    # Signal rows
-    rows_html = ""
-    for s in signals:
-        outcome_badge = {
-            "win": '<span class="badge win">WIN</span>',
-            "loss": '<span class="badge loss">LOSS</span>',
-            "pending": '<span class="badge pending">PENDING</span>',
-        }.get(s["outcome"], s["outcome"])
+def _chart(view: Summary) -> str:
+    if len(view.gross) < 2:
+        return '<div class="empty">The chart starts with the first verified settlement.</div>'
+    series = view.gross + (view.estimate or [])
+    # Outward whole-cent ticks keep sub-cent returns visible around zero.
+    hi = max(100, -(-max(series) // 100) * 100)
+    lo = min(-100, (min(series) // 100) * 100)
+    n = len(view.gross) - 1
 
-        pnl_str = f"${s['pnl']:.2f}" if s["pnl"] is not None else "—"
-        pnl_class = "pos" if (s["pnl"] or 0) > 0 else "neg" if (s["pnl"] or 0) < 0 else ""
+    def y(value):
+        return 8 + 174 * ((hi - value) / (hi - lo))
 
-        ts = s["timestamp"][:16].replace("T", " ")
+    def curve(items):
+        return " ".join(f"{i * 600 / n:.2f},{y(value):.2f}" for i, value in enumerate(items))
 
-        rows_html += f"""
-        <tr>
-            <td>{ts}</td>
-            <td title="{s['market_id']}">{_trunc(s['market_title'], 50)}</td>
-            <td>{s['side']}</td>
-            <td>{s['entry_price']:.0%}</td>
-            <td>{s['confidence']:.0%}</td>
-            <td>{s['strategy']}</td>
-            <td>{outcome_badge}</td>
-            <td class="{pnl_class}">{pnl_str}</td>
-            <td title="{_escape(s['reasoning'])}">{_trunc(s['reasoning'], 40)}</td>
-        </tr>"""
+    labels, guides = [], []
+    for value in (hi, 0, lo):
+        at = y(value)
+        guides.append(f'<path class="grid" d="M0 {at:.2f}H600"/>')
+        if value == 0 or abs(at - y(0)) >= 21:
+            labels.append(f'<span style="top:{at * 100 / 190:.2f}%">{_money(value)}</span>')
+    paths = ""
+    last = view.gross[-1]
+    if view.estimate is not None:
+        points = curve(view.estimate)
+        last = view.estimate[-1]
+        paths += f'<polygon fill="url(#wash)" points="0,{y(0):.2f} {points} 600,{y(0):.2f}"/>'
+        paths += f'<polyline class="estimate" data-series="estimate" points="{points}"/>'
+    return f"""
+    <figure>
+      <div class="plot">{"".join(labels)}
+        <svg role="img" aria-label="Cumulative result over {n} settlement times"
+             viewBox="0 0 600 190" preserveAspectRatio="none">
+          <defs><linearGradient id="wash" x1="0" y1="0" x2="0" y2="1">
+            <stop stop-color="#ff581f" stop-opacity=".14"/>
+            <stop offset="1" stop-color="#ff581f" stop-opacity=".02"/>
+          </linearGradient></defs>
+          {"".join(guides)}
+          <polyline class="gross" data-series="gross" points="{curve(view.gross)}"/>
+          {paths}
+          <circle cx="600" cy="{y(last):.2f}" r="4" fill="{"#ed4200" if view.estimate else "#696962"}"/>
+        </svg>
+      </div>
+      <figcaption><span>Start</span><span>{n} settlement {"times" if n != 1 else "time"}</span></figcaption>
+    </figure>"""
 
-    # Chart data as JSON
-    import json
-    chart_json = json.dumps(cum_pnl)
 
-    html = f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Kalshi AI Bot — Paper Trading Dashboard</title>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
-<style>
-  :root {{ --bg: #0d1117; --card: #161b22; --border: #30363d; --text: #c9d1d9;
-           --green: #3fb950; --red: #f85149; --yellow: #d29922; --blue: #58a6ff; }}
-  * {{ margin:0; padding:0; box-sizing:border-box; }}
-  body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-          background: var(--bg); color: var(--text); padding: 1.5rem; }}
-  h1 {{ color: #fff; margin-bottom: .25rem; }}
-  .subtitle {{ color: #8b949e; margin-bottom: 1.5rem; font-size: .9rem; }}
-  .stats {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(160px,1fr));
-            gap: 1rem; margin-bottom: 1.5rem; }}
-  .stat {{ background: var(--card); border: 1px solid var(--border); border-radius: 8px;
-           padding: 1rem; text-align: center; }}
-  .stat .value {{ font-size: 1.8rem; font-weight: 700; }}
-  .stat .label {{ font-size: .75rem; color: #8b949e; margin-top: .25rem; }}
-  .stat .value.pos {{ color: var(--green); }}
-  .stat .value.neg {{ color: var(--red); }}
-  .chart-wrap {{ background: var(--card); border: 1px solid var(--border); border-radius: 8px;
-                 padding: 1rem; margin-bottom: 1.5rem; max-height: 300px; }}
-  table {{ width: 100%; border-collapse: collapse; background: var(--card);
-           border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }}
-  th {{ background: #21262d; text-align: left; padding: .6rem .8rem; font-size: .75rem;
-        text-transform: uppercase; color: #8b949e; position: sticky; top: 0; }}
-  td {{ padding: .5rem .8rem; border-top: 1px solid var(--border); font-size: .85rem; }}
-  tr:hover {{ background: #1c2128; }}
-  .badge {{ padding: 2px 8px; border-radius: 12px; font-size: .75rem; font-weight: 600; }}
-  .badge.win {{ background: #23302a; color: var(--green); }}
-  .badge.loss {{ background: #30201f; color: var(--red); }}
-  .badge.pending {{ background: #2a2415; color: var(--yellow); }}
-  .pos {{ color: var(--green); }}
-  .neg {{ color: var(--red); }}
-  .table-wrap {{ overflow-x: auto; }}
-  a {{ color: var(--blue); text-decoration: none; }}
-  .mode-banner {{ background: #1c2a1c; border: 1px solid var(--green); border-radius: 8px;
-                   padding: .6rem 1rem; margin-bottom: 1rem; color: var(--green); font-size: .9rem; }}
-  footer {{ margin-top: 2rem; text-align: center; color: #484f58; font-size: .8rem; }}
-</style>
-</head>
-<body>
-<h1>📊 Paper Trading Dashboard</h1>
-<div class="mode-banner">📝 PAPER MODE — All positions and P&amp;L are <strong>simulated</strong>. No real money is at risk. P&amp;L excludes Kalshi trading fees.</div>
-<p class="subtitle">Kalshi AI Trading Bot — Signal tracker &amp; hypothetical P&amp;L · Updated {now}</p>
+def _difference(view: Summary, gross: int, estimate: int) -> str:
+    if gross > 0 and estimate < 0:
+        return "Entry fees turn this gain into a loss."
+    if gross > 0 and not estimate:
+        return "Entry fees consume the entire gain."
+    if estimate <= 0:
+        return "No margin remains for model costs or worse prices."
+    best = max((r.gross - r.charge for r in view.rows if r.posted), default=0)
+    return f"Without the strongest signal, the estimate is {_money(estimate - best)}."
 
-<div class="stats">
-  <div class="stat"><div class="value">{stats['total_signals']}</div><div class="label">Total Signals</div></div>
-  <div class="stat"><div class="value">{stats['settled']}</div><div class="label">Settled</div></div>
-  <div class="stat"><div class="value">{stats['pending']}</div><div class="label">Pending</div></div>
-  <div class="stat"><div class="value">{stats['win_rate']}%</div><div class="label">Win Rate (before fees)</div></div>
-  <div class="stat"><div class="value {'pos' if stats['total_pnl']>=0 else 'neg'}">${stats['total_pnl']:.2f}</div><div class="label">Total P&amp;L (before fees)</div></div>
-  <div class="stat"><div class="value">${stats['avg_return']:.4f}</div><div class="label">Avg Return / Trade (before fees)</div></div>
-  <div class="stat"><div class="value pos">${stats['best_trade']:.2f}</div><div class="label">Best Trade</div></div>
-  <div class="stat"><div class="value neg">${stats['worst_trade']:.2f}</div><div class="label">Worst Trade</div></div>
-</div>
 
-<div class="chart-wrap">
-  <canvas id="pnlChart"></canvas>
-</div>
+def _metric(label, value) -> str:
+    return f'<div><dt>{label}</dt><dd>{value}</dd></div>'
 
-<div class="table-wrap">
-<table>
-<thead><tr>
-  <th>Time</th><th>Market</th><th>Side</th><th>Entry</th><th>Conf</th>
-  <th>Strategy</th><th>Outcome</th><th>P&amp;L</th><th>Reasoning</th>
-</tr></thead>
-<tbody>{rows_html if rows_html else '<tr><td colspan="9" style="text-align:center;padding:2rem;color:#8b949e;">No signals yet. Run the bot with <code>--paper</code> to start tracking.</td></tr>'}
-</tbody>
-</table>
-</div>
 
-<footer>
-  Generated by <a href="https://github.com/ryanfrigo/kalshi-ai-trading-bot">kalshi-ai-trading-bot</a> · Paper trading mode · Not financial advice
-</footer>
+def _performance(view: Summary, pending: int) -> str:
+    settled = len(view.rows) - pending
+    wins = sum(row.result == "win" for row in view.rows)
+    losses = sum(row.result == "loss" for row in view.rows)
+    rate = f"{100 * wins / (wins + losses):.1f}%" if wins + losses else "—"
+    gross = view.gross[-1] if settled else None
+    estimate = view.estimate[-1] if settled and view.estimate else None
+    difference = "Pending signals are excluded." if pending else "No settlements yet."
+    legend = '<span class="dashed">Before fees</span>'
+    if estimate is not None:
+        difference = _difference(view, gross, estimate)
+        legend = '<span class="solid">After estimated fees</span>' + legend
+    elif settled:
+        difference = "Fee estimate unavailable when a price uses a fraction of a cent."
+    charge = gross - estimate if estimate is not None else None
+    average = _money(round(gross / settled), detailed=True) if settled else "—"
+    return f"""
+    <section class="summary" aria-label="Paper results">
+      <div class="trend">
+        <p class="label">Settled · {"after estimated fees" if estimate is not None else "before fees"}</p>
+        <div class="headline">
+          <strong>{_money(estimate if estimate is not None else gross)}</strong>
+          <div class="legend">{legend}</div>
+        </div>
+        {_chart(view)}
+      </div>
+      <div class="costs">
+        <h2>Settlement breakdown</h2>
+        <dl>
+          {_metric("Total P&amp;L (before fees)", _money(gross))}
+          {_metric("Estimated entry fees", _money(-charge if charge else charge))}
+          {_metric("After estimated fees", _money(estimate))}
+        </dl>
+        <p class="finding">{difference}</p>
+        <dl>
+          {_metric("Win Rate (before fees)", rate)}
+          {_metric("Avg Return / Trade (before fees)", average)}
+        </dl>
+      </div>
+    </section>"""
 
-<script>
-const data = {chart_json};
-if (data.length > 0) {{
-  new Chart(document.getElementById('pnlChart'), {{
-    type: 'line',
-    data: {{
-      labels: data.map(d => d.x.slice(0,10)),
-      datasets: [{{
-        label: 'Cumulative P&L ($)',
-        data: data.map(d => d.y),
-        borderColor: data[data.length-1].y >= 0 ? '#3fb950' : '#f85149',
-        backgroundColor: 'transparent',
-        tension: 0.3,
-        pointRadius: 2,
-      }}]
-    }},
-    options: {{
-      responsive: true,
-      maintainAspectRatio: false,
-      plugins: {{ legend: {{ display: false }} }},
-      scales: {{
-        x: {{ ticks: {{ color: '#8b949e', maxTicksLimit: 10 }}, grid: {{ color: '#21262d' }} }},
-        y: {{ ticks: {{ color: '#8b949e', callback: v => '$'+v }}, grid: {{ color: '#21262d' }} }}
-      }}
-    }}
-  }});
-}}
-</script>
-</body>
-</html>"""
 
+def _table(view: Summary, pending: int) -> str:
+    rows = []
+    for row in view.rows:
+        estimate = None if row.charge is None else row.gross - row.charge
+        stamp = row.entered.strftime("%d %b %Y · %H:%M")
+        value = _money(estimate)
+        tone = "up" if estimate and estimate > 0 else "down" if estimate else ""
+        rows.append(f"""
+        <tr class="{"posted" if row.posted else "pending"}">
+          <th scope="row"><span class="sr">Signal </span>#{row.number:02d}</th>
+          <td class="when">{stamp}</td>
+          <td>{row.side}</td>
+          <td>{_money(row.entry)}</td>
+          <td>{row.result.title()}</td>
+          <td class="extra">{_money(row.gross)}</td>
+          <td class="extra">{_money(row.charge)}</td>
+          <td class="{tone}">{value}</td>
+        </tr>""")
+    if not rows:
+        return '<p class="empty">No signals recorded. Open the fictional demo to explore a complete ledger.</p>'
+    options = []
+    for key, title, count in [("all", "All", len(rows)), ("posted", "Settled", len(rows)-pending),
+                              ("pending", "Pending", pending)]:
+        options.append(f'<input type="radio" name="show" id="{key}" class="sr"'
+                       f'{" checked" if key == "all" else ""}{" disabled" if not count else ""}>'
+                       f'<label for="{key}">{title} <span>{count}</span></label>')
+    return f"""
+    <section class="ledger" aria-labelledby="ledger">
+      <h2 id="ledger">Signal log</h2>
+      {"".join(options)}
+      <div class="scroll" tabindex="0" role="region" aria-label="Signal log in entry order">
+        <table><thead><tr>
+          <th scope="col">Signal #</th><th scope="col" class="when">Entered · UTC</th>
+          <th scope="col">Side</th><th scope="col">Entry</th><th scope="col">Result</th>
+          <th scope="col" class="extra">Before fees</th><th scope="col" class="extra">Fee est.</th>
+          <th scope="col">Net est.</th>
+        </tr></thead><tbody>{"".join(rows)}</tbody></table>
+      </div>
+    </section>"""
+
+
+_CSS = """
+* { box-sizing:border-box }
+:root { color:#1a1b18; background:#fbfbf9; font:15px/1.48 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  font-variant-numeric:tabular-nums; --muted:#63655e; --line:#dedfd9; --accent:#e34408 }
+body,h1,h2,p,figure,dl,dd { margin:0 }
+header { border-bottom:1px solid var(--line) }
+main,header>div { width:min(1090px,93%); margin:auto }
+header>div,.headline,dl>div,figcaption,.intro,.legend { display:flex; align-items:center; justify-content:space-between; gap:12px }
+header>div { min-height:66px }
+.brand { display:flex; align-items:center; font-size:20px; font-weight:710; letter-spacing:-.95px; gap:9px }
+.brand svg { width:25px; height:22px; fill:#ff551e }
+.meta,.label,.legend,footer,figcaption,.plot span,summary,dt { color:var(--muted); font-size:13px }
+h1 { line-height:1.15; font-size:clamp(32px,4vw,44px); font-weight:625; letter-spacing:-.038em }
+h2 { font-size:19px; letter-spacing:-.025em; font-weight:630 }
+.intro { margin:46px 0 26px; align-items:flex-end }
+.intro p { color:#555750; margin-top:8px }
+.count { font-size:14px; margin-bottom:1px; white-space:nowrap }
+.summary { background:white; border:1px solid var(--line); border-radius:14px; display:grid;
+  grid-template-columns:1.83fr minmax(333px,1fr); box-shadow:0 2px 4px #272a2108 }
+.trend,.costs { padding:27px 29px 24px; min-width:0 }
+.costs { border-left:1px solid var(--line) }
+.headline { flex-wrap:wrap; margin-bottom:22px; gap:5px 13px }
+.headline strong { font-size:42px; line-height:1.25; font-weight:610; letter-spacing:-.032em }
+.legend { font-size:12px; flex-wrap:wrap }
+.legend span:before { content:""; display:inline-block; vertical-align:middle; width:15px; margin-right:6px }
+.legend .solid:before { border-top:2px solid var(--accent) }
+.dashed:before { border-top:2px dashed #898a84 }
+figure { margin:0 8px 0 52px }
+.plot { height:197px; position:relative }
+.plot span { position:absolute; right:calc(100% + 12px); transform:translateY(-50%); white-space:nowrap; font-size:11px }
+.plot svg { display:block; width:100%; height:100%; overflow:visible }
+polyline,path.grid { vector-effect:non-scaling-stroke; fill:none; stroke-linejoin:round }
+.grid { stroke:#e3e4de }
+.estimate { stroke:var(--accent); stroke-width:2.3px }
+.gross { stroke:#83847d; stroke-width:1.65px; stroke-dasharray:4 4 }
+figcaption { margin-top:4px; font-size:12px }
+dl { margin-top:16px }
+dl>div { padding:8px 0 }
+dd { font-weight:580; white-space:nowrap }
+dl:first-of-type>div:nth-child(3) { border-top:1px solid var(--line); margin-top:4px; padding-top:12px }
+dl:first-of-type>div:nth-child(3) dt { font-weight:600; color:#252622 }
+.finding { padding-left:12px; margin:12px 0 20px; font-size:14px; border-left:3px solid #ff6729 }
+dl:last-of-type>div { padding:4px 0 }
+details { margin:14px 0 34px; color:#50514c; font-size:14px }
+summary { cursor:pointer; width:max-content; padding:5px 0; font-weight:550 }
+details p { margin:6px 0; max-width:86ch }
+.ledger { padding:0 0 20px }
+.ledger h2 { display:inline-block; margin-right:18px; font-size:22px; vertical-align:middle }
+.sr { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden }
+.ledger label { display:inline-block; padding:7px 11px; font-size:13px; cursor:pointer; border-radius:7px; color:var(--muted) }
+.ledger label span { margin-left:3px }
+.ledger input:checked+label { color:#191b16; font-weight:570; background:#eaeae5 }
+.ledger input:disabled+label { cursor:default }
+.ledger input:not(:disabled)+label:hover { background:#efefeb }
+:focus-visible,.ledger input:focus-visible+label { outline:2px solid #a03106; outline-offset:2px }
+#posted:checked~.scroll .pending,#pending:checked~.scroll .posted { display:none }
+.scroll { overflow-x:auto; margin-top:13px }
+table { border-collapse:collapse; width:100%; text-align:right; white-space:nowrap; font-size:14px }
+th,td { border-bottom:1px solid #e1e2de; padding:13px 12px }
+th { font-weight:530 }
+th:first-child,th.when,td.when { text-align:left }
+thead { background:#f2f3ef; border-top:1px solid var(--line); font-size:13px; color:#53554e }
+tbody tr:hover { background:#f5f5f1 }
+.when { font-size:13px; color:#55574f }
+.up { color:#11643d }
+.down { color:#a02d13 }
+td:last-child { font-weight:600 }
+.empty { padding:50px 12px; text-align:center; color:var(--muted) }
+.hold { padding:24px; border:1px solid var(--line); background:#fff; border-radius:10px }
+footer { border-top:1px solid var(--line); padding:18px 0 35px; margin-top:18px }
+@media(max-width:920px) {
+  .summary { grid-template-columns:1fr }
+  .costs { border:none; border-top:1px solid var(--line) }
+  .extra { display:none }
+  .intro { align-items:flex-start; flex-direction:column; gap:4px }
+}
+@media(max-width:630px) {
+  .meta { font-size:12px }
+  header>div { min-height:56px }
+  .intro { margin:27px 0 18px }
+  .intro p,.count { font-size:14px }
+  .trend,.costs { padding:18px }
+  .headline strong { font-size:36px }
+  .legend { gap:9px; font-size:11.5px }
+  .plot { height:160px }
+  figure { margin-left:46px }
+  .when { display:none }
+  .ledger h2 { display:block; margin-bottom:8px }
+  .ledger label { padding:8px }
+  th,td { padding:12px 4px; font-size:12px }
+  .ledger .scroll { margin-top:8px }
+}
+@media print {
+  body { background:white }
+  .summary { break-inside:avoid }
+  .ledger label { display:none }
+  tr { break-inside:avoid }
+  #posted:checked~.scroll .pending,#pending:checked~.scroll .posted { display:table-row }
+  .scroll { overflow:visible }
+}
+"""
+
+
+def _page(signals: list[dict], fictional: bool) -> str:
+    caption = "Fictional sample 5" if fictional else "Private · Local only"
+    date = datetime.now(timezone.utc).strftime("%d %b %Y at %H:%M UTC")
+    context = ("Forecast rule · 1 contract · 48 markets" if fictional
+               else "One hypothetical contract per signal. No account balances or live orders.")
+    try:
+        view = summarize(signals)
+    except (ValueError, TypeError, KeyError, OverflowError):
+        body = """<section class="hold"><h2>Results withheld</h2>
+        <p>A signal and its outcome could not be reconciled. Check the local ledger before
+        using these totals. No records were changed.</p></section>"""
+        count = ""
+    else:
+        pending = sum(row.posted is None for row in view.rows)
+        count = f"{len(view.rows) - pending} settled · {pending} pending"
+        body = _performance(view, pending) + """
+        <details><summary>How to read these numbers</summary>
+        <p>Gross P&amp;L excludes Kalshi trading fees. The estimate subtracts a sample taker fee
+        for one contract at each settled entry, rounded up to a cent. It assumes a full refund for
+        a void. Market fees vary. Neither series includes model charges, missed fills or slippage.</p>
+        <p>The chart groups settlements by the time they were recorded. Each step has equal width.
+        Averages include refunds. Only wins and losses enter the win rate. Pending signals contribute
+        no result. Market names, strategies and free text stay out of this file.</p>
+        </details>""" + _table(view, pending)
+    return _MARKER + f"""<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Paper ledger · KalshiBot</title>
+<style>{_CSS}</style>
+</head><body>
+<header><div>
+  <span class="brand"><svg aria-hidden="true" viewBox="0 0 28 24">
+    <path d="M0 0h6v24H0zM17 0h9L15 12l11 12h-9L6 12z"/></svg>KalshiBot</span>
+  <span class="meta">{caption}</span>
+</div></header>
+<main>
+  <div class="intro"><div><h1>Paper ledger</h1><p>{context}</p></div>
+  <span class="count">{count}</span></div>
+  {body}
+  <footer>Simulated results · Generated {date}</footer>
+</main></body></html>
+"""
+
+
+def _write(path: Path, page: str) -> None:
+    if path.suffix.lower() != ".html" or path.is_symlink():
+        raise ValueError("Choose a local HTML report path")
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.exists():
+        info = path.lstat()
+        if not S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise FileExistsError("Refusing to replace a linked or special file")
+        with path.open("rb") as source:
+            if source.read(len(_MARKER)) != _MARKER.encode():
+                raise FileExistsError("Choose a new output path to preserve an existing file")
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
+        name = Path(temp.name)
+        try:
+            temp.write(page.encode("utf-8"))
+            temp.flush()
+            temp.close()
+            os.replace(name, path)
+        finally:
+            name.unlink(missing_ok=True)
+
+
+def generate_html(output_path: str | Path | None = None, *, fictional: bool = False) -> str:
+    """Keep ledger labels, market identifiers and arbitrary strings out of the report."""
+    page = _page(example() if fictional else get_all_signals(), fictional)
     if output_path:
-        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-        with open(output_path, "w") as f:
-            f.write(html)
-
-    return html
+        _write(Path(output_path), page)
+    return page
 
 
-def _trunc(s: str, n: int) -> str:
-    if not s:
-        return ""
-    return s[:n] + "…" if len(s) > n else s
-
-
-def _escape(s: str) -> str:
-    if not s:
-        return ""
-    return s.replace('"', '&quot;').replace("<", "&lt;").replace(">", "&gt;")
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--demo", action="store_true", help="use a fictional ledger without opening SQLite")
+    parser.add_argument("--output", type=Path, help="local .html destination")
+    args = parser.parse_args()
+    target = args.output or (REPORT.with_name("paper_example.html") if args.demo else REPORT)
+    try:
+        generate_html(target, fictional=args.demo)
+    except (OSError, ValueError):
+        parser.error("Cannot save the report. Choose a new writable .html file with --output.")
+    print(f"Paper ledger saved to {target}")
 
 
 if __name__ == "__main__":
-    out = os.path.join(os.path.dirname(__file__), "..", "..", "data", "paper_dashboard.html")
-    generate_html(out)
-    print(f"Dashboard generated: {out}")
+    main()

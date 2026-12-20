@@ -2,12 +2,12 @@
 """
 Paper trader: signal-only mode for the example LLM strategy.
 
-Uses the same market scanning and AI analysis as the live bot, but instead of
-placing real orders it logs every signal to SQLite.  A companion HTML dashboard
-shows cumulative P&L, win rate, and individual signals.
+Scanning uses the bot's analysis and account reads. It can incur model charges.
+Eligible single-contract signals go to a local SQLite ledger. To explore a
+fictional report offline, run python -SB -m kalshi_toolbox.paper.dashboard --demo.
 
 Usage:
-    python -m kalshi_toolbox.paper.runner                # Scan once, log signals, write the HTML page
+    python -m kalshi_toolbox.paper.runner --max-markets 1  # Attempt one decision per scan
     python -m kalshi_toolbox.paper.runner --settle       # Check settled markets and update outcomes
     python -m kalshi_toolbox.paper.runner --dashboard    # Regenerate the HTML page only
     python -m kalshi_toolbox.paper.runner --loop         # Continuous scanning (Ctrl-C to stop)
@@ -16,7 +16,6 @@ Usage:
 
 import asyncio
 import argparse
-import os
 
 from kalshi_toolbox.paper.tracker import (
     log_signal,
@@ -24,13 +23,13 @@ from kalshi_toolbox.paper.tracker import (
     get_pending_signals,
     get_stats,
 )
-from kalshi_toolbox.paper.dashboard import generate_html
+from kalshi_toolbox.paper.dashboard import REPORT, generate_html
 from kalshi_toolbox.utils.logging_setup import setup_logging, get_trading_logger
 from kalshi_toolbox.utils.market_evidence import market_for_ticker, settlement_price
 
 logger = get_trading_logger("paper_trader")
 
-DASHBOARD_OUT = os.path.join(os.path.dirname(__file__), "..", "..", "data", "paper_dashboard.html")
+DASHBOARD_OUT = REPORT
 
 
 # ---------------------------------------------------------------------------
