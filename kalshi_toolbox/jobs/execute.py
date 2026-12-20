@@ -11,7 +11,6 @@ from datetime import datetime
 from typing import Optional, Dict
 
 from kalshi_toolbox.utils.database import DatabaseManager, Position, TradeLog, owner_managed
-from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.clients.kalshi_client import KalshiClient, KalshiAPIError, KalshiOrderOutcomeUnknown
 from kalshi_toolbox.utils.market_prices import get_market_prices
@@ -531,16 +530,16 @@ async def reconcile_stale_failed_rows(db_manager: DatabaseManager, kalshi_client
     cutoff = datetime.now() - timedelta(minutes=min_age_minutes)
     for row in rows:
         try:
-            if row.id is None or row.timestamp > cutoff:
+            if row.id is None or owner_managed(row) or row.timestamp > cutoff:
                 continue
             state = await _read_ticker_state(kalshi_client, row.market_id, logger)
             if state is None:
                 continue  # unknown: leave open
             held, n_orders, resting_qty = state
             if held == 0 and not n_orders:
-                await db_manager.update_position_status(row.id, 'voided')
-                voided += 1
-                logger.info(f"Voided stale failed row {row.id} on {row.market_id}: exchange flat.")
+                if await db_manager.void_stale_entry(row) is True:
+                    voided += 1
+                    logger.info("Voided an unchanged stale reservation after a flat account read.")
             else:
                 logger.error(
                     f"STALE FAILED ROW NOT RECONCILED: {row.market_id} side={row.side} "

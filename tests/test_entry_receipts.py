@@ -225,3 +225,95 @@ async def test_manual_activity_during_evaluation_stops_at_the_second_read(db):
     exchange.cancel_order.assert_not_awaited()
     assert not await ledger(db)
     assert not await db.get_open_live_positions()
+
+
+@pytest.mark.parametrize("phase", ["quote", "reply"])
+@pytest.mark.parametrize("label,reason", [
+    ("manual_sync", None),
+    (None, "Synced from Kalshi"),
+    ("changed-strategy", "changed input"),
+])
+async def test_changed_ownership_during_entry_is_never_adopted(db, phase, label, reason):
+    exchange = Exchange()
+    candidate = proposal()
+    candidate.strategy = "example"
+    candidate.rationale = "example decision"
+
+    async def change_owner():
+        async with aiosqlite.connect(db.db_path) as conn:
+            await conn.execute(
+                "UPDATE positions SET strategy = ?, rationale = ? WHERE id = ?",
+                (label, reason, candidate.id),
+            )
+            await conn.commit()
+
+    async def during_quote(*args, **kwargs):
+        await change_owner()
+        return {"balance": 10000}
+
+    async def during_reply(**request):
+        await change_owner()
+        return response(request)
+
+    if phase == "quote":
+        exchange.get_balance.side_effect = during_quote
+    else:
+        exchange.place_order.side_effect = during_reply
+    assert not await process_candidate(candidate, True, db, exchange)
+    assert not await db.get_open_live_positions()
+    if phase == "quote":
+        exchange.place_order.assert_not_awaited()
+        assert await ledger(db) == []
+    else:
+        exchange.place_order.assert_awaited_once()
+        assert (await ledger(db))[0][0] == "pending"
+    exchange.cancel_order.assert_not_awaited()
+
+
+async def test_manual_row_cannot_be_claimed_directly_or_via_a_stale_copy(db):
+    candidate = replace(proposal(), strategy="MANUAL")
+    candidate.id = await db.add_position(candidate)
+    assert not await db.begin_entry(candidate, "manual", 42)
+    assert not await db.begin_entry(replace(candidate, strategy=None), "stale", 42)
+    assert await ledger(db) == []
+
+
+async def test_opposite_closed_row_with_an_exit_prevents_claim(db):
+    candidate = proposal()
+    candidate.id = await db.add_position(candidate)
+    saved = replace(proposal("NO"), status="closed", live=True)
+    other = await db.add_position(saved)
+    await db.set_exit_order(other, "still-unresolved", 0)
+    assert not await db.begin_entry(candidate, "new-order", 42)
+    assert await ledger(db) == []
+
+
+@pytest.mark.parametrize("phase", ["before", "during", "initiated"])
+async def test_cleanup_skips_reassigned_or_claimed_entries(db, phase):
+    old = replace(
+        proposal(), timestamp=datetime.now() - timedelta(hours=1),
+        strategy="manual_sync" if phase == "before" else "example",
+    )
+    old.id = await db.add_position(old)
+    exchange = Exchange()
+
+    async def flat(**kwargs):
+        if phase == "during":
+            async with aiosqlite.connect(db.db_path) as conn:
+                await conn.execute("UPDATE positions SET strategy = 'manual_sync' WHERE id = ?", (old.id,))
+                await conn.commit()
+        if phase == "initiated":
+            assert await db.begin_entry(old, "order", 42)
+        return {"orders": [], "cursor": ""}
+
+    exchange.get_orders.side_effect = flat
+    assert await reconcile_stale_failed_rows(db, exchange) == 0
+    if phase == "before":
+        exchange.get_positions.assert_not_awaited()
+    if phase == "initiated":
+        assert (await ledger(db))[0][0] == "pending"
+    else:
+        row, = await db.get_open_non_live_positions()
+        assert row.strategy == "manual_sync"
+    exchange.place_order.assert_not_awaited()
+    exchange.cancel_order.assert_not_awaited()

@@ -260,14 +260,14 @@ def test_unreadable_order_entries_still_count_as_orders(db, order, qty):
 
 def test_one_row_that_fails_to_void_does_not_stop_the_others(db):
     bad, good = add_row(db, 11, market_id="MKT-1"), add_row(db, 11, market_id="MKT-2")
-    real = db.update_position_status
+    real = db.void_stale_entry
 
-    async def flaky(pid, status_):
-        if pid == bad:
+    async def flaky(position):
+        if position.id == bad:
             raise RuntimeError("db locked")
-        return await real(pid, status_)
+        return await real(position)
 
-    db.update_position_status = flaky
+    db.void_stale_entry = flaky
     assert run(reconcile_stale_failed_rows(db, client(Exchange()))) == 1
     assert status(db, bad) == ("open", 0)
     assert status(db, good) == ("voided", 0)

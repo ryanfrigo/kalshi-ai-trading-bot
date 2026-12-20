@@ -958,19 +958,41 @@ class DatabaseManager(TradingLoggerMixin):
 
     @staticmethod
     async def _entry_matches(db, position: Position, status: str) -> bool:
+        if owner_managed(position):
+            return False
+        # Both the pre-dispatch claim and the fill commit must still describe
+        # the same owner. SQLite IS compares nullable fields without a wildcard.
         cursor = await db.execute("""
             SELECT 1 FROM positions
             WHERE id = ? AND market_id = ? AND side = ? AND quantity = ?
                 AND entry_price = ? AND timestamp = ? AND status = ? AND live = 0
+                AND strategy IS ? AND rationale IS ?
                 AND exit_order_id IS NULL AND exit_order_filled IS NULL
                 AND exit_order_read_failures IS NULL
                 AND NOT EXISTS (
                     SELECT 1 FROM positions p WHERE p.market_id = positions.market_id
-                      AND p.id != positions.id AND p.status NOT IN ('closed', 'voided')
+                      AND p.id != positions.id
+                      AND (p.status NOT IN ('closed', 'voided') OR p.exit_order_id IS NOT NULL)
                 )
         """, (position.id, position.market_id, position.side, position.quantity,
-              position.entry_price, position.timestamp.isoformat(), status))
+              position.entry_price, position.timestamp.isoformat(), status,
+              position.strategy, position.rationale))
         return bool(await cursor.fetchone())
+
+    async def void_stale_entry(self, position: Position) -> bool:
+        """Retire only the same unclaimed reservation that the caller checked."""
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("BEGIN IMMEDIATE")
+            if not await self._entry_matches(db, position, "open"):
+                return False
+            cursor = await db.execute("""
+                UPDATE positions SET status = 'voided'
+                WHERE id = ? AND NOT EXISTS (
+                    SELECT 1 FROM entry_receipts WHERE position_id = positions.id
+                )
+            """, (position.id,))
+            await db.commit()
+            return cursor.rowcount == 1
 
     async def begin_entry(self, position: Position, request_id: str, limit_cents: int) -> bool:
         """Persist the terms before dispatch. No second buy while a request is unresolved."""

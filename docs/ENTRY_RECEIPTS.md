@@ -52,6 +52,8 @@ The sync script labels imported holdings `manual_sync`. These rows remain visibl
 
 An old row without a label can have ambiguous provenance. Keep automatic trading off in a shared account unless independent controls can prove ownership and enforce the allocation. Direct commands such as bulk liquidation are outside these safeguards.
 
+The local reservation must still match its original strategy and rationale when the bot claims it and when it records a reply. If ownership changes before submission, the buy stops. If it changes while a reply is in flight, the pending receipt remains for review. Stale cleanup skips owner-managed rows and checks the original terms and absence of a receipt in one database transaction. A local match cannot detect a trade on another device between exchange reads.
+
 ## Resolving uncertainty
 
 The scheduled job initializes its database and checks its original mode before opening clients. It runs the selected strategy once. A job exception ends that attempt and releases the clients. The compatibility entry point uses the same job. There is no second strategy run on failure. A scheduler can still start a later cycle, so stop workers when evidence is missing.
