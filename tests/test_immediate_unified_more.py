@@ -275,32 +275,32 @@ class EventKalshi(FakeKalshi):
 
     async def get_positions(self, ticker=None, **kw):
         if ticker is None:
-            return {"event_positions": self.events}
+            return {"event_positions": self.events, "cursor": ""}
         return await super().get_positions(ticker=ticker, **kw)
 
 
-def test_immediate_sizes_from_cash_plus_positions(db):
+def test_immediate_ignores_the_value_of_other_positions(db):
     kalshi = EventKalshi(legacy_market(40, 60),
                          [{"event_ticker": "E", "event_exposure_dollars": "5"}],
                          balance_cents=100_000, portfolio_cents=100_000)
     with Captured() as cap:
         immediate(db, kalshi)
-    assert cap.position.quantity == 146  # 3% of $2,000 at $0.41
+    assert cap.position.quantity == 73  # 3% of $1,000 at $0.41
 
 
-def test_junk_exposure_row_falls_back_to_the_capital_it_was_given(db):
+def test_junk_exposure_row_stops_immediate_sizing(db):
     kalshi = EventKalshi(legacy_market(40, 60), [{"event_exposure_dollars": "junk"}])
     with Captured() as cap:
         immediate(db, kalshi, capital=500)
-    assert cap.position.quantity == 36  # 3% of $500 at $0.41
+    cap.execute.assert_not_awaited()
 
 
-def test_unreadable_balance_falls_back_to_the_capital_it_was_given(db):
+def test_unreadable_balance_stops_immediate_sizing(db):
     kalshi = FakeKalshi(legacy_market(40, 60))
     kalshi.get_balance = AsyncMock(side_effect=RuntimeError("503"))
     with Captured() as cap:
         immediate(db, kalshi, capital=500)
-    assert cap.position.quantity == 36
+    cap.execute.assert_not_awaited()
 
 
 def test_immediate_shrinks_to_the_first_size_the_limits_allow(db):
@@ -508,12 +508,13 @@ def test_discovery_runs_the_immediate_check_only_with_a_db():
         discover([mkt()], kalshi)
         assert check.await_count == 0
         opps, _ = discover([mkt()], kalshi, db_manager="the-db", capital=123)
-    check.assert_awaited_once_with(opps[0], "the-db", kalshi, 123, entries=None)
+    from kalshi_toolbox.strategies.portfolio.models import DirectionalActivity
+    check.assert_awaited_once_with(opps[0], "the-db", kalshi, 123, entries=DirectionalActivity())
 
 
 # ------------------------------------------------------ unified: initialize
 
-def test_initialize_splits_cash_plus_positions_by_config(db):
+def test_initialize_sizes_from_cash_and_keeps_valuation_separate(db):
     kalshi = EventKalshi(legacy_market(40, 60),
                          [{"event_ticker": "E", "event_exposure_dollars": "5", "realized_pnl_dollars": "1"},
                           {"event_ticker": "F", "event_exposure_dollars": "0"}],
@@ -523,7 +524,7 @@ def test_initialize_splits_cash_plus_positions_by_config(db):
     s = UnifiedAdvancedTradingSystem(db, kalshi, MagicMock(), config)
     run(s.async_initialize())
     assert s.total_capital == 1500
-    assert (s.market_making_capital, s.directional_capital, s.arbitrage_capital) == pytest.approx((600, 750, 150))
+    assert (s.market_making_capital, s.directional_capital, s.arbitrage_capital) == pytest.approx((400, 500, 100))
     assert s.market_maker is not None and s.portfolio_optimizer is not None
 
 
@@ -682,7 +683,9 @@ def test_directional_optimizes_on_its_own_capital_and_restores_the_optimizer(db)
         assert run(s._execute_directional_trading_strategy(["m"])) is allocation
     assert create.await_args.args[-1] == 70.0
     assert seen == [70.0] and s.portfolio_optimizer.total_capital == 999.0
-    s._execute_portfolio_allocations.assert_awaited_once_with(allocation, ["opp"])
+    activity = create.await_args.kwargs["entries"]
+    s._execute_portfolio_allocations.assert_awaited_once_with(allocation, ["opp"], entries=activity)
+    assert activity.fills == 1 and activity.gross == 1.23
 
 
 def test_optimizer_failure_restores_the_original_budget(db):

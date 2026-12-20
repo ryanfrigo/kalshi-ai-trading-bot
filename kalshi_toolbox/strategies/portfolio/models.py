@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from typing import Dict
 
+from kalshi_toolbox.utils.funding import budget_cents, estimate_entry_cents
+
 
 @dataclass
 class DirectionalActivity:
@@ -10,6 +12,15 @@ class DirectionalActivity:
     fills: int = 0
     previews: int = 0
     gross: float = 0.0
+    committed_cents: int = 0
+
+    def reserve(self, capital: float, count: int, limit: float) -> int:
+        """Hold the full estimate before any await that can submit an order."""
+        cost = estimate_entry_cents(count, limit)
+        if self.committed_cents + cost > budget_cents(capital):
+            return 0
+        self.committed_cents += cost
+        return cost
 
 
 @dataclass

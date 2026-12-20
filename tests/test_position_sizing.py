@@ -140,15 +140,13 @@ class TestSimpleKelly:
         opp = make_opportunity(predicted_probability=0.45, market_probability=0.50, edge=-0.05)
         assert _calculate_simple_kelly(opp) == pytest.approx(0.1)
 
-    def test_degenerate_price_yes_falls_back_to_5_percent(self):
-        # market_probability = 0 with YES branch -> division by zero -> legacy 0.05
+    def test_degenerate_price_yes_blocks_the_entry(self):
         opp = make_opportunity(predicted_probability=0.7, market_probability=0.0, edge=0.7)
-        assert _calculate_simple_kelly(opp) == pytest.approx(0.05)
+        assert _calculate_simple_kelly(opp) == 0.0
 
-    def test_degenerate_price_no_falls_back_to_5_percent(self):
-        # market_probability = 1 with NO branch -> division by zero -> legacy 0.05
+    def test_degenerate_price_no_blocks_the_entry(self):
         opp = make_opportunity(predicted_probability=0.9, market_probability=1.0, edge=-0.1)
-        assert _calculate_simple_kelly(opp) == pytest.approx(0.05)
+        assert _calculate_simple_kelly(opp) == 0.0
 
 
 # ---------------------------------------------------------------------------

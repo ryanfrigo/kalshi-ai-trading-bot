@@ -593,6 +593,8 @@ def test_unified_system_halts_instead_of_keyerror_on_error_status():
     db = MagicMock()
     db.get_eligible_markets = AsyncMock(return_value=[])
     sysm = UnifiedAdvancedTradingSystem(db, MagicMock(), MagicMock())
+    # Reach the emergency check past the separate no-budget guard.
+    sysm.directional_capital = 100.0
     limits = MagicMock()
     limits.get_position_limits_status = AsyncMock(return_value={"status": "OK", "position_utilization": "0/1"})
     cash = MagicMock()

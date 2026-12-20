@@ -214,3 +214,24 @@ async def test_paper_run_cannot_be_promoted_by_a_global_setting(monkeypatch):
             "orders": [], "cursor": ""
         }
     assert log == [("GET", ORDERS_PATH)]
+
+
+@pytest.mark.parametrize(("endpoint", "body"), [
+    ("portfolio/balance", b'{"balance":0,"balance":10000}'),
+    ("portfolio/positions", b'{"market_positions":[{"ticker":"fictional"}],"market_positions":[]}'),
+    ("portfolio/orders", b'{"orders":[1],"orders":[]}'),
+    ("portfolio/fills", b'{"fills":[{"price":NaN}]}'),
+    ("markets/SAMPLE", b'{"market":{"yes_ask_dollars":"0.61","yes_ask_dollars":"0.21"}}'),
+])
+async def test_ambiguous_account_or_quote_read_does_not_override_evidence(endpoint, body):
+    calls = []
+
+    def handle(request):
+        calls.append(request.method)
+        return httpx.Response(200, content=body)
+
+    async with _client(handle) as client:
+        with pytest.raises(KalshiAPIError, match="Invalid exchange JSON") as error:
+            await client._make_authenticated_request("GET", "/trade-api/v2/" + endpoint)
+    assert "fictional" not in str(error.value)
+    assert calls == ["GET"]

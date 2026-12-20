@@ -10,6 +10,7 @@ from kalshi_toolbox.clients.xai_client import XAIClient
 from kalshi_toolbox.utils.database import DatabaseManager, Market, Position
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.config.trading_mode import entry_mode, trading_scope
+from kalshi_toolbox.utils.funding import budget_cents, read_funding, valid_fractions
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.utils.market_prices import get_market_prices
 
@@ -122,74 +123,41 @@ class UnifiedAdvancedTradingSystem:
         self.config = config or TradingSystemConfig()
         self.logger = get_trading_logger("unified_trading_system")
         
-        # 🚨 DYNAMIC CAPITAL: Will be set by async_initialize() from actual Kalshi balance
-        self.total_capital = 100  # Temporary default, will be updated by async_initialize()
-        
-        # OLD HARDCODED WAY (REMOVED):
-        # self.total_capital = getattr(settings.trading, 'total_capital', 10000)
+        self.total_capital = 0.0
+        self.market_making_capital = self.directional_capital = self.arbitrage_capital = 0.0
         self.last_rebalance = datetime.now()
         self.system_metrics = {}
 
         self.market_maker = None
         self.portfolio_optimizer = None
         
-        # Capital allocation will be set by async_initialize() after getting actual balance
 
     async def async_initialize(self):
-        """
-        Asynchronously initialize the trading system by fetching the current balance
-        from Kalshi and setting the total capital.
-        """
+        """Record valuation separately from the available cash assigned to strategies."""
+        self.total_capital = 0.0
+        self.market_making_capital = self.directional_capital = self.arbitrage_capital = 0.0
         try:
-            # Get total portfolio value (cash + current positions)
-            balance_response = await self.kalshi_client.get_balance()
-            available_cash = balance_response.get('balance', 0) / 100  # Convert cents to dollars
-
-            # Get current positions to calculate total portfolio value
-            # Kalshi API v2 returns portfolio_value in balance response (in cents)
-            total_position_value = balance_response.get('portfolio_value', 0) / 100  # Convert cents to dollars
-
-            # Also log active positions for visibility
-            positions_response = await self.kalshi_client.get_positions()
-            event_positions = positions_response.get('event_positions', []) if isinstance(positions_response, dict) else []
-            active_positions = [p for p in event_positions if float(p.get('event_exposure_dollars', '0')) > 0]
-            if active_positions:
-                self.logger.info(f"📊 Active positions: {len(active_positions)}")
-                for pos in active_positions:
-                    ticker = pos.get('event_ticker', '?')
-                    exposure = float(pos.get('event_exposure_dollars', '0'))
-                    pnl = float(pos.get('realized_pnl_dollars', '0'))
-                    self.logger.info(f"  📌 {ticker}: exposure=${exposure:.2f}, realized_pnl=${pnl:.2f}")
-
-            # Total portfolio value is the basis for all allocations
-            total_portfolio_value = available_cash + total_position_value
-            self.total_capital = total_portfolio_value
-
-            self.logger.info(f"💰 PORTFOLIO VALUE: Cash=${available_cash:.2f} + Positions=${total_position_value:.2f} = Total=${self.total_capital:.2f}")
-
-            if self.total_capital < 10:  # Minimum $10 to trade
-                self.logger.warning(f"⚠️ Total capital too low: ${self.total_capital:.2f} - may limit trading")
-
-        except Exception as e:
-            self.logger.error(f"Failed to read portfolio value; capital set to 0, no new buys: {e}")
-            self.total_capital = 0  # Unreadable balance must not invent capital
-
-        # Update capital allocation based on actual balance
-        self.market_making_capital = self.total_capital * self.config.market_making_allocation
-        self.directional_capital = self.total_capital * self.config.directional_trading_allocation
-        self.arbitrage_capital = self.total_capital * self.config.arbitrage_allocation
-
-        # Initialize strategy modules with actual capital
+            funding = await read_funding(self.kalshi_client)
+            budgets = funding.split(
+                self.config.market_making_allocation, self.config.directional_trading_allocation,
+                self.config.arbitrage_allocation,
+            )
+        except Exception:
+            self.logger.error("Unusable account or allocation data. No capital assigned.")
+            return
+        self.total_capital = funding.equity / 100
+        self.market_making_capital, self.directional_capital, self.arbitrage_capital = budgets
         self.market_maker = AdvancedMarketMaker(self.db_manager, self.kalshi_client, self.xai_client)
         self.portfolio_optimizer = AdvancedPortfolioOptimizer(self.db_manager, self.kalshi_client, self.xai_client)
-
-        self.logger.info(f"🎯 CAPITAL ALLOCATION: Market Making=${self.market_making_capital:.2f}, Directional=${self.directional_capital:.2f}, Arbitrage=${self.arbitrage_capital:.2f}")
 
     async def execute_unified_trading_strategy(self) -> TradingSystemResults:
         """Keep paper runs read-only across model waits and concurrent branches."""
         mode = entry_mode()
         if mode is None:
             self.logger.error("Inconsistent trading mode. Cycle skipped.")
+            return TradingSystemResults()
+        if not (budget_cents(self.directional_capital) or budget_cents(self.market_making_capital)):
+            self.logger.info("No spendable strategy budget. Skipping cycle.")
             return TradingSystemResults()
         with trading_scope(mode):
             return await self._run_cycle()
@@ -271,7 +239,9 @@ class UnifiedAdvancedTradingSystem:
         Execute market making strategy for spread profits.
         """
         try:
-            self.logger.info(f"🎯 Executing Market Making Strategy on {len(markets)} markets")
+            if not budget_cents(self.market_making_capital):
+                return {"orders_placed": 0, "expected_profit": 0.0}
+            self.logger.info(f"Evaluating {len(markets)} markets for quotes")
             
             # Analyze market making opportunities
             opportunities = await self.market_maker.analyze_market_making_opportunities(markets)
@@ -300,6 +270,9 @@ class UnifiedAdvancedTradingSystem:
     ) -> PortfolioAllocation:
         """Return the optimizer plan independently of recorded entry activity."""
         try:
+            if not budget_cents(self.directional_capital):
+                return self.portfolio_optimizer._empty_allocation()
+            entries = entries if entries is not None else DirectionalActivity()
             opportunities = await create_market_opportunities_from_markets(
                 markets, self.xai_client, self.kalshi_client,
                 self.db_manager, self.directional_capital, entries=entries,
@@ -315,11 +288,10 @@ class UnifiedAdvancedTradingSystem:
                 self.portfolio_optimizer.total_capital = original_capital
 
             if allocation and allocation.allocations:
-                executed = await self._execute_portfolio_allocations(allocation, opportunities)
-                if entries is not None:
-                    entries.fills += executed["positions_created"]
-                    entries.previews += executed["paper_previews"]
-                    entries.gross += executed["total_capital_used"]
+                executed = await self._execute_portfolio_allocations(allocation, opportunities, entries=entries)
+                entries.fills += executed["positions_created"]
+                entries.previews += executed["paper_previews"]
+                entries.gross += executed["total_capital_used"]
             return allocation
         except Exception:
             self.logger.error("Directional planning interrupted. Check earlier entries.")
@@ -328,7 +300,8 @@ class UnifiedAdvancedTradingSystem:
     async def _execute_portfolio_allocations(
         self, 
         allocation: PortfolioAllocation, 
-        opportunities: List[MarketOpportunity]
+        opportunities: List[MarketOpportunity],
+        *, entries: Optional[DirectionalActivity] = None,
     ) -> Dict:
         """
         Convert portfolio allocations to actual Position objects and execute them.
@@ -344,6 +317,10 @@ class UnifiedAdvancedTradingSystem:
         try:
             from kalshi_toolbox.jobs.execute import process_candidate
             
+            if not budget_cents(self.directional_capital) or not valid_fractions(allocation.allocations.values()):
+                results["failed_executions"] = len(allocation.allocations)
+                return results
+            entries = entries if entries is not None else DirectionalActivity()
             for market_id, allocation_fraction in allocation.allocations.items():
                 try:
                     # Find the corresponding opportunity first to determine intended side
@@ -509,9 +486,14 @@ class UnifiedAdvancedTradingSystem:
                     )
                     
                     live_mode = getattr(settings.trading, "live_trading_enabled", False)
+                    hold = entries.reserve(self.directional_capital, quantity, price)
+                    if not hold:
+                        continue
                     success = await process_candidate(
                         position, live_mode, self.db_manager, self.kalshi_client
                     )
+                    if live_mode is False and success is not True:
+                        entries.committed_cents -= hold
                     if success is None:
                         continue
                     if not live_mode:

@@ -16,6 +16,7 @@ from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.clients.kalshi_client import KalshiClient, KalshiAPIError, KalshiOrderOutcomeUnknown
 from kalshi_toolbox.utils.market_prices import get_market_prices
 from kalshi_toolbox.utils.entry_receipts import EntryReceipt, entry_ask
+from kalshi_toolbox.utils.funding import cash_cents, estimate_entry_cents
 from kalshi_toolbox.config.trading_mode import entry_mode, stop_current_run, trading_scope
 
 
@@ -106,12 +107,9 @@ async def execute_position(
             return False
         balance = await kalshi_client.get_balance()
         # Include the general taker fee estimate. Series-specific costs can differ.
-        fee = (7 * snapshot.quantity * cents * (100 - cents) + 9999) // 10000
+        cost = estimate_entry_cents(snapshot.quantity, cents / 100)
         if (
-            not isinstance(balance, dict) or "error" in balance or "errors" in balance
-            or type(balance.get("balance")) is not int
-            or cents * snapshot.quantity + fee > balance["balance"]
-            or position != snapshot or entry_mode() is not True
+            cost > cash_cents(balance) or position != snapshot or entry_mode() is not True
         ):
             return False
         # An order from another device can arrive during the quote and balance reads.

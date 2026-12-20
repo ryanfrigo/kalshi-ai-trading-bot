@@ -112,7 +112,7 @@ async def test_immediate_and_planned_paper_paths_share_one_preview(db):
 
         activity = DirectionalActivity()
         await _evaluate_immediate_trade(opportunity, db, client, 1000, entries=activity)
-        assert activity == DirectionalActivity(previews=1)
+        assert activity.previews == 1 and activity.fills == 0 and activity.committed_cents > 0
         assert len(await entries(db)) == 1
         duplicate = await system._execute_portfolio_allocations(alloc(), [opportunity])
         assert duplicate["paper_previews"] == duplicate["positions_created"] == 0

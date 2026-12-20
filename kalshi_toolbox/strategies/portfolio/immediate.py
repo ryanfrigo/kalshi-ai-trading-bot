@@ -15,6 +15,7 @@ from kalshi_toolbox.utils.database import DatabaseManager, Market
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
 from kalshi_toolbox.clients.xai_client import XAIClient
 from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.utils.funding import budget_cents, read_funding, valid_fractions
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.utils.market_prices import get_market_prices
 from kalshi_toolbox.utils.position_sizing import binary_market_payout_odds, kelly_fraction
@@ -86,7 +87,7 @@ async def create_market_opportunities_from_markets(
     xai_client: XAIClient,
     kalshi_client: KalshiClient,
     db_manager: DatabaseManager = None,
-    total_capital: float = 10000,
+    total_capital: float = 0,
     *, entries: Optional[DirectionalActivity] = None,
 ) -> List[MarketOpportunity]:
     """
@@ -94,6 +95,8 @@ async def create_market_opportunities_from_markets(
     """
     logger = get_trading_logger("portfolio_opportunities")
     opportunities = []
+    if db_manager is not None and entries is None:
+        entries = DirectionalActivity()
     
     # Limit markets to prevent excessive AI costs and focus on best opportunities
     max_markets_to_analyze = 10  # REDUCED: More selective (was 20, now 10) to focus on highest quality
@@ -181,7 +184,7 @@ async def create_market_opportunities_from_markets(
                 logger.info(f"✅ EDGE APPROVED: {market.market_id} - Edge: {edge_result.edge_percentage:.1%} ({edge_result.side}), Confidence: {confidence:.1%}, Reason: {edge_result.reason}")
                 
                 # IMMEDIATE TRADING: Place trade for strong opportunities
-                if db_manager:
+                if db_manager is not None and budget_cents(total_capital):
                     await _evaluate_immediate_trade(
                         opportunity, db_manager, kalshi_client, total_capital, entries=entries,
                     )
@@ -240,53 +243,28 @@ async def _evaluate_immediate_trade(
         # Check position limits and get maximum allowed position size
         from kalshi_toolbox.utils.position_limits import check_can_add_position
         
-        # Get portfolio value for position sizing
+        # A passed strategy limit can only shrink the available cash basis.
+        cap = budget_cents(total_capital)
+        multiplier = settings.trading.kelly_fraction
+        maximum = settings.trading.max_single_position
+        if not cap or not valid_fractions([multiplier]) or not valid_fractions([maximum]):
+            return
         try:
-            balance_response = await kalshi_client.get_balance()
-            available_cash = balance_response.get('balance', 0) / 100  # Convert cents to dollars
-            
-            # Get current positions to calculate total portfolio value
-            # Kalshi API v2 returns portfolio_value in balance response (in cents)
-            total_position_value = balance_response.get('portfolio_value', 0) / 100  # Convert cents to dollars
-
-            # Log active positions for visibility
-            positions_response = await kalshi_client.get_positions()
-            event_positions = positions_response.get('event_positions', []) if isinstance(positions_response, dict) else []
-            active_positions = [p for p in event_positions if float(p.get('event_exposure_dollars', '0')) > 0]
-            if active_positions:
-                logger.info(f"📊 Active positions: {len(active_positions)}")
-                for pos in active_positions:
-                    ticker = pos.get('event_ticker', '?')
-                    exposure = float(pos.get('event_exposure_dollars', '0'))
-                    logger.info(f"  📌 {ticker}: exposure=${exposure:.2f}")
-            
-            total_portfolio_value = available_cash + total_position_value
-            logger.info(f"💰 Portfolio value: Cash=${available_cash:.2f} + Positions=${total_position_value:.2f} = Total=${total_portfolio_value:.2f}")
-            
-        except Exception as e:
-            logger.warning(f"Could not get portfolio value, using available cash: {e}")
-            total_portfolio_value = total_capital
-            available_cash = total_capital
-        
-        # Calculate Kelly-optimal position size
-        kelly_fraction = _calculate_simple_kelly(opportunity)
-        kelly_multiplier = settings.trading.kelly_fraction  # Use configured Kelly fraction (0.75)
-        kelly_position_size = kelly_fraction * kelly_multiplier * total_portfolio_value
-        
-        # Safety cap: never exceed configured max per position
-        max_single_position_pct = settings.trading.max_single_position  # Safety cap from config
-        safety_cap = total_portfolio_value * max_single_position_pct
-        
-        # Cash availability constraint
-        cash_limit = available_cash * 0.8  # Don't use more than 80% of available cash
-        
-        # Initial position size: Kelly-optimal, but capped for safety and cash availability
+            funding = await read_funding(kalshi_client)
+        except Exception:
+            logger.warning("Funding evidence unavailable. Skipping immediate entry.")
+            return
+        available_cash = funding.cash / 100
+        basis = min(funding.cash, cap) / 100
+        fraction = _calculate_simple_kelly(opportunity)
         initial_position_size = min(
-            kelly_position_size,  # Kelly-optimal size
-            safety_cap,          # Safety cap (5% max)
-            cash_limit           # Available cash constraint
+            fraction * multiplier * basis,
+            maximum * basis,
+            0.8 * available_cash,
         )
-        
+        if initial_position_size <= 0:
+            return
+
         # Check position limits with actual calculated size
         can_add_position, limit_reason = await check_can_add_position(
             initial_position_size, db_manager, kalshi_client
@@ -450,7 +428,7 @@ async def _evaluate_immediate_trade(
             entry_price=entry_price,
             live=False,  # Will be set to True ONLY after successful execution
             timestamp=datetime.now(),
-            rationale=f"IMMEDIATE TRADE: Edge={opportunity.edge_percentage:.1%} ({opportunity.recommended_side}), Conf={opportunity.confidence:.1%}, Kelly={kelly_fraction:.1%}, Stop={exit_levels['stop_loss_pct']}%",
+            rationale=f"IMMEDIATE TRADE: Edge={opportunity.edge_percentage:.1%} ({opportunity.recommended_side}), Conf={opportunity.confidence:.1%}, Kelly={fraction:.1%}, Stop={exit_levels['stop_loss_pct']}%",
             strategy="immediate_portfolio_optimization",
             
             # Enhanced exit strategy
@@ -461,14 +439,18 @@ async def _evaluate_immediate_trade(
         )
         
         live_mode = getattr(settings.trading, "live_trading_enabled", False)
+        entries = entries if entries is not None else DirectionalActivity()
+        hold = entries.reserve(basis, shares, entry_price)
+        if not hold:
+            return
         success = await process_candidate(position, live_mode, db_manager, kalshi_client)
         if success is True and live_mode and position.live is True:
-            if entries is not None:
-                entries.fills += 1
-                entries.gross += position.quantity * position.entry_price
-            logger.info("Immediate entry recorded")
-        elif success is True and not live_mode and entries is not None:
+            entries.fills += 1
+            entries.gross += position.quantity * position.entry_price
+        elif success is True and not live_mode:
             entries.previews += 1
+        elif live_mode is False:
+            entries.committed_cents -= hold
         elif success is False and live_mode:
             logger.error("Immediate entry unconfirmed. Review before retrying.")
 
@@ -480,15 +462,17 @@ def _calculate_simple_kelly(opportunity: MarketOpportunity) -> float:
 
     Uses the shared kernel (kalshi_toolbox/utils/position_sizing.py); this wrapper owns
     the side selection (YES on positive edge, NO otherwise), the 20% cap, and
-    the legacy 5% fallback for degenerate market prices.
+    a zero size when the quote cannot support a payout calculation.
     """
     try:
         # A NaN/inf/out-of-[0,1] price or probability is corrupt data, not a
         # degenerate price: size 0, never the 5% fallback.
         for v in (opportunity.market_probability, opportunity.predicted_probability):
-            if not (math.isfinite(v) and 0.0 <= v <= 1.0):
+            if isinstance(v, bool) or not (math.isfinite(v) and 0.0 <= v <= 1.0):
                 return 0.0
 
+        if not 0 < opportunity.market_probability < 1 or not math.isfinite(opportunity.edge):
+            return 0.0
         if opportunity.edge > 0:  # Betting YES
             p = opportunity.predicted_probability
             b = binary_market_payout_odds(opportunity.market_probability, bet_yes=True)
@@ -497,12 +481,12 @@ def _calculate_simple_kelly(opportunity: MarketOpportunity) -> float:
             b = binary_market_payout_odds(opportunity.market_probability, bet_yes=False)
 
         if b <= 0:
-            return 0.05  # degenerate price (e.g. NO at P=0): keep legacy fallback
+            return 0.0
 
         return min(kelly_fraction(p, b), 0.2)  # Cap at 20%
 
     except Exception:
-        return 0.05  # Default 5% allocation (includes division by zero on P=0/P=1)
+        return 0.0
 
 
 async def _get_fast_ai_prediction(

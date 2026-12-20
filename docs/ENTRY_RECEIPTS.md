@@ -18,6 +18,16 @@ The bot checks the [Kalshi V2 order response](https://docs.kalshi.com/api-refere
 
 The estimate used in the balance check follows the general fee calculation in this repository. Rates vary by market. Verify actual fees from account records before reporting performance. This check alone cannot enforce a financial allocation.
 
+## How the example bot sizes a cycle
+
+The [balance snapshot](https://docs.kalshi.com/api-reference/portfolio/get-balance) has two different roles. The summary uses cash plus marked holdings for valuation. Only available **cash** is split between strategies, rounded down to cents. Fractions may leave money unassigned and cannot sum above 100%. The legacy bot currently requires integer cents for cash and portfolio value. Present dollar fields must agree at whole-cent precision. An unreadable balance or incomplete positions page stops sizing.
+
+The recorded strategy limit and available cash both constrain immediate buys. The default opportunity helper has no immediate budget. To evaluate without making an entry attempt, omit the database argument.
+
+Immediate and planned entries share one in-memory budget per cycle. The bot reserves the proposed size at its limit plus the general taker fee estimate before submission. A failed paper save releases that estimate. A live attempt keeps it for the rest of the cycle, including a partial fill or an unclear reply. A plan that no longer fits is skipped.
+
+This is a per-cycle check. It cannot distinguish manual cash, enforce a dedicated allocation across restarts, cover simultaneous workers or guarantee the applicable fee schedule. A separately enforced account boundary and reconciliation are still required for shared-account operation.
+
 ## Reading a cycle summary
 
 A cycle reports **new activity**. To learn what you still own, reconcile your account separately.

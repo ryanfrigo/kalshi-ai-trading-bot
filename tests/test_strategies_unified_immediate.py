@@ -318,10 +318,10 @@ def test_kelly_no_side_uses_no_probability_and_is_capped():
     assert 0 < f <= 0.2
 
 
-def test_kelly_degenerate_no_price_falls_back_to_five_percent():
+def test_kelly_degenerate_no_price_cannot_create_an_order():
     opp = make_opp(0.0, 0.0)  # NO side, YES at 0 -> NO costs a full dollar
     opp.edge = -0.3
-    assert _calculate_simple_kelly(opp) == 0.05
+    assert _calculate_simple_kelly(opp) == 0.0
 
 
 def test_kelly_zero_when_no_edge_is_negative_ev():
@@ -764,8 +764,8 @@ def test_initialize_splits_capital_by_config(db):
     s = UnifiedAdvancedTradingSystem(db, kalshi, MagicMock())
     run(s.async_initialize())
     assert s.total_capital == pytest.approx(100.0)
-    assert s.directional_capital == pytest.approx(70.0)
-    assert s.market_making_capital == pytest.approx(30.0)
+    assert s.directional_capital == pytest.approx(56.0)
+    assert s.market_making_capital == pytest.approx(24.0)
 
 
 # ---------------------------------------------------------- market making

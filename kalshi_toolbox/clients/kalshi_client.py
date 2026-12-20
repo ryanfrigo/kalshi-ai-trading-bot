@@ -317,6 +317,13 @@ class KalshiClient(TradingLoggerMixin):
                     return {"status_code": response.status_code, "empty_body": True}
                 if order_create:
                     return strict_loads(response.content)
+                if method.upper() == "GET" and endpoint.startswith((
+                    "/trade-api/v2/portfolio/", "/trade-api/v2/markets/",
+                )):
+                    try:
+                        return strict_loads(response.content)
+                    except (TypeError, ValueError, RecursionError):
+                        raise KalshiAPIError("Invalid exchange JSON") from None
                 return response.json()
 
             except KalshiAPIError:
