@@ -125,6 +125,12 @@ The estimate used in the balance check follows the general fee calculation in th
 
 ## How the example bot sizes a cycle
 
+The portfolio planner takes a YES forecast and a YES midpoint. A negative difference selects NO, so both the forecast and the price change sides together. For the selected side let `p` be the forecast and `q` the midpoint. The [binary Kelly calculation](https://theory.stanford.edu/~blynn/pr/kelly.html) gives `max(0, (p - q) / (1 - q))` before fees. A 45% estimate against 40¢ and its mirrored NO example have the same raw fraction. A forecast can be below 50% and still exceed the price.
+
+**Fictional sizing example.** At 56% against 50¢, the raw fraction is 12%. With 50% confidence, a quarter multiplier, 30 days remaining and the normal regime, the ceiling is 1.5%. A 3% position cap leaves it at 1.5%. An average absolute correlation of 0.6 reduces it to 1.05%. One market has no correlation discount. The solver can spend less or nothing. A failed solver can still rank eligible markets within those limits. Invalid constraint inputs stop the plan.
+
+**Upgrade impact.** The 5% minimum total is gone. Both paths honor the adjusted ceiling, the configured position cap, the planner's 30% single-market and 80% total caps, and the minimum dollar size after clipping. A duplicate market ID stops the batch. The reported aggregate Kelly metric now weights the raw fractions by the final allocations. Heuristic correlations and midpoint estimates can be wrong. Compare plans on fixtures before adopting a change. Check the current [executable quote](https://docs.kalshi.com/getting_started/orderbook_responses), available depth and costs separately.
+
 The [balance snapshot](https://docs.kalshi.com/api-reference/portfolio/get-balance) has two different roles. The summary uses cash plus marked holdings for valuation. Only available **cash** is split between strategies, rounded down to cents. Fractions may leave money unassigned and cannot sum above 100%. The legacy bot currently requires integer cents for cash and portfolio value. Present dollar fields must agree at whole-cent precision. An unreadable balance or incomplete positions page stops sizing.
 
 The recorded strategy limit and available cash both constrain immediate buys. The default opportunity helper has no immediate budget. To evaluate without making an entry attempt, omit the database argument.

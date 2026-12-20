@@ -1,29 +1,16 @@
+"""Plan directional allocations from YES forecasts and midpoint prices.
+
+The optimizer can leave capital unused. Neither a ranking fallback nor a
+solver proposal may enlarge a market's adjusted fractional Kelly budget.
+The caller still needs to validate the executable quote, fees and account.
 """
-Advanced Portfolio Optimization - Kelly Criterion Extensions
 
-This module implements these portfolio optimization techniques:
-1. Kelly Criterion Extension (KCE) for prediction markets
-2. Risk Parity allocation
-3. Dynamic position sizing based on market conditions
-4. Cross-correlation analysis between markets
-5. Multi-objective optimization (return vs risk vs drawdown)
-
-Based on:
-- Fractional Kelly strategies for risk management
-- Portfolio optimization for prediction markets
-
-Key innovations:
-- Uses Kelly Criterion for fund managers (not direct asset investment)
-- Adapts to both favorable and unfavorable market conditions
-- Implements dynamic rebalancing based on market state
-- Risk-adjusted allocation rather than equal capital weights
-"""
+import math
+from numbers import Real
 
 import numpy as np
 from typing import Dict, List
 from scipy.optimize import minimize
-import warnings
-warnings.filterwarnings('ignore')
 
 from kalshi_toolbox.utils.database import DatabaseManager
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
@@ -35,17 +22,20 @@ from kalshi_toolbox.utils.position_sizing import binary_market_payout_odds, kell
 from kalshi_toolbox.strategies.portfolio.models import MarketOpportunity, PortfolioAllocation
 
 
+MAX_PLANNED_TOTAL = 0.80
+MAX_PLANNED_POSITION = 0.30
+
+
+def _finite(*values: float) -> bool:
+    return all(
+        isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value)
+        for value in values
+    )
+
+
 class AdvancedPortfolioOptimizer:
-    """
-    Advanced portfolio optimization using Kelly Criterion Extensions and modern portfolio theory.
-    
-    This implements the latest research in prediction market portfolio optimization:
-    - Kelly Criterion Extension (KCE) for dynamic market conditions
-    - Risk parity allocation for balanced risk exposure  
-    - Multi-factor optimization considering correlation, volatility, and drawdown
-    - Dynamic rebalancing based on market regime detection
-    """
-    
+    """Plan bounded weights for distinct markets with signed YES edges."""
+
     def __init__(
         self,
         db_manager: DatabaseManager,
@@ -96,18 +86,18 @@ class AdvancedPortfolioOptimizer:
         if not opportunities:
             return self._empty_allocation()
         
-        # Limit opportunities to prevent optimization complexity
-        max_opportunities = getattr(settings.trading, 'max_opportunities_per_batch', 50)
-        if len(opportunities) > max_opportunities:
-            # Sort by confidence * expected_return and take top N
-            opportunities = sorted(
-                opportunities, 
-                key=lambda x: x.confidence * x.expected_return, 
-                reverse=True
-            )[:max_opportunities]
-            self.logger.info(f"Limited to top {max_opportunities} opportunities for optimization")
-        
         try:
+            # The execution caller looks up the first forecast by market ID.
+            # Never pair one forecast's weight with a different forecast's side.
+            ids = [opp.market_id for opp in opportunities]
+            if len(set(ids)) != len(ids) or any(not isinstance(i, str) or not i.strip() for i in ids):
+                raise ValueError("Expected a unique ID for every market")
+            limit = getattr(settings.trading, 'max_opportunities_per_batch', 50)
+            if len(opportunities) > limit:
+                opportunities = sorted(
+                    opportunities, key=lambda x: x.confidence * x.expected_return, reverse=True
+                )[:limit]
+
             # Step 1: Enhance opportunities with portfolio metrics
             enhanced_opportunities = await self._enhance_opportunities_with_metrics(opportunities)
             
@@ -117,18 +107,15 @@ class AdvancedPortfolioOptimizer:
             # Step 3: Calculate Kelly fractions
             kelly_fractions = self._calculate_kelly_fractions(enhanced_opportunities)
             
-            # Step 3.5: Update opportunities with Kelly fractions
-            for opp in enhanced_opportunities:
-                kelly_val = kelly_fractions.get(opp.market_id, 0.0)
-                # Update the opportunity object in place
-                opp.kelly_fraction = kelly_val
-                opp.fractional_kelly = kelly_val * 0.5  # Conservative Kelly
-                opp.risk_adjusted_fraction = opp.fractional_kelly
-            
             # Step 4: Apply correlation adjustments
             correlation_matrix = await self._estimate_correlation_matrix(enhanced_opportunities)
             adjusted_fractions = self._apply_correlation_adjustments(kelly_fractions, correlation_matrix)
             
+            if not adjusted_fractions:
+                return self._empty_allocation()
+            for opp in enhanced_opportunities:
+                opp.risk_adjusted_fraction = adjusted_fractions[opp.market_id]
+
             # Step 5: Multi-objective optimization
             optimal_allocation = self._multi_objective_optimization(
                 enhanced_opportunities, adjusted_fractions, correlation_matrix
@@ -207,35 +194,33 @@ class AdvancedPortfolioOptimizer:
         return enhanced
 
     def _calculate_kelly_fractions(self, opportunities: List[MarketOpportunity]) -> Dict[str, float]:
-        """
-        Calculate Kelly fractions using the Kelly Criterion Extension (KCE).
-        
-        Implements the advanced Kelly Criterion that adapts to market conditions:
-        - Standard Kelly for high-confidence, low-correlation opportunities
-        - Fractional Kelly for moderate confidence
-        - Kelly Criterion Extension for dynamic market environments
-        """
+        """Compute a pre-fee ceiling on the same side the caller would buy."""
         kelly_fractions = {}
-        
+
         for opp in opportunities:
+            kelly_fractions[opp.market_id] = 0.0
             try:
-                # Calculate basic Kelly fraction: f* = (bp - q) / b
-                # Where p = win probability, q = lose probability, b = odds
-                
-                win_prob = opp.predicted_probability
+                opp.kelly_fraction = opp.fractional_kelly = opp.risk_adjusted_fraction = 0.0
+                forecast = opp.predicted_probability
+                price = opp.market_probability
+                if not (
+                    _finite(forecast, price, opp.edge, opp.confidence, opp.time_to_expiry,
+                            self.kelly_fraction_multiplier, self.max_position_fraction)
+                    and 0 <= forecast <= 1 and 0 < price < 1
+                    and 0 < opp.confidence <= 1 and opp.time_to_expiry > 0
+                    and 0 < self.kelly_fraction_multiplier <= 1
+                    and 0 < self.max_position_fraction <= 1
+                    and ((forecast > price and opp.edge > 0) or (forecast < price and opp.edge < 0))
+                ):
+                    continue
 
-                # Calculate odds from market price (even odds for degenerate prices)
-                if opp.market_probability > 0 and opp.market_probability < 1:
-                    odds = binary_market_payout_odds(opp.market_probability, bet_yes=True)
-                else:
-                    odds = 1.0
+                bet_yes = opp.edge > 0
+                win_prob = forecast if bet_yes else 1 - forecast
+                odds = binary_market_payout_odds(price, bet_yes=bet_yes)
+                kelly_standard = kelly_fraction(win_prob, odds)
+                if not _finite(kelly_standard) or kelly_standard <= 0:
+                    continue
 
-                # Standard Kelly calculation (shared kernel; see kalshi_toolbox/utils/position_sizing.py)
-                if opp.edge > 0 and win_prob > 0.5:
-                    kelly_standard = kelly_fraction(win_prob, odds)
-                else:
-                    kelly_standard = 0.0
-                
                 # Apply Kelly Criterion Extension for dynamic markets
                 # Adjust for market regime and time decay
                 regime_multiplier = self._get_regime_multiplier()
@@ -363,34 +348,19 @@ class AdvancedPortfolioOptimizer:
         High correlations reduce effective diversification, so we scale down allocations
         to highly correlated markets.
         """
-        adjusted_fractions = kelly_fractions.copy()
-        market_ids = list(kelly_fractions.keys())
-        
-        try:
-            for i, market_id in enumerate(market_ids):
-                # Calculate average correlation with other markets
-                avg_correlation = np.mean([
-                    abs(correlation_matrix[i, j]) 
-                    for j in range(len(market_ids)) 
-                    if i != j
-                ])
-                
-                # Adjust fraction based on correlation
-                # Higher correlation -> lower allocation
-                correlation_penalty = 1 - (avg_correlation * 0.5)  # Max 50% penalty
-                
-                adjusted_fractions[market_id] *= correlation_penalty
-                
-                self.logger.debug(
-                    f"Correlation adjustment for {market_id}: "
-                    f"Avg corr: {avg_correlation:.3f}, "
-                    f"Penalty: {correlation_penalty:.3f}"
-                )
-        
-        except Exception as e:
-            self.logger.error(f"Error applying correlation adjustments: {e}")
-        
-        return adjusted_fractions
+        n = len(kelly_fractions)
+        if n < 2:
+            return kelly_fractions.copy()
+        if correlation_matrix.shape != (n, n) or not np.isfinite(correlation_matrix).all():
+            self.logger.error("Missing or invalid market correlations")
+            return {}
+        # Exclude the diagonal. A single market has no other market to average.
+        others = np.abs(correlation_matrix[~np.eye(n, dtype=bool)]).reshape(n, n - 1)
+        penalties = 1 - 0.5 * np.minimum(1, others.mean(axis=1))
+        return {
+            market_id: float(fraction * penalty)
+            for (market_id, fraction), penalty in zip(kelly_fractions.items(), penalties)
+        }
 
     def _multi_objective_optimization(
         self,
@@ -413,18 +383,19 @@ class AdvancedPortfolioOptimizer:
             if n == 0:
                 return {}
             
-            # Initial allocation from Kelly fractions
-            initial_weights = np.array([kelly_fractions.get(opp.market_id, 0) for opp in opportunities])
-            
-            # Normalize to sum to 1 or less
-            if initial_weights.sum() > 1.0:
-                initial_weights = initial_weights / initial_weights.sum()
-            
-            # If initial weights are all zero or very small, use simple fallback
-            if initial_weights.sum() < 0.001:
-                self.logger.warning("Initial weights too small, using simple allocation fallback")
-                return self._simple_allocation_fallback(opportunities)
-            
+            limits = {}
+            for opp in opportunities:
+                limit = kelly_fractions.get(opp.market_id, 0.0)
+                if not _finite(limit, opp.expected_return, opp.volatility) or limit < 0:
+                    return {}
+                limits[opp.market_id] = min(limit, self.max_position_fraction, MAX_PLANNED_POSITION)
+            initial_weights = np.array(list(limits.values()), dtype=float)
+            total = initial_weights.sum()
+            if total <= 0:
+                return {}
+            if total > MAX_PLANNED_TOTAL:
+                initial_weights *= MAX_PLANNED_TOTAL / total
+
             # Expected returns vector
             expected_returns = np.array([opp.expected_return for opp in opportunities])
             
@@ -458,13 +429,12 @@ class AdvancedPortfolioOptimizer:
                     max_dd = self._estimate_portfolio_max_drawdown(weights, opportunities)
                     
                     # Multi-objective score (higher is better, so we minimize negative)
-                    # FIXED: Much less conservative - focus on returns, light risk penalty
                     score = -(
-                        10.0 * portfolio_return +     # Heavy weight on returns
-                        2.0 * sharpe +                # Moderate Sharpe weight
-                        0.5 * diversification_ratio - # Light diversification bonus
-                        0.2 * portfolio_vol -         # Light volatility penalty (was 1.0)
-                        0.1 * max_dd                  # Very light drawdown penalty (was 1.0)
+                        10.0 * portfolio_return +
+                        2.0 * sharpe +
+                        0.5 * diversification_ratio -
+                        0.2 * portfolio_vol -
+                        0.1 * max_dd
                     )
                     
                     return score
@@ -472,146 +442,98 @@ class AdvancedPortfolioOptimizer:
                 except Exception as e:
                     return 1e6  # Large penalty for errors
             
-            # Try optimization with more relaxed constraints
+            # A minimum portfolio weight would force spending on thin forecasts.
             try:
-                # Constraints - force meaningful allocation
-                constraints = [
-                    {'type': 'ineq', 'fun': lambda w: 0.80 - np.sum(w)},  # Sum <= 80% (reasonable max)
-                    {'type': 'ineq', 'fun': lambda w: np.sum(w) - 0.05},  # Sum >= 5% (force minimum allocation)
-                ]
-                
-                # Bounds for each weight
-                bounds = [(0, min(self.max_position_fraction, 0.3)) for _ in range(n)]  # Cap at 30%
-                
-                # Optimize
                 result = minimize(
                     objective_function,
                     initial_weights,
                     method='SLSQP',
-                    bounds=bounds,
-                    constraints=constraints,
-                    options={'maxiter': 500, 'ftol': 1e-6}  # More relaxed tolerance
+                    bounds=[(0, limit) for limit in limits.values()],
+                    constraints=[{'type': 'ineq', 'fun': lambda w: MAX_PLANNED_TOTAL - np.sum(w)}],
+                    options={'maxiter': 500, 'ftol': 1e-6},
                 )
-                
-                if result.success and np.sum(result.x) > 0.001:
-                    optimal_weights = result.x
-                    self.logger.info(f"Optimization successful with sum: {np.sum(optimal_weights):.3f}")
-                else:
-                    self.logger.warning(f"Optimization failed: {result.message}")
-                    raise Exception("Optimization failed")
-                    
             except Exception as e:
-                self.logger.warning(f"Scipy optimization failed: {e}, using simple fallback")
-                return self._simple_allocation_fallback(opportunities)
-            
-            # Convert back to dictionary
-            optimal_allocation = {
-                opp.market_id: float(optimal_weights[i]) 
-                for i, opp in enumerate(opportunities)
-                if optimal_weights[i] > 0.001  # Filter tiny allocations
+                self.logger.warning(f"Solver failed: {e}")
+                return self._simple_allocation_fallback(opportunities, limits)
+            if not result.success:
+                self.logger.warning(f"Solver did not converge: {result.message}")
+                return self._simple_allocation_fallback(opportunities, limits)
+
+            # A successful zero solution is valid. A malformed one is unusable.
+            if len(result.x) != n or any(not _finite(w) or w < 0 for w in result.x):
+                return {}
+            return {
+                market_id: float(min(weight, limit))
+                for (market_id, limit), weight in zip(limits.items(), result.x)
+                if weight > 0 and limit > 0
             }
-            
-            return optimal_allocation
-            
         except Exception as e:
             self.logger.error(f"Error in multi-objective optimization: {e}")
-            # Fall back to simple allocation
-            return self._simple_allocation_fallback(opportunities)
+            return {}
 
-    def _simple_allocation_fallback(self, opportunities: List[MarketOpportunity]) -> Dict[str, float]:
-        """
-        Simple fallback allocation when optimization fails.
-        Allocates based on expected return * confidence, subject to position limits.
-        """
+    def _simple_allocation_fallback(
+        self, opportunities: List[MarketOpportunity], limits: Dict[str, float]
+    ) -> Dict[str, float]:
+        """Rank at most five eligible markets within their adjusted budgets."""
         try:
-            if not opportunities:
-                return {}
-            
-            # Calculate scores for each opportunity
             scores = []
             for opp in opportunities:
-                # Score based on expected return, confidence, and edge
-                score = opp.expected_return * opp.confidence * max(0, abs(opp.edge))
-                scores.append((opp.market_id, score))
-            
-            # Sort by score
-            scores.sort(key=lambda x: x[1], reverse=True)
-            
-            # Simple allocation: give more to higher scoring opportunities
+                limit = limits.get(opp.market_id, 0.0)
+                score = opp.expected_return * opp.confidence * abs(opp.edge)
+                if _finite(limit, score) and limit > 0 and score > 0:
+                    scores.append((opp.market_id, score))
+            scores.sort(key=lambda item: item[1], reverse=True)
+
             allocation = {}
-            total_allocation = 0.0
-            max_positions = min(5, len(opportunities))  # Limit to top 5 positions
-            
-            for i, (market_id, score) in enumerate(scores[:max_positions]):
-                if score <= 0:
-                    continue
-                    
-                # Allocate more to higher ranked opportunities
-                weight = max(0.05, 0.25 - (i * 0.03))  # Start at 25%, decrease by 3% each rank
-                
-                # Don't exceed total capital
-                if total_allocation + weight <= 0.8:  # Max 80% allocation
-                    allocation[market_id] = weight
-                    total_allocation += weight
-                else:
-                    remaining = 0.8 - total_allocation
-                    if remaining > 0.01:  # Only if meaningful allocation left
-                        allocation[market_id] = remaining
+            total = 0.0
+            for rank, (market_id, _) in enumerate(scores[:5]):
+                weight = min(
+                    0.25 - rank * 0.03, limits[market_id], self.max_position_fraction,
+                    MAX_PLANNED_TOTAL - total,
+                )
+                if weight <= 0:
                     break
-            
-            self.logger.info(f"Simple fallback allocation: {len(allocation)} positions, {total_allocation:.1%} capital")
+                allocation[market_id] = weight
+                total += weight
+
+            self.logger.info(f"Simple fallback allocation: {len(allocation)} positions, {total:.1%} capital")
             return allocation
-            
         except Exception as e:
             self.logger.error(f"Error in simple allocation fallback: {e}")
             return {}
 
     def _apply_risk_constraints(
-        self, 
-        allocation: Dict[str, float], 
-        opportunities: List[MarketOpportunity]
+        self, allocation: Dict[str, float], opportunities: List[MarketOpportunity]
     ) -> Dict[str, float]:
-        """
-        Apply final risk constraints and position sizing limits.
-        """
+        """Check a proposal independently and apply the dollar floor after all caps."""
         try:
-            constrained_allocation = {}
-            total_allocation = 0.0
-            
-            for market_id, fraction in allocation.items():
-                # Find the opportunity
-                opp = next((o for o in opportunities if o.market_id == market_id), None)
-                if not opp:
-                    continue
-                
-                # Apply minimum position size
-                dollar_allocation = fraction * self.total_capital
-                if dollar_allocation < self.min_position_size:
-                    continue
-                
-                # Apply maximum position fraction
-                final_fraction = min(fraction, self.max_position_fraction)
-                
-                # Check if this would exceed total capital
-                if total_allocation + final_fraction <= 1.0:
-                    constrained_allocation[market_id] = final_fraction
-                    total_allocation += final_fraction
-                else:
-                    # Scale down to fit remaining capital
-                    remaining = 1.0 - total_allocation
-                    if remaining > 0.001:
-                        constrained_allocation[market_id] = remaining
-                        total_allocation = 1.0
-                    break
-            
-            self.logger.info(f"Risk constraints applied. Total allocation: {total_allocation:.3f}")
-            self.logger.info(f"Final constrained allocations: {constrained_allocation}")
-            
-            return constrained_allocation
-            
+            if not (
+                _finite(self.total_capital, self.min_position_size, self.max_position_fraction)
+                and self.total_capital > 0 and self.min_position_size >= 0
+                and 0 < self.max_position_fraction <= 1
+            ):
+                return {}
+            limits = {opp.market_id: opp.risk_adjusted_fraction for opp in opportunities}
+            if len(limits) != len(opportunities):
+                return {}
+
+            constrained = {}
+            total = 0.0
+            for market_id, proposed in allocation.items():
+                limit = limits.get(market_id, 0.0)
+                if not _finite(limit, proposed) or limit < 0 or proposed < 0:
+                    return {}
+                weight = min(
+                    proposed, limit, self.max_position_fraction, MAX_PLANNED_POSITION,
+                    MAX_PLANNED_TOTAL - total,
+                )
+                if weight > 0 and weight * self.total_capital >= self.min_position_size:
+                    constrained[market_id] = weight
+                    total += weight
+            return constrained
         except Exception as e:
             self.logger.error(f"Error applying risk constraints: {e}")
-            return allocation
+            return {}
 
     def _calculate_portfolio_metrics(
         self,

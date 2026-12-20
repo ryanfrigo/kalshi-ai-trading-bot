@@ -135,9 +135,9 @@ def test_kelly_values_reach_the_risk_step(o):
     o._apply_risk_constraints = spy
     asyncio.run(o.optimize_portfolio([opp("a"), opp("b")]))
     first = seen["enhanced"][0]
-    assert first.kelly_fraction == pytest.approx(0.03)
-    assert first.fractional_kelly == pytest.approx(0.015)
-    assert first.risk_adjusted_fraction == pytest.approx(0.015)
+    assert first.kelly_fraction == pytest.approx(0.4)
+    assert first.fractional_kelly == pytest.approx(0.08)
+    assert first.risk_adjusted_fraction == pytest.approx(0.03 * (1 - first.correlation_score / 2))
 
 
 @pytest.mark.parametrize("batch", [
@@ -161,24 +161,24 @@ def test_end_to_end_reports_metrics_for_what_was_allocated(o):
     assert "complete" in o.logger.info.call_args.args[0]
 
 
-@pytest.mark.xfail(strict=True, reason="sizing ignores Kelly: thin edges are forced up to the cap "
-                                       "by the 5% minimum sum or the rank-weight fallback")
 @pytest.mark.parametrize("n", [1, 2, 5])
 def test_allocation_does_not_exceed_fractional_kelly(o, n):
     batch = many(n, pp=0.56, conf=0.5)
     result = asyncio.run(o.optimize_portfolio(batch))
+    assert result.allocations
     enhanced = asyncio.run(o._enhance_opportunities_with_metrics(batch))
     kelly = o._calculate_kelly_fractions(enhanced)
+    assert kelly["m0"] == pytest.approx(0.015)
     assert all(f <= kelly[m] + 1e-9 for m, f in result.allocations.items())
 
 
-@pytest.mark.xfail(strict=True, reason="_calculate_kelly_fractions gives every NO side 0, then the "
-                                       "fallback allocates it the full cap")
 def test_no_side_position_is_sized_from_its_kelly_fraction(o):
     batch = many(3, pp=0.48, mp=0.55, conf=0.5)     # a 7-point NO edge at half confidence
     result = asyncio.run(o.optimize_portfolio(batch))
+    assert result.allocations
     enhanced = asyncio.run(o._enhance_opportunities_with_metrics(batch))
     kelly = o._calculate_kelly_fractions(enhanced)
+    assert kelly["m0"] == pytest.approx(0.07 / 0.55 * 0.5 * 0.25)
     assert all(f <= kelly[m] + 1e-9 for m, f in result.allocations.items())
 
 
@@ -232,11 +232,11 @@ def test_kelly_uses_the_market_price_for_odds(o):
 
 
 @pytest.mark.parametrize("price", [0.0, 1.0])
-def test_kelly_uses_even_odds_at_a_degenerate_price(o, price):
+def test_kelly_rejects_a_degenerate_price(o, price):
     o.max_position_fraction = 1.0
     target = opp(pp=0.7, mp=price, conf=1.0, edge=0.2)
     assert target.market_probability == price
-    assert o._calculate_kelly_fractions([target])["m0"] == pytest.approx(0.4 * 0.25)
+    assert o._calculate_kelly_fractions([target])["m0"] == 0.0
 
 
 @pytest.mark.parametrize("tte, factor", [(60.0, 1.0), (30.0, 1.0), (15.0, 0.5), (3.0, 0.1), (0.1, 0.1)])
@@ -256,12 +256,18 @@ def test_kelly_follows_the_market_regime(o, state, factor):
     assert o._calculate_kelly_fractions([target])["m0"] == pytest.approx(0.4 * factor * 0.25)
 
 
-@pytest.mark.parametrize("kw", [dict(pp=0.3, mp=0.5), dict(pp=0.5, mp=0.4), dict(pp=0.7, mp=0.5, edge=0.0)],
-                         ids=["negative-edge", "coin-flip", "no-edge"])
+@pytest.mark.parametrize("kw", [
+    dict(pp=0.3, mp=0.5, edge=0.2), dict(pp=0.7, edge=-0.2), dict(edge=0),
+    dict(pp=0.5, edge=0.1), dict(pp=1.2), dict(pp=-0.1), dict(pp=True),
+    dict(mp=float("nan")), dict(mp=-0.1), dict(mp=1.1), dict(conf=True),
+    dict(conf=1.2), dict(conf=float("nan")), dict(tte=0), dict(tte=-1),
+    dict(tte=float("inf")), dict(edge=float("inf")), dict(edge=float("nan")),
+])
 def test_kelly_is_zero_without_a_favourable_edge(o, kw):
-    target = opp(**kw)
+    target = opp(**kw, kelly_fraction=0.2, fractional_kelly=0.1, risk_adjusted_fraction=0.05)
     assert o._calculate_kelly_fractions([target])["m0"] == 0.0
-    assert target.kelly_fraction == 0.0
+    assert (target.kelly_fraction, target.fractional_kelly, target.risk_adjusted_fraction) == (0, 0, 0)
+    assert asyncio.run(o.optimize_portfolio([target])).allocations == {}
 
 
 def test_kelly_counts_a_broken_opportunity_as_zero(o):
@@ -354,14 +360,12 @@ def test_correlation_penalty_scales_with_the_average_absolute_correlation(o):
     assert source == {"a": 0.1, "b": 0.2, "c": 0.4}
 
 
-def test_correlation_adjustment_failure_keeps_the_fractions(o):
+def test_bad_correlation_matrix_cannot_remove_the_discount(o):
     out = o._apply_correlation_adjustments({"a": 0.1, "b": 0.2}, np.eye(1))
-    assert out == {"a": 0.1, "b": 0.2}
+    assert out == {}
     assert o.logger.error.called
 
 
-@pytest.mark.xfail(strict=True, reason="np.mean of no other markets is NaN, so one market's fraction "
-                                       "becomes NaN and sizing falls to the fallback")
 def test_one_market_has_no_correlation_penalty(o):
     assert o._apply_correlation_adjustments({"a": 0.1}, np.eye(1)) == {"a": 0.1}
 
@@ -412,29 +416,33 @@ def test_nothing_to_optimize_is_an_empty_dict(o):
     assert o._multi_objective_optimization([], {}, np.eye(1)) == {}
 
 
-def test_tiny_starting_weights_use_the_fallback(o, monkeypatch):
+def test_thin_budgets_do_not_trigger_the_fallback(o, monkeypatch):
     fake = install(monkeypatch)
     spy = fallback_spy(o)
     batch = many(2)
     out = o._multi_objective_optimization(batch, {"m0": 0.0004, "m1": 0.0005}, np.eye(2))
-    assert out == {"fallback": 0.25}
-    spy.assert_called_once_with(batch)
-    assert fake.kwargs is None
-
-
-def test_starting_weights_at_the_tiny_threshold_are_optimized(o, monkeypatch):
-    fake = install(monkeypatch)
-    o._multi_objective_optimization(many(2), {"m0": 0.0005, "m1": 0.0005}, np.eye(2))
+    assert out == {"m0": 0.0004, "m1": 0.0005}
+    spy.assert_not_called()
     assert fake.kwargs is not None
 
 
-def test_starting_weights_above_one_are_normalized(o, monkeypatch):
+def test_zero_budget_invokes_neither_solver_nor_fallback(o, monkeypatch):
     fake = install(monkeypatch)
-    o._multi_objective_optimization(many(2), {"m0": 1.0, "m1": 3.0}, np.eye(2))
-    assert fake.x0.tolist() == [0.25, 0.75]
+    spy = fallback_spy(o)
+    assert o._multi_objective_optimization(many(2), {}, np.eye(2)) == {}
+    spy.assert_not_called()
+    assert fake.kwargs is None
 
 
-def test_starting_weights_under_one_are_kept(o, monkeypatch):
+def test_starting_weights_respect_both_caps(o, monkeypatch):
+    o.max_position_fraction = 0.5
+    fake = install(monkeypatch)
+    o._multi_objective_optimization(many(4), dict.fromkeys(["m0", "m1", "m2", "m3"], 1.0), np.eye(4))
+    assert fake.x0.tolist() == pytest.approx([0.2] * 4)
+
+
+def test_starting_weights_under_the_cap_are_kept(o, monkeypatch):
+    o.max_position_fraction = 0.3
     fake = install(monkeypatch)
     o._multi_objective_optimization(many(2), {"m0": 0.3, "m1": 0.3}, np.eye(2))
     assert fake.x0.tolist() == [0.3, 0.3]
@@ -443,7 +451,8 @@ def test_starting_weights_under_one_are_kept(o, monkeypatch):
 def test_a_market_missing_from_kelly_starts_at_zero(o, monkeypatch):
     fake = install(monkeypatch)
     o._multi_objective_optimization(many(2), {"m1": 0.2}, np.eye(2))
-    assert fake.x0.tolist() == [0.0, 0.2]
+    assert fake.x0.tolist() == [0.0, 0.03]
+    assert fake.kwargs["bounds"] == [(0, 0), (0, 0.03)]
 
 
 def test_solver_settings_and_bounds(o, monkeypatch):
@@ -457,14 +466,14 @@ def test_solver_settings_and_bounds(o, monkeypatch):
 def test_bounds_never_pass_thirty_percent(o, monkeypatch):
     fake = install(monkeypatch)
     o.max_position_fraction = 0.5
-    o._multi_objective_optimization(many(1), {"m0": 0.1}, np.eye(1))
-    assert fake.kwargs["bounds"] == [(0, 0.3)]
+    o._multi_objective_optimization(many(2), {"m0": 0.5, "m1": 0.01}, np.eye(2))
+    assert fake.kwargs["bounds"] == [(0, 0.3), (0, 0.01)]
 
 
 @pytest.mark.parametrize("weights, ok", [
-    ([0.40, 0.40], True), ([0.41, 0.40], False), ([0.03, 0.02], True), ([0.02, 0.02], False),
+    ([0.40, 0.40], True), ([0.41, 0.40], False), ([0.03, 0.02], True), ([0.02, 0.02], True), ([0.0, 0.0], True),
 ])
-def test_total_stays_between_five_and_eighty_percent(o, monkeypatch, weights, ok):
+def test_total_has_a_ceiling_and_no_minimum(o, monkeypatch, weights, ok):
     fake = install(monkeypatch)
     o._multi_objective_optimization(many(2), KELLY, np.eye(2))
     assert all(c["type"] == "ineq" for c in fake.kwargs["constraints"])
@@ -515,41 +524,48 @@ def test_objective_penalizes_an_internal_error(o, monkeypatch):
 
 
 @pytest.mark.parametrize("kw", [
-    dict(success=False), dict(x=[0.0001, 0.0001]), dict(error=ValueError("no")),
-], ids=["not-converged", "near-zero-result", "solver-raised"])
+    dict(success=False), dict(error=ValueError("no")),
+], ids=["not-converged", "solver-raised"])
 def test_solver_trouble_uses_the_fallback(o, monkeypatch, kw):
     install(monkeypatch, **kw)
     spy = fallback_spy(o)
     batch = many(2)
     assert o._multi_objective_optimization(batch, KELLY, np.eye(2)) == {"fallback": 0.25}
-    spy.assert_called_once_with(batch)
+    spy.assert_called_once_with(batch, {"m0": 0.03, "m1": 0.03})
     assert o.logger.warning.called
 
 
-def test_solver_result_at_the_near_zero_line_uses_the_fallback(o, monkeypatch):
-    install(monkeypatch, x=[0.0005, 0.0005])
-    fallback_spy(o)
-    assert o._multi_objective_optimization(many(2), KELLY, np.eye(2)) == {"fallback": 0.25}
-
-
-def test_solver_result_drops_dust_and_returns_plain_floats(o, monkeypatch):
-    install(monkeypatch, x=[0.02, 0.001])
+@pytest.mark.parametrize("proposal", [[0, 0], [0.0001, 0.0002], [0.0005, 0.0005]])
+def test_small_solver_result_never_triggers_a_larger_fallback(o, monkeypatch, proposal):
+    install(monkeypatch, x=proposal)
+    spy = fallback_spy(o)
     out = o._multi_objective_optimization(many(2), KELLY, np.eye(2))
-    assert out == {"m0": 0.02}
+    assert out == {f"m{i}": w for i, w in enumerate(proposal) if w > 0}
+    spy.assert_not_called()
+
+
+def test_solver_result_is_bounded_and_returns_plain_floats(o, monkeypatch):
+    install(monkeypatch, x=[0.02, 0.1])
+    out = o._multi_objective_optimization(many(2), {"m0": 0.1, "m1": 0.003}, np.eye(2))
+    assert out == {"m0": 0.02, "m1": 0.003}
     assert type(out["m0"]) is float
 
 
-def test_broken_input_uses_the_fallback(o, monkeypatch):
+def test_broken_input_cannot_bypass_the_solver(o):
     spy = fallback_spy(o)
-    batch = many(2)
-    assert o._multi_objective_optimization(batch, KELLY, np.eye(3)) == {"fallback": 0.25}
-    spy.assert_called_once_with(batch)
+    assert o._multi_objective_optimization(many(2), KELLY, np.eye(3)) == {}
+    spy.assert_not_called()
     assert o.logger.error.called
 
 
 # ------------------------------------------------------------------ fallback allocation
+def fallback(o, batch):
+    o.max_position_fraction = 0.3
+    return o._simple_allocation_fallback(batch, {row.market_id: 0.3 for row in batch})
+
+
 def test_fallback_with_nothing_is_empty(o):
-    assert o._simple_allocation_fallback([]) == {}
+    assert fallback(o, []) == {}
 
 
 def ranked(*scores):
@@ -558,7 +574,7 @@ def ranked(*scores):
 
 
 def test_fallback_gives_more_to_higher_scores_up_to_eighty_percent(o):
-    out = o._simple_allocation_fallback(ranked(0.1, 0.5, 0.4, 0.3, 0.2))
+    out = fallback(o, ranked(0.1, 0.5, 0.4, 0.3, 0.2))
     assert out == pytest.approx({"m1": 0.25, "m2": 0.22, "m3": 0.19, "m4": 0.14})
 
 
@@ -568,74 +584,119 @@ def test_fallback_score_multiplies_return_confidence_and_edge_size(o):
         opp("b", conf=1.0, edge=-0.4, expected_return=0.5),     # 0.2, a NO edge counts by size
         opp("c", conf=0.5, edge=0.5, expected_return=1.0),      # 0.25
     ]
-    out = o._simple_allocation_fallback(batch)
+    out = fallback(o, batch)
     assert out == pytest.approx({"c": 0.25, "b": 0.22, "a": 0.19})
 
 
 def test_fallback_stops_at_eighty_percent_however_many_are_offered(o):
-    out = o._simple_allocation_fallback(ranked(0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3))
+    out = fallback(o, ranked(0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3))
     assert set(out) == {"m0", "m1", "m2", "m3"}
     assert sum(out.values()) == pytest.approx(0.8)
 
 
 def test_fallback_skips_scores_at_or_below_zero(o):
-    assert o._simple_allocation_fallback(ranked(0.0, -0.5)) == {}
-    assert o._simple_allocation_fallback(ranked(0.0, 0.5)) == {"m1": 0.25}
+    assert fallback(o, ranked(0.0, -0.5)) == {}
+    assert fallback(o, ranked(0.0, 0.5)) == {"m1": 0.25}
 
 
 def test_fallback_failure_is_empty(o):
-    assert o._simple_allocation_fallback([SimpleNamespace(market_id="broken")]) == {}
+    assert fallback(o, [SimpleNamespace(market_id="broken")]) == {}
     assert o.logger.error.called
 
 
 def test_fallback_logs_what_it_did(o):
-    o._simple_allocation_fallback(ranked(0.5))
+    fallback(o, ranked(0.5))
     assert "1 positions, 25.0% capital" in o.logger.info.call_args.args[0]
 
 
 # ------------------------------------------------------------------ risk constraints
+def sized(*ids, ceiling=0.3):
+    return [opp(m, risk_adjusted_fraction=ceiling) for m in ids]
+
+
 def test_constraints_cap_each_position(o):
-    assert o._apply_risk_constraints({"a": 0.25}, [opp("a")]) == {"a": 0.03}
+    assert o._apply_risk_constraints({"a": 0.25}, sized("a")) == {"a": 0.03}
+    assert o._apply_risk_constraints({"a": 0.25}, sized("a", ceiling=0.01)) == {"a": 0.01}
+    assert o._apply_risk_constraints({"a": 0.25}, [opp("a")]) == {}
 
 
 def test_constraints_drop_a_position_under_the_minimum_size(o):
-    out = o._apply_risk_constraints({"a": 0.0004, "b": 0.0005, "c": 0.01},
-                                    [opp("a"), opp("b"), opp("c")])
+    out = o._apply_risk_constraints({"a": 0.0004, "b": 0.0005, "c": 0.01}, sized("a", "b", "c"))
     assert out == {"b": 0.0005, "c": 0.01}
+    assert o._apply_risk_constraints({"a": 0.02}, sized("a", ceiling=0.0004)) == {}
 
 
 def test_constraints_drop_a_market_with_no_opportunity(o):
-    assert o._apply_risk_constraints({"ghost": 0.02, "a": 0.02}, [opp("a")]) == {"a": 0.02}
+    assert o._apply_risk_constraints({"ghost": 0.02, "a": 0.02}, sized("a")) == {"a": 0.02}
 
 
-def test_constraints_scale_the_last_position_to_fit_capital(o):
+def test_constraints_scale_the_last_position_to_the_remaining_budget(o):
     o.max_position_fraction = 1.0
-    out = o._apply_risk_constraints({"a": 0.7, "b": 0.6, "c": 0.2}, [opp("a"), opp("b"), opp("c")])
-    assert out == pytest.approx({"a": 0.7, "b": 0.3})
+    proposed = dict.fromkeys("abcd", 0.5)
+    assert o._apply_risk_constraints(proposed, sized(*proposed, ceiling=1)) == pytest.approx(
+        {"a": 0.3, "b": 0.3, "c": 0.2}
+    )
 
 
-def test_constraints_allow_exactly_all_capital(o):
-    o.max_position_fraction = 1.0
-    out = o._apply_risk_constraints({"a": 0.5, "b": 0.5}, [opp("a"), opp("b")])
-    assert out == {"a": 0.5, "b": 0.5}
+def test_constraints_drop_a_remainder_under_the_minimum(o):
+    o.max_position_fraction = 0.3
+    proposed = {"a": 0.3, "b": 0.3, "c": 0.1999, "d": 0.02}
+    assert o._apply_risk_constraints(proposed, sized(*proposed)) == {
+        "a": 0.3, "b": 0.3, "c": 0.1999
+    }
 
 
-def test_constraints_stop_when_no_capital_remains(o):
-    o.max_position_fraction = 1.0
-    out = o._apply_risk_constraints({"a": 1.0, "b": 0.5, "c": 0.5}, [opp("a"), opp("b"), opp("c")])
-    assert out == {"a": 1.0}
+@pytest.mark.parametrize("setting, invalid", [
+    ("min_position_size", float("nan")), ("min_position_size", -1),
+    ("max_position_fraction", True), ("max_position_fraction", float("inf")),
+    ("kelly_fraction_multiplier", float("nan")), ("kelly_fraction_multiplier", 1.1),
+    ("total_capital", float("nan")), ("total_capital", 0),
+])
+def test_broken_limits_cannot_produce_an_allocation(o, setting, invalid):
+    setattr(o, setting, invalid)
+    assert asyncio.run(o.optimize_portfolio(many(2))).allocations == {}
 
 
-def test_constraints_stop_at_the_first_position_that_cannot_fit(o):
-    o.max_position_fraction = 1.0
-    o.min_position_size = 0
-    out = o._apply_risk_constraints({"a": 0.9995, "b": 0.001, "c": 0.0001}, [opp("a"), opp("b"), opp("c")])
-    assert out == {"a": 0.9995}
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -0.1, True])
+def test_unusable_weights_fail_closed(o, monkeypatch, value):
+    install(monkeypatch, x=[value, value])
+    assert asyncio.run(o.optimize_portfolio(many(2))).allocations == {}
+    assert o._apply_risk_constraints({"a": 0.01, "b": value}, sized("a", "b")) == {}
+    assert o._apply_risk_constraints({"a": 0.01}, sized("a", ceiling=value)) == {}
 
 
-def test_constraints_failure_returns_the_allocation_unchanged(o):
+def test_duplicate_markets_are_rejected_even_across_the_batch_limit(o, monkeypatch):
+    monkeypatch.setattr(settings.trading, "max_opportunities_per_batch", 1, raising=False)
+    result = asyncio.run(o.optimize_portfolio([opp(), opp(pp=0.25)]))
+    assert result.allocations == {}
+
+
+@pytest.mark.parametrize("path", ["failure", "oversize", "bypass"])
+def test_all_paths_respect_the_correlation_adjusted_size(o, monkeypatch, path):
+    o._estimate_correlation_matrix = AsyncMock(return_value=np.array([[1, -0.6], [-0.6, 1]]))
+    if path == "failure":
+        install(monkeypatch, error=ValueError("solver unavailable"))
+    elif path == "oversize":
+        install(monkeypatch, x=[0.5, 0.5])
+    else:
+        o._multi_objective_optimization = MagicMock(return_value={"a": 0.7, "b": 0.5})
+    result = asyncio.run(o.optimize_portfolio([opp("a", pp=0.56, conf=0.5), opp("b", pp=0.44, conf=0.5)]))
+    assert result.allocations == pytest.approx({"a": 0.015 * 0.7, "b": 0.015 * 0.7})
+    assert result.total_capital_used == pytest.approx(210)
+    assert result.aggregate_kelly_fraction == pytest.approx(0.12 * 0.021)
+
+
+def test_zero_ceiling_cannot_be_revived_by_fallback(o, monkeypatch):
+    install(monkeypatch, success=False)
+    batch = [opp("a", pp=0.75, edge=-0.25), opp("b", pp=0.58, conf=0.5)]
+    result = asyncio.run(o.optimize_portfolio(batch))
+    assert set(result.allocations) == {"b"}
+    assert 0 < result.allocations["b"] <= 0.02
+
+
+def test_constraints_failure_allocates_nothing(o):
     source = {"a": 0.25}
-    assert o._apply_risk_constraints(source, None) is source
+    assert o._apply_risk_constraints(source, None) == {}
     assert o.logger.error.called
 
 
