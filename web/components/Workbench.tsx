@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { defaultRule, ledger, preset, python, orderCap, ruleJson, run, sourceRevision, totals, type Rule } from "@/lib/workbench";
 import { downloadText } from "@/lib/download";
 import { money } from "@/lib/quotes";
@@ -83,15 +83,45 @@ export default function Workbench() {
   const [rule, setRule] = useState(defaultRule);
   const [view, setView] = useState<"performance" | "samples" | "stress">("performance");
   const [jump, setJump] = useState<{market: number; count: number; bar?: HTMLButtonElement}>({market: 0, count: 0});
+  const openImpact = useRef(false);
+  const [expanded, setExpanded] = useState(0);
   const [pinned, setPinned] = useState<Rule | null>(null);
-  // Older bookmarks pointed at the replay when it lived on the homepage.
   useEffect(() => {
-    if (["#stress-test", "#/#stress-test"].includes(location.hash)) setView("stress");
-    if (location.protocol === "file:" || location.pathname !== "/") return;
-    if (["#replay", "#how-it-works", "#compare-seeds", "#ai-costs"].includes(location.hash)) {
-      location.replace("/replay" + location.hash);
+    function openExample() {
+      if (["#stress-test", "#/#stress-test"].includes(location.hash)) setView("stress");
+      if (["#missed-fill", "#/#missed-fill"].includes(location.hash)) {
+        openImpact.current = true;
+        setRule({...defaultRule, sample: 5, method: "forecast", cost: 1});
+        setPinned(null);
+        setJump({market: 0, count: 0});
+        setView("stress");
+        setExpanded(2);
+      }
     }
+    // Older bookmarks pointed at the replay when it lived on the homepage.
+    if (location.protocol !== "file:" && location.pathname === "/" &&
+        ["#replay", "#how-it-works", "#compare-seeds", "#ai-costs"].includes(location.hash)) {
+      location.replace("/replay" + location.hash);
+      return;
+    }
+    openExample();
+    window.addEventListener("hashchange", openExample);
+    return () => window.removeEventListener("hashchange", openExample);
   }, []);
+  useEffect(() => {
+    if (!openImpact.current || view !== "stress" || expanded !== 2) return;
+    openImpact.current = false;
+    const target = document.getElementById("price-impact");
+    if (target) {
+      target.focus({preventScroll: true});
+      const box = target.getBoundingClientRect();
+      // Keep the original sample and its price rows in view when they fit.
+      if (box.top < 80) target.scrollIntoView({block: "center", behavior: "instant"});
+      else if (box.bottom > window.innerHeight - 48) {
+        window.scrollBy({top: box.bottom + 48 - window.innerHeight, behavior: "instant"});
+      }
+    }
+  }, [rule, view, expanded]);
   const rows = run(rule);
   const stats = totals(rows);
   const change = (patch: Partial<Rule>) => {
@@ -99,6 +129,10 @@ export default function Workbench() {
     setRule(current => ({ ...current, ...patch }));
   };
 
+  const expand = (extra: number) => {
+    setJump({market: 0, count: 0});
+    setExpanded(extra);
+  };
   const selectView = (next: typeof view) => {
     if (next !== "stress" && jump.bar) setJump({market: jump.market, count: jump.count});
     setView(next);
@@ -115,7 +149,7 @@ export default function Workbench() {
     <noscript>Enable JavaScript to edit the rule or <a href={GITHUB_URL + "/blob/" + sourceRevision + "/kalshi_toolbox/workbench.py"}>open the standalone Python file</a>.</noscript>
     <div className={ui.board}>
       <Controls rule={rule} pinned={pinned} change={change} pin={() => setPinned(pinned ? null : rule)}
-        reset={() => { change(defaultRule); setView("performance"); setPinned(null); }}/>
+        reset={() => { change(defaultRule); setView("performance"); setPinned(null); setExpanded(0); }}/>
       <section className={ui.results} aria-label="Simulation results">
         <div className={ui.toolbar}>
           <div className={ui.views} role="group" aria-label="View results">
@@ -134,7 +168,7 @@ export default function Workbench() {
         </div>
         {view === "samples" && <SampleComparison rule={rule} pinned={pinned}
           select={sample => { change({sample}); setView("performance"); }}/>}
-        {view === "stress" && <StressTest rule={rule} pinned={pinned}
+        {view === "stress" && <StressTest rule={rule} pinned={pinned} expanded={expanded} expand={expand}
           inspect={(market, bar) => {
             setJump(j => ({ market, bar, count: j.count + 1 }));
           }}/>}
@@ -164,9 +198,9 @@ export default function Workbench() {
             <Icon name="download" size={14}/> baseline.json
           </button>}
         </div>
-        <pre><code>python3 -SB -m kalshi_toolbox.paper --demo --rule ../paper-inputs/rule.json{pinned && " --compare ../paper-inputs/baseline.json"}{view === "stress" && " --holdout-pct 25"}</code></pre>
+        <pre><code>python3 -SB -m kalshi_toolbox.paper --demo --rule ../paper-inputs/rule.json{pinned && " --compare ../paper-inputs/baseline.json"}{view === "stress" && " --holdout-pct 25 --explain"}</code></pre>
         <p><a href="/tools/forecast-lab#timing">Test response time <Icon name="arrow" size={13}/></a></p>
-        <p><a href={GITHUB_URL + "/blob/7bb6178eeb468784fd164fe69785701cc3d2608d/docs/PAPER_STUDY.md"}
+        <p><a href={GITHUB_URL + "/blob/cfd0fa75a1fdc9c37aa919ca1c1cde7715dce853/docs/PAPER_STUDY.md"}
           target="_blank" rel="noopener noreferrer">Test your own books and forecasts <Icon name="northeast" size={13}/></a></p>
       </details>
     </div>

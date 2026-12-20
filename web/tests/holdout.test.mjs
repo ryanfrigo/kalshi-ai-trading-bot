@@ -30,14 +30,22 @@ from kalshi_toolbox.paper.study import synthetic
 from kalshi_toolbox.workbench import Rule
 def rule(data):
     return Rule(**{k:v for k,v in data.items() if k != "sample"}) if data else None
+def effect(d):
+    if not d:
+        return None
+    assert d["added_contracts"] == d["forecast_effect_cents"] == d["switched_markets"] == 0
+    return [d["common_contracts"], d["removed_contracts"], d["price_cents"],
+            d["removed_gross_cents"], d["fee_effect_cents"], d["net_cents"]]
 def compact(r):
     left, right = r["summary"], r.get("comparison", {})
     return [left["trades"], left["net_cents"], left["without_best_event_cents"],
             right.get("net_cents"), r.get("net_difference_cents"),
-            r.get("difference_without_best_event_cents")]
+            r.get("difference_without_best_event_cents"),
+            effect(r.get("change_from_holdout", {}).get("A")),
+            effect(r.get("change_from_holdout", {}).get("B"))]
 out = []
 for a,b in json.load(sys.stdin):
-    result = check_holdout(*synthetic(a["sample"]), rule=rule(a), other=rule(b), percent=25)
+    result = check_holdout(*synthetic(a["sample"]), rule=rule(a), other=rule(b), percent=25, explain=True)
     out.append([compact(s) for s in [result["earlier"], result["holdout"], *result["stress"]]])
 print(json.dumps(out))
 `;
@@ -45,10 +53,12 @@ print(json.dumps(out))
     cwd:root, input:JSON.stringify(inputs), env:{PATH:process.env.PATH}, timeout:10000, encoding:"utf8",
   });
   assert.equal(py.status, 0, py.stderr);
+  const effect = d => d ? [d.kept, d.removed, d.price, d.skipped, d.fees, d.net] : null;
   const actual = inputs.map(([a,b]) => {
     const { earlier, scenarios } = stressTest(a,b);
     return [earlier, ...scenarios].map(r =>
-      [r.fills, r.net, r.withoutBest, r.reference, r.delta, r.deltaWithoutBest]);
+      [r.fills, r.net, r.withoutBest, r.reference, r.delta, r.deltaWithoutBest,
+       effect(r.impact?.rule), effect(r.impact?.baseline)]);
   });
   assert.deepEqual(actual, JSON.parse(py.stdout));
 });

@@ -6,10 +6,16 @@
 2. Open a row in **Decision log** to see the quantity, fee and settlement. **Compare samples** keeps the rule fixed across six sets.
 3. Open **[Stress test](https://kalshi-community.vercel.app/#stress-test)**. On sample 1 with the defaults, the last 12 markets earn $3.08. Select bar 42 to inspect the $3.83 gain. Removing it leaves a $0.75 loss.
 4. Choose **Pin as baseline**, change the rule and compare the last 12 again. The gap subtracts the baseline from the current rule on each market. **Excl. best** subtracts the largest positive contribution to that gap. The 1¢ and 2¢ rows replay the trades at worse prices.
-5. Open **Run locally** for a pair of rule files and the [local comparison workflow](../docs/PAPER_STUDY.md). The stress view includes `--holdout-pct 25` in the command. Use fresh events for any rule you tuned after seeing these results.
+5. Open **Run locally** for a pair of rule files and the [local comparison workflow](../docs/PAPER_STUDY.md). The stress view includes `--holdout-pct 25 --explain` in the command. Use fresh events for any rule you tuned after seeing these results.
 6. Click **Download Python**. Review the file, then run `python3 strategy.py --csv` with Python 3.12+. Compare the result with **Full CSV** in the browser.
 
 The [replay](https://kalshi-community.vercel.app/replay) runs a different two-bot exercise with a synthetic signal advantage. Some reference tools use the public preview revision in [lib/quickstart.ts](lib/quickstart.ts). Their setup commands include that revision. No performance example here is a live result.
+
+### Why did worse prices help?
+
+[Open sample 5 at +2¢](https://kalshi-community.vercel.app/#missed-fill). In the final 12 fictional markets, the forecast rule buys 15 contracts instead of 19. It spends 30¢ more on the 15 it keeps, avoids a $1.84 loss on four contracts and pays 6¢ less in fees. Forecast costs are unchanged. The result improves by $1.60.
+
+Open **Market 40** to see the original fill. The 51% forecast covered the minimum margin at 46¢. At 48¢, the fee consumes too much of that margin. The [Python breakdown](../docs/PAPER_STUDY.md#explain-a-change-in-profit) uses the same numbers. None of these fictional outcomes predicts future performance.
 
 ### Test a delayed forecast
 

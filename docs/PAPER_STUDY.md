@@ -124,7 +124,7 @@ Changing rules after seeing these outcomes turns this slice into development dat
 
 ## Explain a change in profit
 
-Try a case where worse prices produce a higher simulated profit.
+[Open the missed fill](https://kalshi-community.vercel.app/#missed-fill) or replay the same case in Python. This example uses worse prices and produces a higher simulated profit.
 
 ```sh
 python3 -SB -m kalshi_toolbox.paper --demo --sample 5 --rule examples/forecast.json --holdout-pct 25 --explain

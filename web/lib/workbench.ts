@@ -104,9 +104,40 @@ export function totals(rows: Row[]) {
   return { fills, partial, fees, cost, net, drawdown, gross: net + fees + cost };
 }
 
+// Only execution price changes. A higher ask can keep a decision or remove
+// it. Forecast costs accrue on the same 12 requests in either run.
+export type PriceImpact = {
+  kept: number; removed: number; price: number; skipped: number; fees: number; net: number;
+  missed: { market: number; side: Row["side"]; count: number; original: number;
+    revised: number; reason: Row["reason"]; won: boolean }[];
+};
+
+function priceImpact(before: Row[], after: Row[]): PriceImpact {
+  const missed: PriceImpact["missed"] = [];
+  let kept = 0, removed = 0, price = 0, skipped = 0, fees = 0;
+  for (const [i, original] of before.entries()) {
+    const next = after[i];
+    kept += next.filled;
+    price += next.filled * (original.price - next.price);
+    fees += original.fee - next.fee;
+    const count = original.filled - next.filled;
+    if (count) {
+      const won = (original.side === "yes") === original.yes;
+      removed += count;
+      skipped += count * (original.price - (won ? 100 : 0));
+      missed.push({market: next.market, side: next.side, count, original: original.price,
+        revised: next.price, reason: next.reason, won});
+    }
+  }
+  return {kept, removed, price, skipped, fees, net: price + skipped + fees, missed};
+}
+
 // Each of the 48 fictional markets is a distinct event. Local multi-market
 // events are grouped by the Python runner before taking their contribution.
-function segment(current: Row[], baseline: Row[] | null, extra: number) {
+function segment(
+  current: Row[], baseline: Row[] | null, extra: number,
+  impact: {rule: PriceImpact; baseline: PriceImpact | null} | null = null,
+) {
   const { net, fills } = totals(current);
   const reference = baseline ? totals(baseline).net : null;
   const delta = reference === null ? null : net - reference;
@@ -116,7 +147,7 @@ function segment(current: Row[], baseline: Row[] | null, extra: number) {
   const best = Math.max(0, ...contributions.map(row => row.net));
   const bestDelta = Math.max(0, ...contributions.map(row => row.delta ?? 0));
   return {
-    extra, net, fills, reference, delta, contributions,
+    extra, net, fills, reference, delta, contributions, impact,
     withoutBest: net - best,
     bestMarket: best > 0 ? contributions.find(row => row.net === best)!.market : null,
     deltaWithoutBest: delta === null ? null : delta - bestDelta,
@@ -128,7 +159,9 @@ export function stressTest(rule: Rule, pinned: Rule | null) {
   const current = run(rule);
   const baseline = pinned ? run({...pinned, sample: rule.sample}) : null;
   const earlier = segment(current.slice(0, 36), baseline?.slice(0, 36) ?? null, 0);
-  const later = segment(current.slice(36), baseline?.slice(36) ?? null, 0);
+  const original = current.slice(36);
+  const reference = baseline?.slice(36) ?? null;
+  const later = segment(original, reference, 0);
   const scenarios = [later], skipped: number[] = [];
   for (const extra of [1, 2]) {
     if (Math.max(rule.move, pinned?.move ?? 0) + extra > bounds.move[1]) {
@@ -136,7 +169,11 @@ export function stressTest(rule: Rule, pinned: Rule | null) {
       continue;
     }
     const moved = (r: Rule) => run({...r, sample: rule.sample, move: r.move + extra}).slice(36);
-    scenarios.push(segment(moved(rule), pinned ? moved(pinned) : null, extra));
+    const a = moved(rule), b = pinned ? moved(pinned) : null;
+    scenarios.push(segment(a, b, extra, {
+      rule: priceImpact(original, a),
+      baseline: b && reference ? priceImpact(reference, b) : null,
+    }));
   }
   return { earlier, later, scenarios, skipped };
 }

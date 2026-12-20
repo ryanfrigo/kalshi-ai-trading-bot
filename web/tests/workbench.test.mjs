@@ -128,3 +128,45 @@ test("price stress reruns fills, leaves zero gains alone and flags unsupported m
   assert.ok(limit.scenarios[2].fills < limit.later.fills);
   assert.throws(() => stressTest(defaultRule, {...defaultRule, limit:NaN}));
 });
+
+
+test("the 2¢ move on sample 5 gains by skipping a losing entry", () => {
+  const rule = {...defaultRule, sample: 5, method: "forecast", cost: 1};
+  const { later, scenarios } = stressTest(rule, null);
+  const { impact, net } = scenarios[2];
+  assert.equal(later.impact, null);
+  assert.equal(impact.baseline, null);
+  assert.deepEqual([later.net, net], [186, 346]);
+  assert.deepEqual(impact.rule, {
+    kept: 15, removed: 4, price: -30, skipped: 184, fees: 6, net: 160,
+    missed: [{market: 40, count: 4, side: "yes", original: 46, revised: 48,
+              reason: "edge", won: false}],
+  });
+});
+
+test("every stressed rule and pinned comparison reconciles to the last 12 markets", () => {
+  for (const sample of [1,2,3,4,5,6]) {
+    for (const method of ["yes", "no", "forecast"]) {
+      for (const limit of [1,23,42,50,60,71,91,99]) {
+        for (const size of [1,5,20]) {
+          const rule = {...defaultRule, sample, method, limit, size, move: sample, cost: 7};
+          const pinned = {...defaultRule, method: "forecast", cost: 45, min_edge: sample};
+          const {later, scenarios} = stressTest(rule, pinned);
+          for (const row of scenarios.slice(1)) {
+            const {rule:a, baseline:b} = row.impact;
+            for (const m of [a,b]) {
+              assert.equal(m.price + m.skipped + m.fees, m.net);
+              assert.equal(m.removed, m.missed.reduce((n,r) => n + r.count, 0));
+              assert.equal(m.skipped, m.missed.reduce((n,r) => n + r.count * (r.original - (r.won ? 100 : 0)), 0));
+              assert.equal(m.price, -m.kept * row.extra || 0);
+              assert.ok(m.missed.every(r => r.market >= 37 && r.revised === r.original + row.extra));
+            }
+            assert.equal(a.net, row.net - later.net);
+            assert.equal(b.net, row.reference - later.reference);
+            assert.equal(a.net - b.net, row.delta - later.delta);
+          }
+        }
+      }
+    }
+  }
+});

@@ -40,3 +40,53 @@
   .plot button { min-height: 132px; }
   .plot i { inset-inline: 20%; }
 }
+.move {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  font: inherit; color: var(--ink); border-radius: 5px; margin: -6px -8px; padding: 6px 8px;
+}
+.move svg { color: var(--grey); }
+.move:hover, .move[aria-expanded=true] { background: #fff0e9; }
+.move[aria-expanded=true] svg { transform: rotate(180deg); }
+.change {
+  border-radius: 9px; background: #f6f6f3; margin-bottom: 10px;
+  padding: 14px 17px; font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.change:focus-visible {
+  outline: 2px solid transparent;
+  box-shadow: inset 3px 0 0 var(--accent-ink);
+}
+.change h3 {
+  font-size: 15px; display: flex; align-items: baseline; justify-content: space-between;
+  font-weight: 550; gap: 8px; margin-bottom: 7px;
+}
+.change h3 strong { font-weight: 590; letter-spacing: -.02em; font-size: 18px; }
+.change table { width: 100%; border-collapse: collapse; text-align: right; }
+.change :is(th,td) { padding: 3px 0; font-weight: 500; }
+.change th { color: var(--grey); font-weight: 450; }
+.change th:first-child { text-align: left; }
+.change td { white-space: nowrap; }
+.missed {
+  display: grid; gap: 7px; justify-items: start;
+  border-top: 1px solid var(--rule); margin-top: 9px; padding-top: 10px;
+}
+.missed button {
+  display: inline-flex; align-items: center; gap: 5px; color: var(--ink); font-weight: 570;
+  margin: -5px 0; padding-block: 5px; border-radius: 3px;
+}
+.missed button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.missed p { color: var(--grey); line-height: 1.45; }
+@media (min-width: 1060px) {
+  .change:has(.fills) {
+    display: grid; grid-template-columns: 1fr 1fr; column-gap: 23px; align-items: start;
+  }
+  .change h3 { grid-column: 1 / -1; }
+  .fills { border-left: 1px solid var(--rule); padding: 4px 0 4px 22px; margin-block: 3px; }
+  .fills .missed:first-child { border: 0; margin: 0; padding: 0; }
+}
+@media (max-width: 590px) {
+  .change { padding: 12px; font-size: 12px; }
+  .change h3 { font-size: 13px; }
+  .change h3 strong { font-size: 15px; }
+  .change :is(td,th:not(:first-child)) { padding-left: 4px; }
+  .missed p { width: 100%; }
+}
