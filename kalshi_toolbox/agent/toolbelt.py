@@ -281,7 +281,10 @@ def _not_sent(reason: str = "journal_failure") -> dict:
     return {"ok": False, "order_state": "not_sent", "reason": reason, "journaled": False}
 
 
-async def _submit_once(client, request: dict, record: dict, path: Path, revision: tuple | None) -> dict:
+async def _submit_once(
+    client, request: dict, record: dict, path: Path, revision: tuple | None,
+    *, gate: tuple[Path, tuple | None] | None = None,
+) -> dict:
     """Interpret only a direct response. Never replay an uncertain submission."""
     request_id = request["client_order_id"]
     side = request["side"]
@@ -290,7 +293,9 @@ async def _submit_once(client, request: dict, record: dict, path: Path, revision
         record["expiration_ts"] = request["expiration_ts"]
     pending = journal.mark_outcome_unknown(dict(record, limit_price=record["price"]), request_id)
     try:
-        reservation = journal_store.reserve_order(pending, path, revision)
+        reservation = journal_store.reserve_order(pending, path, revision, gate=gate)
+    except journal_store.PolicyChanged:
+        return _not_sent("policy_changed")
     except journal_store.PendingOrder:
         return _not_sent("pending_order")
     except Exception:
@@ -359,11 +364,12 @@ async def place_guarded_order(
     *,
     require_flat: bool = False,
     min_net_edge_cents: Optional[int] = None,
+    method: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Place ONE order through the full guard stack, journaling the prediction.
 
     Guards (abort on first failure): governor not halted -> Edge Policy gate
-    (block a category/method your settled record proves loses; haircut an
+    (check recorded category and research method blocks, adjust an
     overconfident est_prob) -> market active & tradeable -> price in 1..99c ->
     size capped to position+cash limits >= 1. Confirmed requests require a
     durable journal reservation. A dry run does not touch the journal.
@@ -399,6 +405,9 @@ async def place_guarded_order(
     # Validate here too. Direct callers do not go through the MCP schema.
     if type(dry) is not bool or type(override_policy) is not bool or type(require_flat) is not bool:
         return {"ok": False, "reason": "invalid order flags"}
+    if method is not None and (not isinstance(method, str) or not method or not method.isprintable()
+                               or method.strip() != method):
+        return _not_sent("invalid_method")
     if type(count) is not int or not 0 < count < 2**53:
         return {"ok": False, "reason": "size capped to 0 (invalid count)"}
     if (
@@ -430,7 +439,7 @@ async def place_guarded_order(
     if side not in ("yes", "no"):
         return {"ok": False, "reason": "side must be 'yes' or 'no'"}
     try:
-        resolved_policy_path = str(record_path(DEFAULT_POLICY_PATH, policy_path or None))
+        gate_path = record_path(DEFAULT_POLICY_PATH, policy_path or None).absolute()
         if not dry:
             path = record_path(journal.DEFAULT_JOURNAL_PATH, journal_path or None).absolute()
             revision = journal_store.record_version(path)
@@ -446,20 +455,28 @@ async def place_guarded_order(
     # Edge Policy gate — the settled record constrains the next decision.
     policy_note: Optional[Dict[str, Any]] = None
     haircut_applied = False
-    policy = load_policy(resolved_policy_path)
+    try:
+        gate_revision = journal_store.record_version(gate_path)
+        policy = load_policy(gate_path)
+        if journal_store.record_version(gate_path) != gate_revision:
+            return _not_sent("policy_changed")
+    except (OSError, ValueError):
+        return _not_sent("policy_unreadable")
     if fictional_policy(policy):
         return _not_sent("fictional_policy")
     if (not policy_is_well_formed(policy) if policy is not None
-            else Path(resolved_policy_path).exists()):
+            else gate_revision is not None):
         if not override_policy:
             return {"ok": False, "reason": "policy_unreadable",
-                    "policy_path": resolved_policy_path}
-        policy_note = {"overridden_unreadable_policy": resolved_policy_path}
+                    "policy_path": str(gate_path)}
+        policy_note = {"overridden_unreadable_policy": str(gate_path)}
         policy = None
     if policy:
+        if method is None and any(b["dimension"] == "method" for b in policy.get("blocks", [])):
+            return _not_sent("method_required")
         verdict = apply_policy(policy, {
             "ticker": ticker, "side": side,
-            "category": category or series_category(ticker), "est_prob": est_prob,
+            "category": category or series_category(ticker), "est_prob": est_prob, "method": method,
         })
         if verdict["verdict"] == "BLOCK":
             if not override_policy:
@@ -536,9 +553,10 @@ async def place_guarded_order(
         record = journal.make_decision_record(
             ticker=ticker, side=side, count=n, price=price_cents / 100.0,
             est_prob=est_prob, edge=edge, rationale=rationale, category=category,
-            strategy="unassigned", policy_note=policy_note,
+            strategy="unassigned", policy_note=policy_note, method=method,
         )
-        result.update(await _submit_once(kalshi_client, request, record, path, revision))
+        result.update(await _submit_once(kalshi_client, request, record, path, revision,
+                                         gate=(gate_path, gate_revision)))
     debit = estimate_entry_cents(n, price_cents / 100)
     result["estimated_debit_cents"] = debit
     result["estimated_fee_cents"] = debit - n * price_cents

@@ -590,7 +590,7 @@ def test_a_well_formed_policy_with_no_matching_rule_proceeds(tmp_path, content):
         asyncio.run(place_guarded_order(
             _NoMarketClient(), ticker="KXCPI-26JUN-3", side="no", count=10,
             price=0.95, est_prob=0.97, governor=_Governor(), dry=True,
-            policy_path=str(p)))
+            method="separate", policy_path=str(p)))
 
 
 def test_a_directory_at_the_policy_path_refuses(tmp_path):

@@ -14,6 +14,10 @@ class PendingOrder(RecordError):
     """Another intent must be reconciled before submitting an order."""
 
 
+class PolicyChanged(RecordError):
+    """The policy read for this entry no longer matches the active file."""
+
+
 class Snapshot(list):
     """Pass the original file revision through the pure reconciliation steps."""
 
@@ -93,7 +97,9 @@ def append(record: dict, path: Path) -> None:
         save_locked(path, rows)
 
 
-def reserve_order(record: dict, path: Path, expected: tuple | None) -> Snapshot:
+def reserve_order(
+    record: dict, path: Path, expected: tuple | None, *, gate: tuple[Path, tuple | None] | None = None,
+) -> Snapshot:
     """Install a pending record before transport, without locking across network I/O."""
     with writer_lock(path):
         rows = read(path)
@@ -105,6 +111,9 @@ def reserve_order(record: dict, path: Path, expected: tuple | None) -> Snapshot:
                 raise PendingOrder("Check pending orders and request IDs before submitting.")
         if rows.revision != expected:
             raise RecordError("Journal changed while checking account state.")
+        # The policy updater also holds this journal lock when replacing the gate.
+        if gate is not None and record_version(gate[0]) != gate[1]:
+            raise PolicyChanged("Policy changed during preflight.")
         rows.append(record)
         save_locked(path, rows)
         rows.revision = record_version(path)

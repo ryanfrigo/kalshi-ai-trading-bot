@@ -306,12 +306,14 @@ async def trade(
     override_policy: StrictBool = False,
     require_flat: StrictBool = False,
     min_net_edge_cents: Optional[StrictInt] = None,
+    method: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Place ONE guarded, journaled order — the agent's hands.
 
     require_flat refuses any existing exposure on this ticker. Set
     min_net_edge_cents with est_prob to require a minimum margin after
-    the estimated one-contract fee and policy adjustments.
+    the estimated one-contract fee and policy adjustments. Supply the research
+    method when the saved policy contains a method block. It is a local label.
 
     SAFETY: defaults to a DRY-RUN preview (``confirm=False``) — it runs the full
     guard stack (risk-governor halt check, Edge Policy gate, market-tradeable
@@ -332,7 +334,7 @@ async def trade(
         rationale=rationale, est_prob=est_prob, category=category,
         max_position_pct=max_position_pct, dry=not confirm,
         override_policy=override_policy, require_flat=require_flat,
-        min_net_edge_cents=min_net_edge_cents,
+        min_net_edge_cents=min_net_edge_cents, method=method,
     ))
 
 

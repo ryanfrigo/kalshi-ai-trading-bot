@@ -45,9 +45,17 @@ For example, five account settlements can survive the loss of the five journal e
 
 The update checks for concurrent edits and writes the policy last. Each file replacement is atomic. A crash can leave new settlements or journal outcomes with the previous policy. Inspect all three files, keep the originals and repeat the preview before resuming. A damaged record or a conflicting writer can stop the command with a nonzero exit.
 
+### Carry a research method through a preview
+
+Use `method` in Python or MCP and `--method` in `kalshi-bot trade`. This is a local research label such as `manual` or `workflow`. Keep its spelling consistent when grouping observations. It never goes in the exchange order and cannot establish ownership.
+
+When the saved policy has any method block, the entry guard requires a label even for previews and overrides. An absent label returns `method_required`. A matching label returns `blocked_by_policy` unless explicitly overridden. Block checks ignore capitalization. Empty labels, surrounding whitespace and control characters are invalid. The guard checks the local policy file again when reserving a confirmed entry. If it changed during the account reads, `policy_changed` means the entry was withheld. Review the new gate and preview again.
+
 ### Set optional entry conditions
 
-Both Python `place_guarded_order` and MCP `trade` support these inputs. They can only restrict a request.
+Python `place_guarded_order`, MCP `trade` and the CLI support these inputs. They can only restrict a request. The corresponding CLI switches are `--require-flat` and `--min-net-edge-cents`, with `--est-prob` for the latter.
+
+CLI order limits must represent whole cents before conversion. Both `0.49` and `0.4900` are valid. A value such as `0.489999999999999999` no longer rounds up silently. Omit `--expires-min` for the default lifetime or supply a positive whole number of minutes.
 
 - Set `require_flat=True` (JSON `true`) to skip the ticker if the guard sees **any** open position or resting quantity, including a fraction on the same side. A prior account preview can go stale. The guard reads the ticker again before sizing. The reads cannot lock out another trader. Use a separate allocation and reconcile independently.
 - Supply `est_prob` for the chosen side, then use `min_net_edge_cents` to require a margin at the limit. This takes a whole number from 0 to 99. Zero means break even under the estimate. Omitting the condition leaves the previous behavior intact. A policy reduction can lower the probability. A calibration target above the submitted probability cannot raise it.

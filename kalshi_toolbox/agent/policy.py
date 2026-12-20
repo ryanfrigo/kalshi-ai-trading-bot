@@ -157,7 +157,9 @@ def _is_number(v: Any) -> bool:
 
 
 def _block_is_well_formed(rule: Dict[str, Any]) -> bool:
-    return rule.get("dimension") in ("category", "method") and isinstance(rule.get("label"), str)
+    label = rule.get("label")
+    return (rule.get("dimension") in ("category", "method") and isinstance(label, str)
+            and bool(label.strip()) and label.isprintable())
 
 
 def _warning_is_well_formed(rule: Dict[str, Any]) -> bool:
@@ -231,7 +233,10 @@ def apply_policy(policy: Dict[str, Any], decision: Dict[str, Any]) -> Dict[str, 
     # Hard blocks win.
     for b in policy.get("blocks", []):
         dim, label = b.get("dimension"), b.get("label")
-        if (dim == "category" and label == category) or (dim == "method" and label == method):
+        if (dim == "category" and label == category) or (
+            dim == "method" and isinstance(label, str) and isinstance(method, str)
+            and label.strip().casefold() == method.strip().casefold()
+        ):
             reasons.append(f"blocked: {b.get('reason', f'{dim}={label} loses money')}")
             return {"verdict": "BLOCK", "reasons": reasons}
 

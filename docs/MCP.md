@@ -94,6 +94,8 @@ Once the console script is installed (`pip install -e '.[mcp]'`), you can instea
 
 Use one absolute `KALSHI_RUNTIME_DIR` across the server, Python and the CLI. [Check older launch folders](ENTRY_RECEIPTS.md#find-existing-records-before-upgrading) before upgrading. An unresolved request in the default journal remains binding after a change of working directory.
 
+If the saved policy contains method blocks, include the [research method](ENTRY_RECEIPTS.md#carry-a-research-method-through-a-preview) on `trade`. The server keeps that label in the local journal. Stop on `method_required`, `policy_changed` or an unreadable gate and review the active configuration.
+
 - A `trade` / `close` call with `confirm` unset (or `false`) **never places an order** —
   it returns the dry-run preview (guard checks + the size after the 10% cap).
 - The governor halt, manual kill switch (`data/runtime/TRADING_HALTED`, or `$KALSHI_RUNTIME_DIR/TRADING_HALTED` if KALSHI_RUNTIME_DIR is set), and 10% cap are

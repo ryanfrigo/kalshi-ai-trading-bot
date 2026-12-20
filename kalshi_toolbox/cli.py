@@ -19,7 +19,7 @@ import os
 import sys
 import time
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 
@@ -246,6 +246,9 @@ def cmd_trade(args: argparse.Namespace) -> None:
                 price=args.price, type_=args.type, rationale=args.rationale or "",
                 est_prob=args.est_prob, category=args.category or "",
                 max_position_pct=args.max_pct, dry=not args.live,
+                method=getattr(args, "method", None),
+                require_flat=getattr(args, "require_flat", False),
+                min_net_edge_cents=getattr(args, "min_net_edge_cents", None),
                 override_policy=getattr(args, "override_policy", False),
                 expiration_ts=(int(time.time()) + args.expires_min * 60) if getattr(args, "expires_min", None) else None,
             )
@@ -1657,6 +1660,31 @@ def cmd_health(args: argparse.Namespace) -> None:
 # Argument parser
 # ---------------------------------------------------------------------------
 
+def _order_number(text: str) -> float:
+    """Keep the supplied decimal value across the CLI's float conversion."""
+    try:
+        number = float(text)
+        if math.isfinite(number) and Decimal(str(number)) == Decimal(text):
+            return number
+    except (ValueError, InvalidOperation, OverflowError):
+        pass
+    raise argparse.ArgumentTypeError("Use a finite decimal without rounding.")
+
+
+def _order_limit(text: str) -> float:
+    price = _order_number(text)
+    if not 0 < price < 1 or round(price, 2) != price:
+        raise argparse.ArgumentTypeError("Use a whole-cent price from 0.01 through 0.99.")
+    return price
+
+
+def _order_minutes(text: str) -> int:
+    minutes = int(text)
+    if minutes < 1:
+        raise argparse.ArgumentTypeError("Order expiry must be at least one minute.")
+    return minutes
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="kalshi-bot",
@@ -1779,14 +1807,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_trade.add_argument("--ticker", required=True, help="Market ticker")
     p_trade.add_argument("--side", required=True, choices=["yes", "no"])
     p_trade.add_argument("--count", type=int, required=True, help="Intended contracts (auto-capped)")
-    p_trade.add_argument("--price", type=float, default=None,
+    p_trade.add_argument("--price", type=_order_limit, default=None,
                          help="Limit price in dollars for the chosen side; default = current ask")
     p_trade.add_argument("--type", dest="type", default="limit", choices=["limit", "market"])
-    p_trade.add_argument("--est-prob", dest="est_prob", type=float, default=None,
+    p_trade.add_argument("--est-prob", dest="est_prob", type=_order_number, default=None,
                          help="Your estimated probability the bought side wins (drives edge + calibration)")
     p_trade.add_argument("--rationale", default="", help="Why you're making this trade (journaled)")
     p_trade.add_argument("--category", default="", help="Market category (journaled)")
-    p_trade.add_argument("--max-pct", dest="max_pct", type=float, default=0.10,
+    p_trade.add_argument("--method", help="Research method recorded locally for policy checks")
+    p_trade.add_argument("--require-flat", action="store_true",
+                         help="Refuse an existing position or resting order on this ticker")
+    p_trade.add_argument("--min-net-edge-cents", type=int,
+                         help="Require this margin after estimated fees, with --est-prob")
+    p_trade.add_argument("--expires-min", type=_order_minutes, default=None,
+                         help="Expire a resting limit after this many minutes")
+    p_trade.add_argument("--max-pct", dest="max_pct", type=_order_number, default=0.10,
                          help="Max fraction of equity per position (default 0.10)")
     p_trade.add_argument("--override-policy", dest="override_policy", action="store_true",
                          help="Override an Edge Policy BLOCK or an unreadable policy file (recorded on the order). The gate "
@@ -1806,14 +1841,10 @@ def build_parser() -> argparse.ArgumentParser:
             "halted (selling reduces risk). Defaults to dry-run; pass --live."
         ),
     )
-    p_trade.add_argument(
-        "--expires-min", type=int, default=None,
-        help="Expire a resting limit order after N minutes (resting-bid nets must not go stale)",
-    )
     p_close.add_argument("--ticker", required=True, help="Market ticker to close")
     p_close.add_argument("--count", type=int, default=None,
                          help="Contracts to sell (default: all held)")
-    p_close.add_argument("--price", type=float, default=None,
+    p_close.add_argument("--price", type=_order_limit, default=None,
                          help="Limit sell price in dollars (default: current bid)")
     p_close.add_argument("--rationale", default="", help="Why you're closing (journaled)")
     p_close.add_argument("--live", action="store_true",
