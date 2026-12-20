@@ -8,6 +8,7 @@ import { GITHUB_URL } from "@/lib/site";
 import { Icon } from "./Icon";
 import { ProfitChart, SampleComparison } from "./ProfitChart";
 import DecisionTable from "./DecisionTable";
+import StressTest from "./StressTest";
 import ui from "./workbench.module.css";
 
 const samples = [1, 2, 3, 4, 5, 6];
@@ -80,10 +81,12 @@ function Export({ rule }: {rule: Rule}) {
 
 export default function Workbench() {
   const [rule, setRule] = useState(defaultRule);
-  const [compare, setCompare] = useState(false);
+  const [view, setView] = useState<"performance" | "samples" | "stress">("performance");
+  const [jump, setJump] = useState<{market: number; count: number; bar?: HTMLButtonElement}>({market: 0, count: 0});
   const [pinned, setPinned] = useState<Rule | null>(null);
   // Older bookmarks pointed at the replay when it lived on the homepage.
   useEffect(() => {
+    if (["#stress-test", "#/#stress-test"].includes(location.hash)) setView("stress");
     if (location.protocol === "file:" || location.pathname !== "/") return;
     if (["#replay", "#how-it-works", "#compare-seeds", "#ai-costs"].includes(location.hash)) {
       location.replace("/replay" + location.hash);
@@ -91,7 +94,15 @@ export default function Workbench() {
   }, []);
   const rows = run(rule);
   const stats = totals(rows);
-  const change = (patch: Partial<Rule>) => setRule(current => ({ ...current, ...patch }));
+  const change = (patch: Partial<Rule>) => {
+    setJump({ market: 0, count: 0 });
+    setRule(current => ({ ...current, ...patch }));
+  };
+
+  const selectView = (next: typeof view) => {
+    if (next !== "stress" && jump.bar) setJump({market: jump.market, count: jump.count});
+    setView(next);
+  };
 
   return <section className={ui.builder} aria-label="Paper trading simulator">
     <div className={ui.title}>
@@ -104,12 +115,15 @@ export default function Workbench() {
     <noscript>Enable JavaScript to edit the rule or <a href={GITHUB_URL + "/blob/" + sourceRevision + "/kalshi_toolbox/workbench.py"}>open the standalone Python file</a>.</noscript>
     <div className={ui.board}>
       <Controls rule={rule} pinned={pinned} change={change} pin={() => setPinned(pinned ? null : rule)}
-        reset={() => { setRule(defaultRule); setCompare(false); setPinned(null); }}/>
+        reset={() => { change(defaultRule); setView("performance"); setPinned(null); }}/>
       <section className={ui.results} aria-label="Simulation results">
         <div className={ui.toolbar}>
           <div className={ui.views} role="group" aria-label="View results">
-            <button type="button" aria-pressed={!compare} onClick={() => setCompare(false)}>Performance</button>
-            <button type="button" aria-pressed={compare} onClick={() => setCompare(true)}>Compare samples</button>
+            <button type="button" aria-pressed={view === "performance"} onClick={() => selectView("performance")}>Performance</button>
+            <button type="button" aria-pressed={view === "samples"} onClick={() => selectView("samples")}
+              aria-label="Compare samples">Compare<span className={ui.longLabel}> samples</span></button>
+            <button type="button" aria-pressed={view === "stress"} onClick={() => selectView("stress")}
+              aria-label="Stress test">Stress<span className={ui.longLabel}> test</span></button>
           </div>
           <label className={ui.select}>
             <select value={rule.sample} aria-label="Market sample" onChange={e => change({sample: Number(e.target.value)})}>
@@ -118,8 +132,13 @@ export default function Workbench() {
             <Icon name="down" size={15}/>
           </label>
         </div>
-        {compare ? <SampleComparison rule={rule} pinned={pinned} select={sample => { change({sample}); setCompare(false); }}/> :
-          <ProfitChart pinned={pinned} rows={rows} stats={stats} rule={rule}/>}
+        {view === "samples" && <SampleComparison rule={rule} pinned={pinned}
+          select={sample => { change({sample}); setView("performance"); }}/>}
+        {view === "stress" && <StressTest rule={rule} pinned={pinned}
+          inspect={(market, bar) => {
+            setJump(j => ({ market, bar, count: j.count + 1 }));
+          }}/>}
+        {view === "performance" && <ProfitChart pinned={pinned} rows={rows} stats={stats} rule={rule}/>}
       </section>
     </div>
     <div className={ui.notes}>
@@ -127,6 +146,8 @@ export default function Workbench() {
         <summary>Simulation assumptions <Icon name="down" size={14}/></summary>
         <p>Each fictional market settles before the next one opens. Orders fill once up to the displayed quantity.
           A price move raises the ask before testing the limit. The example assumes sufficient cash.</p>
+        <p>Stress test separates the last 12 markets and replays them with worse entry prices. Each market is a separate event.
+          If you change a rule after seeing the results, use fresh events for your next test.</p>
         <p>The fee is 7% × contracts × price × (1 − price) in dollars, rounded up to cents per fill.
           Forecasts add noise to each midpoint. Requests cost the selected amount even when the rule skips.
           No AI service or trading account is connected.</p>
@@ -143,12 +164,17 @@ export default function Workbench() {
             <Icon name="download" size={14}/> baseline.json
           </button>}
         </div>
-        <pre><code>python3 -SB -m kalshi_toolbox.paper --demo --rule ../paper-inputs/rule.json{pinned && " --compare ../paper-inputs/baseline.json"}</code></pre>
-        <p><a href={GITHUB_URL + "/blob/e401c8aed77736e3ee560dcc5bae55285a1dc88e/docs/PAPER_STUDY.md"}
+        <pre><code>python3 -SB -m kalshi_toolbox.paper --demo --rule ../paper-inputs/rule.json{pinned && " --compare ../paper-inputs/baseline.json"}{view === "stress" && " --holdout-pct 25"}</code></pre>
+        <p><a href={GITHUB_URL + "/blob/4dc97edddf130c0158ce72842a6c0614faf51ad4/docs/PAPER_STUDY.md"}
           target="_blank" rel="noopener noreferrer">Test your own books and forecasts <Icon name="northeast" size={13}/></a></p>
       </details>
     </div>
-    <DecisionTable key={preset(rule)} rows={rows} rule={rule} download={() =>
+    <DecisionTable key={preset(rule) + "-" + jump.count} rows={rows} rule={rule} initialMarket={jump.market}
+      returnToTest={view === "stress" && jump.bar ? () => {
+        jump.bar?.focus({ preventScroll: true });
+        jump.bar?.scrollIntoView({ block: "center" });
+      } : undefined}
+      baseline={pinned ? run({...pinned, sample: rule.sample}) : null} download={() =>
       downloadText("sample-" + rule.sample + ".csv", ledger(rows), "text/csv")}/>
   </section>;
 }

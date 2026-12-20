@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { money } from "@/lib/quotes";
 import type { Rule, Row } from "@/lib/workbench";
 import { Icon } from "./Icon";
@@ -21,10 +21,19 @@ function why(r: Row, rule: Rule) {
     " fee" + (r.cost ? " − " + money(r.cost) + " forecast" : "") + " = " + money(r.net) + ".";
 }
 
-export default function DecisionTable({rows, rule, download}: {rows: Row[]; rule: Rule; download: () => void}) {
+export default function DecisionTable({rows, rule, baseline, initialMarket, returnToTest, download}: {
+  rows: Row[]; rule: Rule; baseline: Row[] | null; initialMarket: number; returnToTest?: () => void; download: () => void;
+}) {
   const [filter, setFilter] = useState("All");
-  const [page, setPage] = useState(0);
-  const [expanded, setExpanded] = useState<number | null>(null);
+  const [page, setPage] = useState(initialMarket ? Math.floor((initialMarket-1) / perPage) : 0);
+  const [expanded, setExpanded] = useState<number | null>(initialMarket || null);
+  const target = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (initialMarket && target.current) {
+      target.current.focus({ preventScroll: true });
+      target.current.scrollIntoView({ block: "center" });
+    }
+  }, [initialMarket]);
   const list = rows.filter(row => filter === "All" || (filter === "Trades") === (row.filled > 0));
   const first = page * perPage;
   const visible = list.slice(first,first+perPage);
@@ -48,7 +57,7 @@ export default function DecisionTable({rows, rule, download}: {rows: Row[]; rule
       {visible.map(r => <tbody key={r.market} data-open={expanded === r.market}>
         <tr onClick={() => setExpanded(old => old === r.market ? null : r.market)}>
           <th scope="row"><button type="button" aria-expanded={expanded === r.market}
-            aria-label={"Explain market " + r.market}>
+            ref={r.market === initialMarket ? target : null} aria-label={"Explain market " + r.market}>
             <span className={ui.more}>SIM-</span>{String(r.market).padStart(2,"0")}
           </button></th>
           <td>{r.side.toUpperCase()}</td>{forecast && <td className={ui.more}>{r.forecast}%</td>}
@@ -62,6 +71,9 @@ export default function DecisionTable({rows, rule, download}: {rows: Row[]; rule
           <td colSpan={forecast ? 10 : 9}>
             <span className={ui.mobileOnly}>{r.filled} / {rule.size} filled · Settled {r.yes ? "YES" : "NO"}. </span>
             {why(r, rule)}
+            {baseline && <> Baseline {money(baseline[r.market - 1].net)}. Gap {money(r.net - baseline[r.market - 1].net)}.</>}
+            {returnToTest && r.market === initialMarket &&
+              <button type="button" className={ui.backToTest} onClick={returnToTest}>Back to stress test</button>}
           </td>
         </tr>}
       </tbody>)}

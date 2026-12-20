@@ -28,14 +28,17 @@ Keep the lessons folder beside it. Use Back to return from a lesson.
 
 Try this in five minutes
 
-1. Watch the replay. Open Compare all 6 seeds and leave seed 2 out of the
-   summary. Which bot now has the higher average? Open a result to replay it.
-   Save comparison downloads a printable HTML report with all six pairs.
-2. In Tools, open the win rate lab and switch the last loss from 12 to 13
-   contracts. Save the fictional CSV and check where the sign changes.
-   Open the separate paper ledger. What did the push cost after fees?
-3. In the AI lab, choose Cash flows and Swapped fees. Find the receipt
-   that stopped the review. Then try the shared account case on the homepage.
+1. Start in Builder. On sample 1, open Stress test. Select market 42 to
+   explain its gain. How does the last group of 12 do without that market?
+2. Select Forecast, set the cost to 1 cent and pin it as the baseline.
+   Select Buy YES. Compare the gap before and after a 1 cent worse fill.
+3. Open Run locally to save the rules. The comparison command needs a
+   separate checkout of the repository. Download Python runs the full
+   48-market sample on Python 3.12 or newer with no packages required.
+
+The two-bot replay is a separate exercise. Open Compare all 6 seeds and
+leave seed 2 out. Which bot now has the higher average? Select a result
+to replay it. Save comparison downloads a printable report.
 
 Open Add AI costs below the replay. On Signal bot seed 6, compare 12
 and 10 scans a day. Save the selected JSON plan to check it in Python

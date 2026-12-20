@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import bundle from "../lib/workbench-source.json" with { type: "json" };
-import { defaultRule, run, comparison, ruleJson, ledger, python, orderCap, totals } from "../lib/workbench.ts";
+import { defaultRule, run, comparison, stressTest, ruleJson, ledger, python, orderCap, totals } from "../lib/workbench.ts";
 
 test("default display explains a gross win that became a loss", () => {
   const rows = run(defaultRule);
@@ -80,4 +80,51 @@ test("only the public rule fields enter a data-only export", () => {
     rule: { method: "yes", limit: 60, size: 5, min_edge: 2, cost: 0, move: 0 },
   });
   assert.throws(() => ruleJson({ ...defaultRule, method: "call" }));
+});
+
+test("the final 12 markets can depend on a single positive contribution", () => {
+  const { earlier, later, scenarios, skipped } = stressTest(defaultRule, null);
+  assert.deepEqual([earlier.net, later.net, later.withoutBest], [-419, 308, -75]);
+  assert.equal(later.bestMarket, 42);
+  assert.equal(later.reference, null);
+  assert.equal(later.delta, null);
+  assert.equal(later.deltaWithoutBest, null);
+  assert.deepEqual(later.contributions.map(r => r.market), Array.from({length:12}, (_, i) => 37+i));
+  assert.deepEqual(scenarios.map(r => [r.extra, r.net, r.withoutBest]), [
+    [0, 308, -75], [1, 273, -105], [2, 239, -134],
+  ]);
+  assert.deepEqual(skipped, []);
+});
+
+test("paired results remove the same event from both rules and include forecast charges", () => {
+  const other = {...defaultRule, method: "forecast", cost: 1, sample: 6};
+  const { later, scenarios } = stressTest(defaultRule, other);
+  assert.deepEqual([later.reference, later.delta, later.deltaWithoutBest, later.bestDeltaMarket],
+    [-16, 324, 1, 37]);
+  assert.deepEqual(scenarios.map(r => [r.delta, r.deltaWithoutBest]), [[324,1],[305,-13],[286,-26]]);
+  assert.equal(other.sample, 6);
+  for (let sample=1; sample<=6; sample++) {
+    const a = {...defaultRule, sample};
+    const b = {...other, sample};
+    const forward = stressTest(a,b), inverse = stressTest(b,a);
+    for (const [i, row] of forward.scenarios.entries()) {
+      assert.equal(row.delta, -inverse.scenarios[i].delta);
+      assert.equal(row.delta, row.net - row.reference);
+      assert.ok(row.deltaWithoutBest <= row.delta);
+    }
+  }
+});
+
+test("price stress reruns fills, leaves zero gains alone and flags unsupported moves", () => {
+  const skippedAll = stressTest({...defaultRule, method: "forecast", limit: 1, cost: 1}, null);
+  assert.equal(skippedAll.later.fills, 0);
+  assert.equal(skippedAll.later.withoutBest, -12);
+  assert.equal(skippedAll.later.bestMarket, null);
+  const frozen = stressTest(defaultRule, {...defaultRule, move: 10});
+  assert.deepEqual(frozen.skipped, [1, 2]);
+  assert.equal(frozen.scenarios.length, 1);
+  assert.deepEqual(stressTest({...defaultRule, move:9}, null).skipped, [2]);
+  const limit = stressTest({...defaultRule, limit: 22}, null);
+  assert.ok(limit.scenarios[2].fills < limit.later.fills);
+  assert.throws(() => stressTest(defaultRule, {...defaultRule, limit:NaN}));
 });

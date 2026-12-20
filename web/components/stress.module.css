@@ -1,0 +1,42 @@
+.panel {
+  flex: 1; padding: 21px var(--pad) 20px; display: flex; flex-direction: column;
+  font-size: 14px;
+}
+.summary, .caption { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.summary p { color: var(--grey); font-weight: 490; }
+.summary strong { display: block; margin-top: 4px; font-size: clamp(34px,3vw,46px); line-height: 1.07; font-weight: 560; letter-spacing: -.052em; }
+.prior { text-align: right; }
+.prior span { font-weight: 530; display: block; margin-top: 3px; font-size: 18px; letter-spacing: -.02em; }
+.plot { flex: 1; display: grid; grid-template-columns: repeat(12, minmax(0,1fr)); margin: 14px 0 9px; min-height: 124px; }
+.plot button { display: flex; flex-direction: column; align-items: stretch; gap: 7px; justify-content: center; font-size: 12px; color: var(--grey); border-radius: 5px; padding-bottom: 3px; }
+.plot button[data-active=true] { background: #f5f5f2; color: var(--ink); }
+.plot button:hover, .plot button:focus-visible { background: #fff0e9; }
+.plot span { flex: 1; position: relative; background: linear-gradient(to bottom, transparent calc(50% - .5px), #c8cac3 calc(50% - .5px), #c8cac3 calc(50% + .5px), transparent calc(50% + .5px)); }
+.plot i { position: absolute; inset-inline: 24%; min-height: 2px; bottom: 50%; background: #363831; border-radius: 3px 3px 0 0; }
+.plot i[data-sign="-1"] { top: 50%; bottom: auto; border-radius: 0 0 3px 3px; background: #999c93; }
+.plot i[data-sign="0"] { bottom: calc(50% - 1px); background: #d3d5cd; }
+.plot button[data-best=true] i { background: var(--poppy); }
+.caption, .note { color: var(--grey); font-size: 12.5px; line-height: 1.45; }
+.caption { justify-content: flex-start; gap: 5px; flex-wrap: wrap; }
+.caption b { color: var(--ink); font-weight: 580; }
+.caption span { margin-left: auto; }
+.compact { display: none; }
+.table { margin: 15px 0 8px; border-collapse: collapse; text-align: right; font-size: 14px; }
+.table :is(td,th) { padding: 9px 0; border-top: 1px solid var(--rule); font-weight: 510; white-space: nowrap; }
+.table th:first-child { text-align: left; }
+.table thead th { font-weight: 460; color: var(--grey); font-size: 13px; }
+.table td:last-child { font-weight: 590; }
+.note + .note { margin-top: 4px; }
+@media (max-width: 590px) {
+  .panel { padding-block: 15px; font-size: 13px; }
+  .summary strong { font-size: 31px; }
+  .prior span { font-size: 16px; }
+  .caption, .note { font-size: 12px; }
+  .caption span { width: 100%; }
+  .wide { display: none; }
+  .compact { display: inline; }
+  .table { font-size: 13px; }
+  .table thead th,.plot button { font-size: 12px; }
+  .plot button { min-height: 132px; }
+  .plot i { inset-inline: 20%; }
+}

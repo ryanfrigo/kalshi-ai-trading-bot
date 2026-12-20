@@ -4,9 +4,10 @@
 
 1. Change the price limit or switch to **Forecast**. Both modes use the same 48 fictional markets.
 2. Open a row in **Decision log** to see the quantity, fee and settlement. **Compare samples** keeps the rule fixed across six sets.
-3. Choose **Pin as baseline**, change the rule, then open **Compare samples**. Count profitable samples separately from improvements over the baseline.
-4. Open **Run locally** for a pair of rule files and the [local comparison workflow](../docs/PAPER_STUDY.md).
-5. Click **Download Python**. Review the file, then run `python3 strategy.py --csv` with Python 3.12+. Compare the result with **Full CSV** in the browser.
+3. Open **[Stress test](https://kalshi-community.vercel.app/#stress-test)**. On sample 1 with the defaults, the last 12 markets earn $3.08. Select bar 42 to inspect the $3.83 gain. Removing it leaves a $0.75 loss.
+4. Choose **Pin as baseline**, change the rule and compare the last 12 again. The gap subtracts the baseline from the current rule on each market. **Excl. best** subtracts the largest positive contribution to that gap. The 1¢ and 2¢ rows replay the trades at worse prices.
+5. Open **Run locally** for a pair of rule files and the [local comparison workflow](../docs/PAPER_STUDY.md). The stress view includes `--holdout-pct 25` in the command. Use fresh events for any rule you tuned after seeing these results.
+6. Click **Download Python**. Review the file, then run `python3 strategy.py --csv` with Python 3.12+. Compare the result with **Full CSV** in the browser.
 
 The [replay](https://kalshi-community.vercel.app/replay) runs a different two-bot exercise with a synthetic signal advantage. Some reference tools use the public preview revision in [lib/quickstart.ts](lib/quickstart.ts). Their setup commands include that revision. No performance example here is a live result.
 
@@ -30,7 +31,7 @@ npm run build -- --webpack
 npm run dev
 ```
 
-The [browser calculation](lib/workbench.ts) and the [download](../kalshi_toolbox/workbench.py) use integer cents. Tests run the bundled Python in isolated mode and compare every column of 36 CSVs. `scripts/sync-workbench.py` checks that the bundled file matches the reviewed source hash. When updating the runner, review the new public commit, update its revision and hash in the script and test, and regenerate the bundle with `--write`.
+The [browser calculation](lib/workbench.ts) and the [download](../kalshi_toolbox/workbench.py) use integer cents. Tests run the bundled Python in isolated mode and compare every column of 36 CSVs. When the Python package is present, [the holdout test](tests/holdout.test.mjs) checks a further 36 rule and sample combinations against the chronological runner. `scripts/sync-workbench.py` checks that the bundled file matches the reviewed source hash. When updating the runner, review the new public commit, update its revision and hash in the script and test, and regenerate the bundle with `--write`.
 
 With Playwright for Python and the browser binaries installed, `python3 -IB scripts/check-site.py --all` tests the local production build. Add `--portable` for the offline edition. `npm run offline` creates the ZIP in `build/`.
 

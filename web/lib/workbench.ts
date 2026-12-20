@@ -104,6 +104,43 @@ export function totals(rows: Row[]) {
   return { fills, partial, fees, cost, net, drawdown, gross: net + fees + cost };
 }
 
+// Each of the 48 fictional markets is a distinct event. Local multi-market
+// events are grouped by the Python runner before taking their contribution.
+function segment(current: Row[], baseline: Row[] | null, extra: number) {
+  const { net, fills } = totals(current);
+  const reference = baseline ? totals(baseline).net : null;
+  const delta = reference === null ? null : net - reference;
+  const contributions = current.map((row, i) => ({
+    market: row.market, net: row.net, delta: baseline ? row.net - baseline[i].net : null,
+  }));
+  const best = Math.max(0, ...contributions.map(row => row.net));
+  const bestDelta = Math.max(0, ...contributions.map(row => row.delta ?? 0));
+  return {
+    extra, net, fills, reference, delta, contributions,
+    withoutBest: net - best,
+    bestMarket: best > 0 ? contributions.find(row => row.net === best)!.market : null,
+    deltaWithoutBest: delta === null ? null : delta - bestDelta,
+    bestDeltaMarket: bestDelta > 0 ? contributions.find(row => row.delta === bestDelta)!.market : null,
+  };
+}
+
+export function stressTest(rule: Rule, pinned: Rule | null) {
+  const current = run(rule);
+  const baseline = pinned ? run({...pinned, sample: rule.sample}) : null;
+  const earlier = segment(current.slice(0, 36), baseline?.slice(0, 36) ?? null, 0);
+  const later = segment(current.slice(36), baseline?.slice(36) ?? null, 0);
+  const scenarios = [later], skipped: number[] = [];
+  for (const extra of [1, 2]) {
+    if (Math.max(rule.move, pinned?.move ?? 0) + extra > bounds.move[1]) {
+      skipped.push(extra);
+      continue;
+    }
+    const moved = (r: Rule) => run({...r, sample: rule.sample, move: r.move + extra}).slice(36);
+    scenarios.push(segment(moved(rule), pinned ? moved(pinned) : null, extra));
+  }
+  return { earlier, later, scenarios, skipped };
+}
+
 export function ledger(rows: Row[]) {
   const header = "market,forecast,side,ask,depth,price,filled,fee,cost,reason,yes,net,total,drawdown";
   return [header, ...rows.map(r => [

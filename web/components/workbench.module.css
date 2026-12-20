@@ -9,7 +9,7 @@
 .title,.ruleHeader,.slider span,.toolbar,.summary { justify-content: space-between; }
 .title { margin-bottom: 30px; gap: 20px; }
 .title h1 { font-size: clamp(36px,3.25vw,50px); font-weight: 575; line-height: 1.09; letter-spacing: -.055em; text-wrap: balance; }
-.title p { font-size: 16px; line-height: 1.5; color: var(--body); letter-spacing: -.018em; margin-top: 10px; }
+.title p { text-wrap: pretty; font-size: 16px; line-height: 1.5; color: var(--body); letter-spacing: -.018em; margin-top: 10px; }
 .export { flex: none; }
 .exportButtons { gap: 23px; justify-content: flex-end; }
 .exportButtons a,.primary,.csv,.reset,.select select,.filters button,.pagination button { font-size: 14px; font-weight: 530; }
@@ -45,7 +45,7 @@
 .results { display: flex; flex-direction: column; min-width: 0; }
 .toolbar { border-bottom: 1px solid var(--rule); padding: 0 var(--pad); gap: 12px; }
 .views { gap: 24px; }
-.views button { position: relative; font-size: 14px; font-weight: 510; color: var(--grey); min-height: 62px; }
+.views button { white-space: nowrap; position: relative; font-size: 14px; font-weight: 510; color: var(--grey); min-height: 62px; }
 .views button[aria-pressed="true"] { color: var(--ink); font-weight: 580; }
 .views button[aria-pressed="true"]::after { content: ""; position: absolute; inset: auto 0 -1px; height: 2px; background: var(--poppy); }
 .select { position: relative; flex: none; }
@@ -141,6 +141,7 @@
 .net[data-sign="1"] { color: #067256; }
 .net[data-sign="-1"] { color: #b53c22; }
 .net[data-sign="0"] { color: var(--grey); font-weight: 430; }
+.backToTest { display: block; min-height: 32px; color: var(--accent-ink); font-weight: 550; text-decoration: underline; text-underline-offset: 3px; }
 .ledger .detail td { color: var(--body); padding: 14px 17px; line-height: 1.65; font-size: 13.5px; height: auto; }
 .pagination { justify-content: flex-end; font-size: 13px; gap: 8px; padding-top: 16px; }
 .pagination span { color: var(--grey); margin-right: auto; }
@@ -228,10 +229,13 @@
   .mobileOnly { display: inline; }
   .sampleLabels,.comparison button { grid-template-columns: 72px 48px 1fr 65px 15px; gap: 6px; font-size: 12.5px; padding-inline: 0; }
 }
+@media (max-width: 470px) {
+  .longLabel { display: none; }
+}
 @media(max-width: 390px) {
   .builder { --pad: 12px; width: calc(100% - 24px); }
   .slider { grid-template-columns: 55% 1fr; }
-  .views { gap: 11px; }
+  .views { gap: 9px; }
   .views button { font-size: 12px; }
   .toolbar { gap: 4px; }
   .notes details:last-child summary svg:first-child { display: none; }
