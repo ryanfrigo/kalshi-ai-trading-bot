@@ -664,3 +664,235 @@ def test_damaged_outcome_cache_lines_are_dropped(tmp_path):
         json.dumps({"ticker": "C"}), "", json.dumps({"ticker": "", **outcome(1.0)}),
     ]) + "\n")
     assert outcomes_mod.load_outcomes(path) == {"A": outcome(1.0)}
+
+
+async def test_rule_cannot_rewrite_the_exchange_book_or_see_outcome_columns():
+    original = row(features={"lag": 2}, result="yes", yes_value=1.0, settled_ts="2030-01-02")
+    visible = []
+
+    def edit(market):
+        visible.extend(market)
+        market["yes_ask"] = 0.05
+        market["features"]["lag"] = 99
+        return {"side": "yes", "est_prob": 0.7}
+
+    result = await replay([(T0, [original])], edit)
+    assert original["yes_ask"] == 0.40 and original["features"] == {"lag": 2}
+    assert not {"result", "yes_value", "settled_ts"}.intersection(visible)
+    assert result.entries[0]["price"] == 0.40
+
+
+async def test_an_observer_cannot_rewrite_entries_or_scores():
+    def edit(day):
+        for entry in day["bought"]:
+            entry.update(est_prob=0.01, price=0.01)
+        for trade in day["settled"]:
+            trade.update(pnl=1000)
+
+    result = await replay([(T0, [row()]), (T0 + timedelta(days=1), [])],
+                          buy_yes, {"M-1": outcome(1.0, day=1)}, on_day=edit)
+    assert result.entries[0]["price"] == 0.40
+    assert result.trades[0]["est_prob"] == 0.6 and result.trades[0]["pnl"] < 10
+
+
+@pytest.mark.parametrize("offset", [0, -1])
+async def test_day_cannot_reuse_or_reverse_time(offset):
+    with pytest.raises(ValueError, match="chronological"):
+        await replay([(T0, []), (T0 + timedelta(days=offset), [])], buy_yes)
+
+
+def test_score_once_in_order_even_when_new_outcomes_trigger_replay(small_corpus, monkeypatch):
+    folder, strategy = small_corpus
+    calls = []
+    scratch = {}
+
+    def decide(market):
+        key = market["ts"], market["ticker"]
+        calls.append(key)
+        # A model may reuse the same mutable output object for several decisions.
+        scratch.update(side="yes" if len(calls) == 1 else "no", est_prob=0.60)
+        return scratch if market["ticker"].startswith("BUY") else None
+
+    async def fetch(tickers):
+        return {"BUY-1": outcome(1, day=2)}
+
+    monkeypatch.setattr(commands, "load_decide", lambda _: decide)
+    monkeypatch.setattr(commands, "_fetch", fetch)
+    lines = []
+    commands.run_backtest(str(strategy), corpus_dir=str(folder), as_json=True,
+                          out=lines.append, log=lambda m: None)
+    assert calls == [(row(day=d)["ts"], ticker)
+                     for d in range(3) for ticker in ("BUY-1", "SKIP-1")]
+    data = json.loads(lines[0])
+    assert data["trades"][0]["side"] == "yes"
+    assert data["summary"]["strategy_calls"] == 6
+
+
+def test_use_the_last_duplicate_only_and_keep_the_real_price(tmp_path, monkeypatch):
+    calls = []
+
+    def decide(market):
+        calls.append(market["yes_ask"])
+        market["yes_ask"] = 0.05
+        return buy_yes(market)
+
+    monkeypatch.setattr(commands, "load_decide", lambda _: decide)
+    write_day(tmp_path, 0, [row(yes_ask=0.20), row(yes_ask=0.45)])
+    lines = []
+    commands.run_backtest("ignored", corpus_dir=str(tmp_path), fetch=False, as_json=True,
+                          out=lines.append, log=lambda m: None)
+    assert calls == [0.45]
+    assert json.loads(lines[0])["open"][0]["cost"] == 4.5
+
+
+def test_backtest_rejects_mixed_or_reversed_observation_times(tmp_path):
+    path = write_day(tmp_path, 0, [row(), row("NEW", day=1)])
+    with pytest.raises(ValueError, match="timestamp"):
+        commands.prefilter([path], buy_yes)
+    one = write_day(tmp_path, 0, [row(day=1)])
+    two = write_day(tmp_path, 1, [row(day=0)])
+    with pytest.raises(ValueError, match="chronological"):
+        commands.prefilter([one, two], buy_yes)
+
+
+def test_backtest_json_from_an_unconfigured_clone_is_machine_readable(small_corpus):
+    import os
+    import subprocess
+    import sys
+
+    folder, strategy = small_corpus
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "kalshi_toolbox.cli", "backtest", "--no-fetch",
+         "--strategy", str(strategy), "--corpus", str(folder), "--json"],
+        env={"PATH": os.defpath, "HOME": str(folder), "PYTHON_DOTENV_DISABLED": "1"},
+        cwd=root, timeout=30, text=True, capture_output=True,
+    )
+    assert result.returncode == 0
+    assert json.loads(result.stdout)["summary"]["snapshots"] == 3
+    assert "Configuration validation error" not in result.stderr
+
+
+def test_pair_of_rules_keeps_names_and_accounting_independent(small_corpus, monkeypatch):
+    folder, strategy = small_corpus
+    calls = []
+    def load(name):
+        def decide(market):
+            calls.append((name, market["ts"], market["ticker"]))
+            if market["ticker"] == "BUY-1":
+                return {"side": "yes" if name == "left" else "no", "est_prob": .65}
+        return decide
+
+    fetches = []
+    async def fetch(names):
+        fetches.append(names)
+        return {"BUY-1": outcome(1.0, day=2)}
+
+    monkeypatch.setattr(commands, "_fetch", fetch)
+    monkeypatch.setattr(commands, "load_decide", load)
+    lines = []
+    assert commands.run_backtest("left", compare="right", corpus_dir=str(folder),
+                                 as_json=True, out=lines.append, log=lambda m: None) == 0
+    pair = json.loads(lines[0])
+    assert len(calls) == len(set(calls)) == 12
+    assert fetches == [["BUY-1"]]
+    assert pair["summary"]["closed_pnl"] == 5.83
+    assert pair["comparison"]["summary"]["closed_pnl"] == -6.37
+    assert pair["difference"] == 12.20
+    assert pair["source"] == "corpus"
+    assert pair["comparison"]["summary"]["strategy_calls"] == 6
+    assert pair["summary"]["start_cash"] == pair["comparison"]["summary"]["start_cash"]
+
+
+def test_unsettled_or_unreadable_comparisons_withhold_difference(small_corpus):
+    folder, strategy = small_corpus
+    for gap in (False, True):
+        if gap:
+            outcomes_mod.save_outcomes(folder / "outcomes.jsonl", {"BUY-1": outcome(1.0, day=2)})
+            (folder / "markets_20300104.jsonl.gz").write_bytes(b"corrupt")
+        lines = []
+        commands.run_backtest(str(strategy), compare=str(strategy), corpus_dir=str(folder),
+                              fetch=False, as_json=True, out=lines.append, log=lambda m: None)
+        result = json.loads(lines[0])
+        assert result["difference"] is None
+        assert result["summary"]["last_snapshot"] == "markets_20300103.jsonl.gz"
+        assert result["summary"]["unreadable_snapshots"] == int(gap)
+
+
+def test_no_usable_files_cannot_masquerade_as_a_zero_return(tmp_path, small_corpus):
+    _, strategy = small_corpus
+    (tmp_path / "markets_20300101.jsonl.gz").write_bytes(b"incomplete")
+    lines, notes = [], []
+    assert commands.run_backtest(str(strategy), corpus_dir=str(tmp_path), fetch=False,
+                                 out=lines.append, log=notes.append) == 1
+    assert "No readable snapshots" in notes[-1] and not lines
+
+
+def test_demo_custom_strategy_has_no_exchange_calls_and_ignores_cached_outcomes(small_corpus, monkeypatch):
+    folder, strategy = small_corpus
+    def no_network(*args):
+        pytest.fail("demo tried to load real data")
+    monkeypatch.setattr(commands, "_fetch", no_network)
+    monkeypatch.setattr(outcomes_mod, "load_outcomes", no_network)
+    monkeypatch.setattr(corpus, "corpus_files", no_network)
+    monkeypatch.chdir(folder)
+    other = Path(__file__).resolve().parents[1] / "examples" / "07_backtest_strategy.py"
+
+    def run(seed):
+        lines = []
+        assert commands.run_backtest(str(other), demo=True, seed=seed, compare=str(strategy),
+                                     as_json=True, out=lines.append, log=lambda m: None) == 0
+        return json.loads(lines[0])
+    data = run(4)
+    assert data["source"] == "fictional" and data["seed"] == 4
+    assert data["summary"]["strategy_calls"] > data["summary"]["fills"] > 0
+    assert data["comparison"]["summary"]["fills"] == 0
+    assert data == run(4) and data != run(5)
+    assert not (folder / "data").exists()
+
+
+def test_demo_flag_is_explicit_and_comparable():
+    parser = build_parser()
+    bt = parser.parse_args(["backtest", "--strategy", "a.py", "--demo", "--seed", "3",
+                            "--compare", "b.py"])
+    assert bt.demo and bt.seed == 3 and bt.compare == "b.py"
+
+
+@pytest.mark.parametrize("change", [
+    {"demo": True, "corpus_dir": "private"}, {"demo": True, "outcomes_path": "private"},
+    {"demo": True, "start": "20300101"}, {"demo": True, "end": "20300102"},
+    {"seed": 2}, {"max_orders_per_day": 0}, {"cash": float("nan")}, {"cash": 0},
+    {"count": 0}, {"cash": -1}, {"max_orders_per_day": 1.1},
+])
+def test_invalid_backtest_setup_stops_before_loading_code(change, monkeypatch):
+    monkeypatch.setattr(commands, "load_decide", lambda _: pytest.fail("loaded strategy"))
+    logs = []
+    assert commands.run_backtest("untrusted", log=logs.append, **change) == 2
+    assert logs
+
+
+@pytest.mark.parametrize("contents", [[], ["wrong shape"], [{"ts": 12345}], [None]])
+def test_unusable_snapshot_files_count_as_gaps(tmp_path, contents, small_corpus):
+    _, strategy = small_corpus
+    write_day(tmp_path, 0, contents)
+    write_day(tmp_path, 1, [row("BUY-A", day=1)])
+    lines = []
+    assert commands.run_backtest(str(strategy), corpus_dir=str(tmp_path), fetch=False,
+                                 as_json=True, out=lines.append, log=lambda _: None) == 0
+    summary = json.loads(lines[0])["summary"]
+    assert summary["unreadable_snapshots"] == 1 and summary["snapshots"] == 1
+
+
+def test_changed_python_source_with_same_time_and_size_is_not_a_stale_cached_signal(tmp_path):
+    import os
+
+    local = tmp_path / "rule.py"
+    source = 'def decide(m):\n    return {"side": "yes", "est_prob": 0.6}\n'
+    local.write_text(source)
+    import py_compile
+    py_compile.compile(str(local), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+    stamp = local.stat()
+    assert commands.load_decide(str(local))({})["est_prob"] == 0.6
+    local.write_text(source.replace("0.6", "0.8"))
+    os.utime(local, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert commands.load_decide(str(local))({})["est_prob"] == 0.8

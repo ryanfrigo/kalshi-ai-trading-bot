@@ -1,17 +1,17 @@
 """A strategy file for the backtester: the follow-the-book baseline.
 
-    python cli.py backtest --strategy examples/07_backtest_strategy.py
+    python cli.py backtest --demo --strategy examples/07_backtest_strategy.py
 
 A strategy file is any Python file with a `decide(market)` function. The
 backtester calls it once per market per daily snapshot and sends each order it
 returns through the same guards as a live order, against a simulated exchange.
 
-This baseline buys the favorite and claims the price is exactly right. It has
-no edge by construction, so it should lose about the fee and the spread. Use it
-as the bar: a strategy that cannot beat this one has not found anything.
+This baseline buys the favorite and treats its ask as the win probability.
+It supplies a price-only control. A favorable sample can occur by chance.
 
-`decide` must depend only on the `market` row it is given. The same function
-runs live in `examples/06_custom_bot.py` once you have a reason to trust it.
+Use only information already available at the observation time. The daily
+backtest records each proposal once, before portfolio replay. The client
+example in 06_custom_bot.py has a different interface.
 """
 from datetime import datetime
 from typing import Optional

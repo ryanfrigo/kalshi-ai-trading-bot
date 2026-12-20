@@ -4,7 +4,7 @@
 [![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A trading bot for [Kalshi](https://kalshi.com/r/2305673f-4084-4dfe-b20a-c24d8979d4f6?utm_campaign=referral&utm_medium=hub_card) that runs out of the box, and the tools to build your own.
+Build a [Kalshi](https://kalshi.com/r/2305673f-4084-4dfe-b20a-c24d8979d4f6?utm_campaign=referral&utm_medium=hub_card) strategy in Python. Compare it with a baseline, inspect fills and fees, then paper trade it. AI is optional.
 
 **[Try the strategy builder](https://kalshi-community.vercel.app/)** · [Compare rules locally](docs/PAPER_STUDY.md) · [Ask a question](https://github.com/ryanfrigo/kalshi-ai-trading-bot/discussions)
 
@@ -15,9 +15,9 @@ A trading bot for [Kalshi](https://kalshi.com/r/2305673f-4084-4dfe-b20a-c24d8979
 
 <sub>The Railway and Kalshi buttons are referral links.</sub>
 
-The bot ships with 2 run modes, an LLM directional strategy and a maths-only NO-side strategy, and both start in paper or dry-run mode. Underneath it is a toolbox: an async API client, a WebSocket stream, a risk governor with a kill switch, guarded order placement, paper trading, edge measurement, a CLI and an MCP server. A custom bot is one file on top of those parts; [`examples/06_custom_bot.py`](examples/06_custom_bot.py) is 105 lines.
+**Start without an account.** From a checkout with Python 3.12 or newer, run `python3 -SB -m kalshi_toolbox.paper --demo`. It uses fictional prices and the standard library. No account, model or package install is needed.
 
-I don't claim any shipped strategy makes money. Run them to see a full bot work, then put your own rule in.
+For a custom Python strategy, [run the daily backtest](#backtest-a-strategy). The examples illustrate the mechanics. None establishes a profitable strategy.
 
 [![Kalshi strategy builder showing fictional trades before and after fees](docs/assets/strategy-builder.png)](https://kalshi-community.vercel.app/)
 
@@ -118,9 +118,9 @@ def decide(ticker, book, my_prob_yes):
     return None
 ```
 
-Replace that function with your model. The rest of the file already handles the parts that lose money when you forget them: the kill switch, position caps, fees, and a journal entry for every live order so `cli.py edge` can score you later.
+The loop checks the governor, skips busy tickers and passes proposals through the order guard. The daily backtester uses a different function signature. Keep your calculation separate from either interface. [Test on fictional data](#backtest-a-strategy) before connecting an account.
 
-Three steps I'd take with a new rule: log it on paper first (`examples/05_paper_strategy.py`), run the bot dry for a few days, then go live at 1 contract.
+A dry run cannot verify actual fills or ownership. Review exposure across manual and automated positions, resting orders and fees before considering live use. In a mixed account, `close-all` can include manual holdings.
 
 ## Use it from Python
 
@@ -219,7 +219,15 @@ python cli.py improve    # re-derive the Edge Policy from the settled record
 
 ## Backtest a strategy
 
-The backtester replays your own captured data; the repo ships none. Capture one snapshot of every open market a day (the daily job in `scripts/run_daily.sh` does it):
+Run your rule against 30 days of fictional markets with the project dependencies installed. There is no API call by the simulator in demo mode. A strategy file runs with your Python permissions. Only run code you trust.
+
+```bash
+python cli.py backtest --demo --strategy examples/07_backtest_strategy.py
+```
+
+Save your own file outside the repository. Compare both rules on the same prices and settlements by adding `--compare /path/to/your_rule.py`. Use `--seed 4` to change both samples together, or `--json` to inspect individual trades. For a [local order book replay](docs/PAPER_STUDY.md), you can also use data-only JSON rules without executing a Python strategy.
+
+For recorded daily data, capture one snapshot per day with permission to use the data. The repository includes no recorded market dataset.
 
 ```bash
 python -m kalshi_toolbox.data.corpus     # writes data/corpus/markets_YYYYMMDD.jsonl.gz
@@ -239,9 +247,9 @@ python cli.py backtest --strategy examples/07_backtest_strategy.py
 python cli.py backtest --strategy my_strategy.py --start 20261101 --cash 500 --json
 ```
 
-Each order goes through `place_guarded_order` and a real `RiskGovernor` against a simulated exchange, so a backtest stops buying on the same limits as a live bot: the day opens on the last close, and an overnight fall counts against the daily-loss limit. Settlement results come from Kalshi once per market and are cached in `data/corpus/outcomes.jsonl`; `--no-fetch` uses the cache only. The report gives fills, settled P&L, fees, drawdown, and your Brier score against the entry price.
+The backtester calls each rule once per eligible market observation, oldest snapshot first. It saves proposals before applying positions, the daily cap and the risk governor. Updating settlements reuses those proposals. A rule can still see a future price if your own features include it. Keep outcomes separate. Archive model forecasts at their actual response time.
 
-Read the result with these limits in mind. There is one price per market per day, a buy fills in full at that day's ask, nothing rests, and there is no book depth, so real fills will be worse. At most 20 fills are taken a day, in file order. `decide` has to depend only on the row it gets: the backtester calls it more than once per row and out of order, so a function that remembers earlier calls would see the future. Under 30 settled trades the report says the sample is too small. `examples/07_backtest_strategy.py` buys favorites and claims the price is right; it has no edge by construction, and a strategy that can't beat it hasn't found anything.
+Settlement requests can send market tickers to Kalshi. Use `--no-fetch` for a local replay with the existing cache. The simulator counts fees and assumes fills at the displayed ask with no depth or queue model. A missing file or gradual market drift can distort the result. If a snapshot cannot be read or a position is still open, the paired difference is withheld. [Read the testing guide](docs/STRATEGY_TESTING.md) for costs and interpretation.
 
 ## The bots that ship
 

@@ -242,9 +242,12 @@ class Settings:
 # Global settings instance
 settings = Settings()
 
-# Validate settings on import
-try:
-    settings.validate()
-except ValueError as e:
-    print(f"Configuration validation error: {e}")
-    print("Please check your environment variables and configuration.") 
+# Offline simulations need no key. Keep CLI JSON on stdout machine-readable
+# while preserving diagnostics for configured accounts.
+if settings.api.kalshi_api_key:
+    try:
+        settings.validate()
+    except ValueError as exc:
+        import sys
+
+        print(f"Configuration validation error: {exc}", file=sys.stderr)

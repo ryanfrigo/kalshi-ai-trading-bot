@@ -548,13 +548,14 @@ def cmd_demo(args: argparse.Namespace) -> None:
 
 
 def cmd_backtest(args: argparse.Namespace) -> None:
-    """Replay a strategy file through your captured daily snapshots."""
+    """Run trusted strategy files on generated or captured observations."""
     from kalshi_toolbox.sim.commands import run_backtest
 
     sys.exit(run_backtest(
         strategy=args.strategy, corpus_dir=args.corpus, outcomes_path=args.outcomes,
         start=args.start, end=args.end, cash=args.cash, count=args.count,
         max_orders_per_day=args.max_orders_per_day, fetch=not args.no_fetch, as_json=args.json,
+        demo=args.demo, seed=args.seed, compare=args.compare,
     ))
 
 
@@ -1897,15 +1898,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_bt = subparsers.add_parser(
         "backtest",
-        help="Replay a strategy file through your captured daily snapshots.",
+        help="Test or compare Python strategies on fictional or recorded markets.",
         description=(
             "Replay decide(market) from a strategy file through the snapshots under "
             "data/corpus (capture them with `python -m kalshi_toolbox.data.corpus`). "
             "Orders pass the real risk governor and guards against a simulated exchange. "
-            "Settlement results are fetched from Kalshi once and cached; no order is sent."
+            "Use --demo for generated data or --no-fetch for cached outcomes. Strategies "
+            "execute as Python code with your local permissions. Only run code you trust."
         ),
     )
     p_bt.add_argument("--strategy", required=True, help="Python file with a decide(market) function")
+    p_bt.add_argument("--compare", help="Second trusted strategy file on the same snapshots")
+    p_bt.add_argument("--demo", action="store_true", help="Generate fictional markets and settlements offline")
+    p_bt.add_argument("--seed", type=int, help="Fictional sample for --demo (default 6)")
     p_bt.add_argument("--corpus", default="data/corpus", help="Snapshot folder (default data/corpus)")
     p_bt.add_argument("--outcomes", default=None,
                       help="Outcome cache file (default <corpus>/outcomes.jsonl)")

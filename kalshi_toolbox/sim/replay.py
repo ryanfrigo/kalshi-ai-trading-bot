@@ -14,14 +14,15 @@ with ``p`` your probability that the side wins. Optional keys: ``price``
 (a whole-cent dollar limit such as 0.45, defaulting to the ask), ``count``
 (a positive integer) and ``rationale``. To skip a trade, return ``None``.
 
-``decide`` must depend only on the row it is given. A function that keeps
-state between calls (a price history in a global, say) is called out of order
-and more than once by the backtest command, and would see the future.
+The backtest command calls the rule once per open row, oldest snapshot
+first. It saves signals before replaying the portfolio. Direct calls to
+``replay`` only evaluate eligible entries. Neither interface sandboxes Python.
 """
 from __future__ import annotations
 
 import tempfile
 from collections import Counter
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
@@ -75,6 +76,17 @@ def _order_from(decision: Any, ticker: str) -> Dict[str, Any]:
         raise ValueError("decide() price must be a whole-cent dollar limit from 0.01 to 0.99")
     return {"side": side, "est_prob": est, "price": price,
             "count": count, "rationale": str(decision.get("rationale", ""))}
+
+
+_OUTCOME_FIELDS = frozenset(
+    {"result", "outcome", "yes_value", "settled_ts", "settlement_ts",
+     "settlement_value", "settlement_value_dollars"}
+)
+
+
+def _decision_input(row: dict) -> dict:
+    """Isolate a rule from exchange state and common fields added by outcome joins."""
+    return deepcopy({key: value for key, value in row.items() if key not in _OUTCOME_FIELDS})
 
 
 def _closed(row: Dict[str, Any], now) -> bool:
@@ -131,7 +143,10 @@ async def replay(
     for now, rows in days:
         # Open the governor's day on yesterday's closing equity, then apply today's
         # prices: an overnight fall counts against the daily-loss limit, as it does live.
-        ex.now = parse_ts(now)
+        at = parse_ts(now)
+        if ex.now is not None and at <= ex.now:
+            raise ValueError("Replay snapshots must be in strictly chronological order")
+        ex.now = at
         await gov.check()
         ex.load_day(now, rows)
         settled = ex.settle(outcomes)
@@ -150,7 +165,7 @@ async def replay(
                 known = outcomes.get(ticker)
                 if known and parse_ts(known["settled_ts"]) <= ex.now:
                     continue        # already settled: buying it would use the future
-                decision = decide(row)
+                decision = decide(_decision_input(row))
                 if decision is None:
                     continue
                 order = _order_from(decision, ticker)
@@ -183,7 +198,7 @@ async def replay(
         day["open"] = len(ex.positions)
         result.equity_curve.append((day["date"], day["equity"]))
         if on_day:
-            on_day(day)
+            on_day(deepcopy(day))
 
     ex.settle(outcomes, final=True)
     est_by_ticker = {e["ticker"]: e["est_prob"] for e in result.entries}

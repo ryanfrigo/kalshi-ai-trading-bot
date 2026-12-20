@@ -69,6 +69,12 @@ def read_day(path):
     """(capture time, rows) for one snapshot file."""
     with gzip.open(path, "rt") as f:
         rows = [json.loads(line) for line in f if line.strip()]
+    if any(
+        not isinstance(row, dict) or not isinstance(row.get("ticker"), str)
+        or not row["ticker"].strip() or ("ts" in row and not isinstance(row["ts"], str))
+        for row in rows
+    ):
+        raise ValueError("Malformed daily snapshot row")
     day = Path(path).name[len("markets_"):len("markets_") + 8]
     fallback = datetime.strptime(day, "%Y%m%d").replace(tzinfo=timezone.utc)
     ts = rows[0].get("ts") if rows else None

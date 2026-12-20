@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import json
+import math
+import runpy
 import sys
 import zlib
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from kalshi_toolbox.sim.replay import format_report, replay, summarize
+from kalshi_toolbox.sim.exchange import parse_ts
+from kalshi_toolbox.sim.replay import _closed, _decision_input, _order_from, format_report, replay, summarize
 from kalshi_toolbox.sim.synthetic import demo_days, demo_decide
 
 MAX_OUTCOME_PASSES = 6
@@ -56,42 +59,81 @@ def load_decide(path: str) -> Callable[[Dict[str, Any]], Optional[Dict[str, Any]
     file = Path(path)
     if not file.is_file():
         raise SystemExit(f"strategy file not found: {path}")
-    spec = importlib.util.spec_from_file_location(f"strategy_{file.stem}", file)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    decide = getattr(module, "decide", None)
+    if file.suffix != ".py":
+        raise SystemExit("Choose a trusted Python source file ending in .py")
+    # Read the script itself, even after a same-second edit of the same length.
+    # A strategy is executable user code, never a downloaded rule or sandbox.
+    decide = runpy.run_path(str(file), run_name=f"strategy_{file.stem}").get("decide")
     if not callable(decide):
         raise SystemExit(f"{path} has no decide(market) function")
     return decide
 
 
-def prefilter(files: List[Path], decide, log=None) -> List[Tuple[Any, List[Dict[str, Any]]]]:
-    """Read every snapshot once and keep only the rows a replay can need: rows
-    ``decide`` acts on, plus later rows of those tickers (they price open positions)."""
+def _read_files(files, log):
     from kalshi_toolbox.data.corpus import read_day
 
-    seen: set = set()
-    days = []
     for n, path in enumerate(files, 1):
         try:
             now, rows = read_day(path)
-        except (OSError, EOFError, ValueError, zlib.error) as e:
-            # A damaged file is a gap, like a day with no capture. Never guess its contents.
+            if not rows:
+                raise ValueError("Empty snapshot")
+        except (OSError, EOFError, ValueError, zlib.error) as exc:
             if log:
-                log(f"  skipped {path.name}: unreadable ({type(e).__name__})")
+                log(f"  skipped {path.name}: unreadable ({type(exc).__name__})")
             continue
-        kept = []
+        if log:
+            log(f"  read {n}/{len(files)} {path.name} · {len(rows):,} markets")
+        yield path.name, now, rows
+
+
+@dataclass
+class _Prepared:
+    days: list
+    orders: list[dict]
+    names: list[str]
+    calls: int = 0
+
+
+def _prepare(snapshots, rules) -> _Prepared:
+    """Record proposals before portfolio replay or outcome refreshes.
+
+    Each rule gets the same chronological observations. Retain rows that can
+    price an open position, even on days with no new proposal.
+    """
+    prepared = _Prepared([], [{} for _ in rules], [])
+    seen = set()
+    for name, now, rows in snapshots:
+        if prepared.days and now <= prepared.days[-1][0]:
+            raise ValueError("Corpus snapshots must be in strictly chronological order")
+        # Match SimExchange.load_day. The last quote wins. Check all observation
+        # times before showing any part of this snapshot to either strategy.
+        daily = {}
         for row in rows:
-            ticker = row.get("ticker")
+            if not isinstance(row, dict) or not isinstance(row.get("ticker"), str) or not row["ticker"]:
+                raise ValueError("Invalid corpus row or missing ticker")
+            if row.get("ts") and parse_ts(row["ts"]) != now:
+                raise ValueError("Mixed capture timestamps in one snapshot")
+            daily[row["ticker"]] = row if row.get("ts") else {**row, "ts": now.isoformat()}
+        kept = []
+        for ticker, row in daily.items():
+            if not _closed(row, now):
+                prepared.calls += 1
+                for decide, signals in zip(rules, prepared.orders):
+                    signal = decide(_decision_input(row))
+                    if signal is not None:
+                        # Validate and copy now. A model may reuse a mutable dict.
+                        signals[row["ts"], ticker] = _order_from(signal, ticker)
+                        seen.add(ticker)
             if ticker in seen:
                 kept.append(row)
-            elif decide(row) is not None:
-                seen.add(ticker)
-                kept.append(row)
-        days.append((now, kept))
-        if log:
-            log(f"  read {n}/{len(files)} {path.name}: {len(rows):,} markets, {len(kept):,} kept")
-    return days
+        prepared.days.append((now, kept))
+        prepared.names.append(name)
+    return prepared
+
+
+def prefilter(files: List[Path], decide, log=None) -> List[Tuple[Any, List[Dict[str, Any]]]]:
+    """Keep the observations needed for entries and marking open positions."""
+    return _prepare(_read_files(files, log), [decide]).days
 
 
 async def _fetch(tickers: List[str]) -> Dict[str, Dict[str, Any]]:
@@ -105,62 +147,119 @@ async def _fetch(tickers: List[str]) -> Dict[str, Dict[str, Any]]:
         await client.close()
 
 
+def _report(result, prepared, signals, unreadable):
+    summary = summarize(result)
+    summary.update(
+        snapshots=len(prepared.days),
+        strategy_calls=prepared.calls,
+        proposals=len(signals),
+        unreadable_snapshots=unreadable,
+        first_snapshot=prepared.names[0],
+        last_snapshot=prepared.names[-1],
+    )
+    return {"summary": summary, "trades": result.trades, "open": result.open}
+
+
 def run_backtest(strategy: str, corpus_dir: str = "data/corpus", outcomes_path: Optional[str] = None,
                  start: str = "", end: str = "", cash: float = 1000.0, count: int = 10,
                  max_orders_per_day: int = 20, fetch: bool = True, as_json: bool = False,
-                 out=print, log=None) -> int:
+                 out=print, log=None, *, demo: bool = False, seed: Optional[int] = None,
+                 compare: Optional[str] = None) -> int:
+    """Compare trusted Python strategies against one set of observations and payouts."""
     from kalshi_toolbox.data.corpus import corpus_files
     from kalshi_toolbox.data.outcomes import OUTCOMES_FILE, load_outcomes, save_outcomes
 
     log = log or (lambda msg: print(msg, file=sys.stderr))
-    decide = load_decide(strategy)
-    files = corpus_files(corpus_dir, start, end)
-    if not files:
-        out(f"No snapshots in {corpus_dir}. Capture one a day with "
-            "`python -m kalshi_toolbox.data.corpus`; a backtest needs days of them.")
+    if (type(count) is not int or count < 1
+            or type(max_orders_per_day) is not int or max_orders_per_day < 1
+            or type(cash) not in (float, int) or not math.isfinite(cash) or cash < 0.01):
+        log("Use positive whole counts and at least one cent of finite starting cash.")
+        return 2
+    if demo and (start or end or outcomes_path or corpus_dir != "data/corpus"):
+        log("Choose --demo or a local corpus, date range and outcome cache.")
+        return 2
+    if not demo and seed is not None:
+        log("Use --seed only with --demo.")
+        return 2
+
+    if demo:
+        seed = 6 if seed is None else seed
+        generated, outcomes = demo_days(seed=seed)
+        snapshots = ((now.isoformat(), now, rows) for now, rows in generated)
+        total = len(generated)
+        fetch = False
+    else:
+        files = corpus_files(corpus_dir, start, end)
+        if not files:
+            (log if as_json else out)(
+                "No snapshots. Try --demo or capture daily data with "
+                "python -m kalshi_toolbox.data.corpus."
+            )
+            return 1
+        outcomes_file = Path(outcomes_path) if outcomes_path else Path(corpus_dir) / OUTCOMES_FILE
+        outcomes = load_outcomes(outcomes_file)
+        snapshots = _read_files(files, log)
+        total = len(files)
+
+    paths = [strategy] if compare is None else [strategy, compare]
+    prepared = _prepare(snapshots, [load_decide(path) for path in paths])
+    if not prepared.days:
+        log("No readable snapshots. Check the corpus before running this backtest.")
         return 1
-    outcomes_file = Path(outcomes_path) if outcomes_path else Path(corpus_dir) / OUTCOMES_FILE
-    outcomes = load_outcomes(outcomes_file)
 
-    log(f"Reading {len(files)} snapshots from {corpus_dir} ...")
-    days = prefilter(files, decide, log)
+    def run(signals):
+        def saved(row):
+            return signals.get((row["ts"], row["ticker"]))
 
-    def run():
-        return asyncio.run(replay(days, decide, outcomes, cash=cash, count=count,
+        return asyncio.run(replay(prepared.days, saved, outcomes, cash=cash, count=count,
                                   max_orders_per_day=max_orders_per_day))
 
-    # A settled position frees cash, which can open new positions that need their own
-    # outcomes. Repeat until nothing is missing; the report always comes from a replay
-    # that ran after the last fetch.
-    tried: set = set()
-    for _ in range(MAX_OUTCOME_PASSES):
-        result = run()
-        need = [p["ticker"] for p in result.open if p["ticker"] not in tried]
-        if not fetch or not need:
+    # A settlement can free cash and expose another entry. Refresh the union
+    # once per pass, then replay both with the same outcome set and fresh risk state.
+    tried = set()
+    for n in range(MAX_OUTCOME_PASSES + 1):
+        results = [run(signals) for signals in prepared.orders]
+        need = sorted({p["ticker"] for r in results for p in r.open} - tried)
+        if not fetch or not need or n == MAX_OUTCOME_PASSES:
             break
         tried.update(need)
         try:
             new = asyncio.run(_fetch(need))
-        except Exception as e:  # no keys, no network: report what we have
-            log(f"Could not fetch outcomes ({e}). Positions without one stay open.")
+        except Exception as exc:
+            log(f"Could not fetch outcomes ({type(exc).__name__}). Missing positions stay open.")
             break
-        log(f"Fetched outcomes: {len(new)} of {len(need)} open markets have settled.")
+        log(f"Fetched outcomes for {len(new)} of {len(need)} open markets.")
         if not new:
             break
         save_outcomes(outcomes_file, new)
         outcomes.update(new)
-    else:
-        result = run()
 
-    summary = summarize(result)
-    summary["snapshots"] = len(days)
-    summary["unreadable_snapshots"] = len(files) - len(days)
-    summary["first_snapshot"], summary["last_snapshot"] = files[0].name, files[-1].name
+    unreadable = total - len(prepared.days)
+    reports = [_report(result, prepared, signals, unreadable)
+               for result, signals in zip(results, prepared.orders)]
+    output = {**reports[0], "source": "fictional" if demo else "corpus"}
+    if demo:
+        output["seed"] = seed
+    if compare is not None:
+        output["comparison"] = reports[1]
+        output["difference"] = None
+        if not unreadable and not any(r.open for r in results):
+            a, b = (report["summary"]["closed_pnl"] for report in reports)
+            output["difference"] = round(a - b, 2)
     if as_json:
-        out(json.dumps({"summary": summary, "trades": result.trades, "open": result.open}, indent=1))
+        out(json.dumps(output, indent=1, allow_nan=False))
     else:
-        out(format_report(summary, f"Backtest: {Path(strategy).name}, "
-                                   f"{len(days)} daily snapshots"))
-        if len(days) < len(files):
-            out(f"{len(files) - len(days)} snapshot file(s) could not be read and were skipped.")
+        if demo:
+            out(f"Fictional markets · seed {seed} · simulated fills")
+        for label, path, report in zip("AB", paths, reports):
+            prefix = "Backtest" if compare is None else f"Backtest {label}"
+            title = f"{prefix}: {Path(path).name}, {len(prepared.days)} daily snapshots"
+            out(format_report(report["summary"], title))
+            out(f"{prepared.calls} rule calls · {report['summary']['proposals']} proposals")
+        if unreadable:
+            out(f"{unreadable} snapshot file(s) could not be read and were skipped.")
+        if compare is not None:
+            difference = output["difference"]
+            out("A minus B withheld. Check open positions and unreadable snapshots."
+                if difference is None else f"A minus B after trading fees  ${difference:+,.2f}")
     return 0
