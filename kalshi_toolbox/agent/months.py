@@ -4,6 +4,11 @@ Run ``python -m kalshi_toolbox.agent.months --demo`` for a fictional quarter.
 Try --demo-conflict to see why a quiet month cannot reset request identity.
 Try --demo-missing to omit the independent pages for that zero-fill month.
 Inspect --example-month 2032-01 and --example-receipts 2032-01 (or 02 or 03).
+To fix the intended account alias and inclusive UTC months before reviewing,
+save a separate, private JSON plan. For the example copies the contents are
+{"scope":"fiction","start":"2032-01","end":"2032-03"}. Use --directory LEDGERS
+--receipts PAGES --plan-file PLAN instead of --start and --end. A matching
+alias cannot authenticate the account or establish when the plan was written.
 Keep copies outside the repository. Recheck the full range after corrections.
 Never infer who placed an order from a receipt match or a balance.
 """
@@ -19,6 +24,9 @@ from kalshi_toolbox.agent import activity, fill_audit, receipts
 from kalshi_toolbox.agent.equity import ISSUES, ReviewError
 from kalshi_toolbox.agent.month_examples import examples, receipt_examples
 from kalshi_toolbox.utils.offline_args import Once, OptionsError, QuietParser
+from kalshi_toolbox.utils.order_evidence import order_path_id
+from kalshi_toolbox.utils.records import RecordError, stable_copy
+from kalshi_toolbox.utils.strict_json import loads
 
 _NOTE = (
     "Checks cover supplied account records only. Verify source completeness, "
@@ -69,13 +77,24 @@ def _options(args: list[str]) -> argparse.Namespace:
         "--directory",
         action=Once,
         metavar="COPY",
-        help="Directory of private copies. Requires --start and --end.",
+        help="Directory of private copies. Use --start and --end or a separate --plan-file.",
     )
     parser.add_argument(
         "--receipts",
         action=Once,
         metavar="PAGES",
         help="With --directory, compare independent YYYY-MM.jsonl fill pages for every month.",
+    )
+    parser.add_argument(
+        "--plan-file",
+        action=Once,
+        metavar="PLAN",
+        help=(
+            "With --directory and --receipts, use a previously saved private UTF-8 JSON file "
+            "instead of both date flags. Maximum 4096 bytes. Example with an opaque alias "
+            'and inclusive months {"scope":"fiction","start":"2032-01","end":"2032-03"}. '
+            "An alias cannot authenticate the source or prove when the plan was written."
+        ),
     )
     parser.add_argument("--start", action=Once, metavar="YYYY-MM", help="First month to include.")
     parser.add_argument("--end", action=Once, metavar="YYYY-MM", help="Last month to include.")
@@ -89,13 +108,24 @@ def _options(args: list[str]) -> argparse.Namespace:
     )
     opts = parser.parse_args(args)
     if opts.directory is not None:
-        if not opts.directory.strip() or not opts.start or not opts.end:
+        if not opts.directory.strip() or (
+            opts.receipts is not None and not opts.receipts.strip()
+        ):
             raise OptionsError
-        if opts.receipts is not None and not opts.receipts.strip():
+        if opts.plan_file is None:
+            if not opts.start or not opts.end:
+                raise OptionsError
+        elif (
+            not opts.plan_file.strip()
+            or not opts.receipts
+            or opts.start is not None
+            or opts.end is not None
+        ):
             raise OptionsError
     elif (
         opts.start is not None
         or opts.end is not None
+        or opts.plan_file is not None
         or opts.local_totals
         or opts.receipts is not None
     ):
@@ -135,6 +165,17 @@ def _paired(data: dict, ledgers: dict, pages: dict, *, source: str, totals: bool
     return _checked(data, source=source, totals=totals, receipts_matched=True)
 
 
+def _planned_period(raw: bytes) -> tuple[list[str], str]:
+    try:
+        plan = loads(raw.decode("utf-8-sig"))
+        if type(plan) is not dict or plan.keys() != {"scope", "start", "end"}:
+            raise ValueError
+        scope = order_path_id(plan["scope"])
+        return activity._month_names(plan["start"], plan["end"]), scope
+    except (ValueError, TypeError, RecursionError):
+        raise RecordError("Invalid reporting plan") from None
+
+
 def _report(options: argparse.Namespace) -> dict:
     if options.demo or options.demo_conflict or options.demo_missing:
         files = examples()
@@ -144,9 +185,29 @@ def _report(options: argparse.Namespace) -> dict:
             pages = {month: text for month, text in pages.items() if month != "2032-02"}
         return _paired(data, files, pages, source="fictional", totals=True)
 
-    names = activity._month_names(options.start, options.end)
+    if options.plan_file is None:
+        return _local(options, activity._month_names(options.start, options.end))
+
+    # Keep the plan open through both sets of copies. A replacement during
+    # the read must withhold even an otherwise complete set of private totals.
+    try:
+        with stable_copy(Path(options.plan_file), 4096) as raw:
+            names, scope = _planned_period(raw)
+            result = _local(options, names, scope)
+            if result["status"] == "checked":
+                result["plan"] = "matched"
+            return result
+    except (OSError, RecordError):
+        return {
+            "status": "withheld",
+            "reason": "plan_input",
+            "note": "Check the stable plan file, account alias and inclusive UTC month range.",
+        }
+
+
+def _local(options: argparse.Namespace, names: list[str], scope: str | None = None) -> dict:
     with activity._month_copies(Path(options.directory), names) as files:
-        data = activity._review_months(files)
+        data = activity._review_months(files, expected_scope=scope)
         if options.receipts is None:
             return _checked(data, source="local", totals=options.local_totals)
         try:
@@ -160,6 +221,8 @@ def _text(report: dict) -> str:
     if report["status"] != "checked":
         return f"Withheld ({report['reason']}). {report['note']}"
     lines = [f"Checked · {report['source']} activity", report["note"]]
+    if "plan" in report:
+        lines.append("Account alias and months matched the supplied plan. Source unverified.")
     if "receipts" in report:
         lines.append("Supplied fill receipts matched across the full period. Coverage unverified.")
     if "totals" in report:

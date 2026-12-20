@@ -319,11 +319,13 @@ def _month_names(start: str, end: str) -> list[str]:
     return months
 
 
-def _review_months(copies: dict[str, str]) -> dict:
+def _review_months(copies: dict[str, str], *, expected_scope: str | None = None) -> dict:
     history = None
     monthly = {}
     for name, text in copies.items():
         monthly[name], current = _review(text, name)
+        if expected_scope is not None and current.scope != expected_scope:
+            raise ReviewError("scope")
         if history is None:
             history = current
             continue
