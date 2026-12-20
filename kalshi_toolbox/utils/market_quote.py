@@ -17,6 +17,7 @@ from kalshi_toolbox.utils.balances import (
 )
 from kalshi_toolbox.utils.order_evidence import identifier, order_path_id
 from kalshi_toolbox.utils.orderbook import read_book
+from kalshi_toolbox.utils.pagination import successful_read
 
 FRESH_SECONDS = 60
 
@@ -93,6 +94,7 @@ def active_quote(row: dict, ticker: str, *, started: float | None = None) -> Mar
     """Never use display defaults, mixed tickers or guesses about missing fields."""
     if (
         not isinstance(row, dict)
+        or not successful_read(row)
         or row.get("ticker") != identifier(ticker)
         or row.get("market_ticker", ticker) != ticker
         or row.get("status") != "active"
@@ -139,9 +141,10 @@ def market_row(payload: object, ticker: str) -> dict:
     """Check both the response envelope and its single market before use."""
     if (
         not isinstance(payload, dict)
-        or "error" in payload
+        or not successful_read(payload)
         or any(payload[k] != ticker for k in ("ticker", "market_ticker") if k in payload)
         or not isinstance(row := payload.get("market"), dict)
+        or not successful_read(row)
         or row.get("ticker") != ticker
         or row.get("market_ticker", ticker) != ticker
     ):
