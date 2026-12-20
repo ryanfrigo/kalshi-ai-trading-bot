@@ -6,6 +6,19 @@ Start with the [offline study](PAPER_STUDY.md). It needs no account. The portfol
 
 The Python helpers `place_guarded_order` and `close_position` default to `dry=True`. The MCP tools `trade` and `close` default to `confirm=false`. Use literal booleans for confirmation, preview and policy flags. Strings such as `"false"`, numbers and null are invalid. Use JSON integers for contract counts and numbers for limit prices in dollars. A malformed request can raise an MCP validation error or return `ok=false`. Stop on either result.
 
+### Set optional entry conditions
+
+Both Python `place_guarded_order` and MCP `trade` support these inputs. They can only restrict a request.
+
+- Set `require_flat=True` (JSON `true`) to skip the ticker if the guard sees **any** open position or resting quantity, including a fraction on the same side. A prior account preview can go stale. The guard reads the ticker again before sizing. The reads cannot lock out another trader. Use a separate allocation and reconcile independently.
+- Supply `est_prob` for the chosen side, then use `min_net_edge_cents` to require a margin at the limit. This takes a whole number from 0 to 99. Zero means break even under the estimate. Omitting the condition leaves the previous behavior intact. A policy reduction can lower the probability. A calibration target above the submitted probability cannot raise it.
+
+For example, assume a 50¢ limit and the general taker fee estimate. The estimated fee for one whole contract is 2¢. A five-cent margin therefore requires at least 57% for that side. A 56.8% estimate would cover the same margin on a single five-contract fill with a 9¢ fee. The guard uses the one-contract estimate even on the larger request, since sizing or execution may leave just one contract. It checks the submitted probability before any display rounding.
+
+This check omits forecast costs and uses an estimated fee. Fractional or split fills and different series schedules can change the actual debit. Check [the applicable fees](https://kalshi.com/fee-schedule) and reconcile fills. None of these settings determines whether an account is suitable for automated trading.
+
+### Prices and commitments
+
 A buy at 0.29 keeps its 29¢ limit. A limit of 0.295 is refused. If you omit the price, the helper needs a whole-cent ask for a buy or a whole-cent bid for a sale. A limit may rest without filling. A holding of 2.75 supports at most two whole contracts before subtracting resting orders. An incomplete inventory read or a market response for a different ticker blocks the close.
 
 The buy helper limits its estimate of the total debit to available cash and the remaining position budget. It uses the lower of the governor's equity and the subsequent balance reading. Disagreement between whole-cent account fields and the corresponding dollar fields at whole-cent precision blocks sizing.

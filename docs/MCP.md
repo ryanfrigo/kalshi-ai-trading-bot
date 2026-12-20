@@ -48,6 +48,8 @@ pip install -e '.[mcp]'
 | `trade`     | **mutating**| Place ONE guarded order — **dry-run unless `confirm=true`**                   |
 | `close`     | **mutating**| Sell (close) a position — **dry-run unless `confirm=true`**                  |
 
+On `trade`, `require_flat=true` rejects a market with existing exposure. With `est_prob` for the selected side, `min_net_edge_cents` requires a minimum margin after the estimated fee for one contract. See [entry conditions and limits](ENTRY_RECEIPTS.md#set-optional-entry-conditions). These checks also run on previews.
+
 `trade` and `close` are annotated `destructiveHint`; all others `readOnlyHint`, so a
 well-behaved MCP client can warn before invoking the mutating ones.
 

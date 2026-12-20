@@ -89,3 +89,29 @@ async def test_local_write_flag_must_be_a_boolean(ex, flag):
         await server.mcp.call_tool("learnings", {"dry": flag})
     assert (await server.learnings(dry=flag))["ok"] is False
     assert not ex.log and not _journal_lines()
+
+
+@pytest.mark.parametrize("change", [
+    {"require_flat": "false"}, {"require_flat": None}, {"require_flat": 1},
+    {"min_net_edge_cents": "5"}, {"min_net_edge_cents": 5.0}, {"min_net_edge_cents": True},
+])
+async def test_registered_trade_rejects_mistyped_entry_conditions(ex, change):
+    args = dict(ticker="T-A", side="yes", count=1, confirm=True, est_prob=0.60, **change)
+    with pytest.raises(ToolError):
+        await server.mcp.call_tool("trade", args)
+    assert not ex.log and not _journal_lines()
+
+
+async def test_mcp_entry_conditions_reach_the_order_guard(ex):
+    terms = dict(ticker="T-A", side="yes", count=5, require_flat=True, min_net_edge_cents=5)
+    ex.positions["T-A"] = "0.01"
+    busy = await server.trade(**terms, est_prob=0.60, confirm=True)
+    assert not busy["ok"] and busy["reason"] == "existing_exposure"
+    ex.positions.clear()
+    small = await server.trade(**terms, est_prob=0.5699, confirm=True)
+    assert not small["ok"] and small["reason"] == "edge_below_minimum"
+    preview = await server.trade(**terms, est_prob=0.57)
+    assert preview["ok"] and preview["dry"]
+    assert not ex.posts and not _journal_lines()
+    await server.mcp.call_tool("trade", dict(**terms, est_prob=0.57, confirm=True))
+    assert len(ex.posts) == len(_journal_lines()) == 1

@@ -355,6 +355,9 @@ async def place_guarded_order(
     policy_path: Optional[str] = None,
     override_policy: bool = False,
     expiration_ts: Optional[int] = None,
+    *,
+    require_flat: bool = False,
+    min_net_edge_cents: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Place ONE order through the full guard stack, journaling the prediction.
 
@@ -363,6 +366,12 @@ async def place_guarded_order(
     overconfident est_prob) -> market active & tradeable -> price in 1..99c ->
     size capped to position+cash limits >= 1. Confirmed requests require a
     durable journal reservation. A dry run does not touch the journal.
+
+    Set require_flat to refuse even same-side inventory and resting orders.
+    min_net_edge_cents requires a side probability and tests it after policy
+    adjustments against the limit plus the estimated fee for a single whole
+    contract. The fee is an estimate. Neither option protects against a
+    concurrent account change after the last read.
 
     The Edge Policy gate closes the self-improvement loop: it consults the active
     policy (``data/runtime/edge_policy.json``, kept fresh by ``cli improve``).
@@ -386,12 +395,16 @@ async def place_guarded_order(
     from kalshi_toolbox.config.settings import settings
 
     # Validate here too. Direct callers do not go through the MCP schema.
-    if type(dry) is not bool or type(override_policy) is not bool:
+    if type(dry) is not bool or type(override_policy) is not bool or type(require_flat) is not bool:
         return {"ok": False, "reason": "invalid order flags"}
     if type(count) is not int or not 0 < count < 2**53:
         return {"ok": False, "reason": "size capped to 0 (invalid count)"}
     if (
         type_ not in ("market", "limit")
+        or (min_net_edge_cents is not None and (
+            type(min_net_edge_cents) is not int or not 0 <= min_net_edge_cents <= 99
+            or est_prob is None
+        ))
         or type(max_position_pct) not in (int, float) or not 0 < max_position_pct <= 1
         or (est_prob is not None and (type(est_prob) not in (float, int) or not 0 <= est_prob <= 1))
         or (expiration_ts is not None and (type(expiration_ts) is not int
@@ -477,6 +490,8 @@ async def place_guarded_order(
         return {"ok": False, "reason": "opposite_exposure"}
     except Exception:
         return {"ok": False, "reason": "exposure_unreadable"}
+    if require_flat and committed:
+        return {"ok": False, "reason": "existing_exposure"}
     n, cap_reason = cap_count(count, price_cents, min(baseline, funds.equity),
                               funds.cash, max_position_pct, committed)
     if n < 1:
@@ -492,6 +507,13 @@ async def place_guarded_order(
         return {"ok": False, "reason": "haircut_erased_edge",
                 "policy_note": policy_note, "edge_after_haircut": edge,
                 "price_cents": price_cents}
+
+    if min_net_edge_cents is not None:
+        # A cap or partial execution can leave only one whole contract.
+        # Never base eligibility on the rounded display value of edge.
+        unit = estimate_entry_cents(1, price_cents / 100)
+        if Fraction(str(est_prob)) * 100 < unit + min_net_edge_cents:
+            return {"ok": False, "reason": "edge_below_minimum"}
 
     result: Dict[str, Any] = {
         "ok": True, "dry": dry, "ticker": ticker, "side": side, "count": n,

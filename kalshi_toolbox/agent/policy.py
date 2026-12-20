@@ -235,7 +235,9 @@ def apply_policy(policy: Dict[str, Any], decision: Dict[str, Any]) -> Dict[str, 
         # match is the only match — order is irrelevant to correctness.
         for h in policy.get("haircuts", []):
             if _in_band(p, h.get("lo"), h.get("hi")):
-                shrink_to = h.get("shrink_to")
+                # A calibration target can be higher than a prediction at
+                # the bottom of its band. A haircut can only reduce it.
+                shrink_to = min(p, h["shrink_to"])
                 reasons.append(
                     f"haircut: est_prob {p:.2f} in overconfident band "
                     f"{h.get('band')} — shrink to {shrink_to}"
