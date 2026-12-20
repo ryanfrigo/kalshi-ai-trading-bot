@@ -15,18 +15,43 @@ from typing import Any, Dict, List, Optional
 
 from kalshi_toolbox.agent import request_index
 from kalshi_toolbox.risk.risk_governor import runtime_file
+from kalshi_toolbox.utils.order_evidence import direction, requested_direction
 from kalshi_toolbox.utils.records import (
     RecordError, append_locked, read_records, replace_records, writer_lock,
 )
+from kalshi_toolbox.utils.strict_json import successful_reply
 
 DEFAULT_JOURNAL_PATH = "data/runtime/decision_journal.jsonl"
 SUBMISSION_ROUTES = ("python", "cli", "mcp", "simulation")
 
 
 def compatible_with_account(record: dict) -> bool:
-    """Legacy records have no route. Exclude simulations and unrecognized paths."""
+    """Require consistent evidence before using a local decision on an account.
+
+    A decision records the requested side and action. Any additional direction
+    fields must corroborate the request. Exchange exports have separate rules.
+    Older records omit the route and HTTP metadata. When present, an adapter's
+    read (200) or creation (201) metadata cannot indicate failure.
+    """
     route = record.get("submission_route")
-    return route is None or (route in SUBMISSION_ROUTES and route != "simulation")
+    if route is not None and (route not in SUBMISSION_ROUTES or route == "simulation"):
+        return False
+    ticker = record.get("ticker")
+    if record.get("market_ticker", ticker) != ticker:
+        return False
+    if not (
+        successful_reply(record, expected_status=200)
+        or successful_reply(record, expected_status=201)
+    ):
+        return False
+    # Some older pending markers lack a side. Keep the pending hold visible.
+    # A terminal receipt still requires the complete request to resolve it.
+    if is_pending(record) and "book_side" not in record and "outcome_side" not in record:
+        return True
+    try:
+        return direction(record) == requested_direction(record)
+    except (TypeError, ValueError):
+        return False
 
 
 def _count(raw) -> float | int:

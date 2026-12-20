@@ -94,7 +94,12 @@ def review_sources(
         if oid is not None and oid != "":
             oid = _identifier(oid)
         if "client_order_id" in row:
-            claims[_identifier(row["client_order_id"])].add(oid)
+            request = _identifier(row["client_order_id"])
+            # Two journal claims conflict even without a fill in this window.
+            # Repeated fills of a single order are handled separately below.
+            if request in claims:
+                flags.add("conflict")
+            claims[request].add(oid)
         if is_rejection(row):
             continue
         if (
@@ -104,6 +109,8 @@ def review_sources(
         ):
             flags.add("journal_gap")
         if oid:
+            if oid in decisions:
+                flags.add("conflict")
             decisions[oid].append(row)
     owner = set()
     for row in manual:
@@ -127,6 +134,8 @@ def review_sources(
     disputed = {oid for group in claims.values() if len(group) > 1 for oid in group}
     if not orders:
         flags.add("empty")
+    if owner.intersection(decisions):
+        flags.add("conflict")
     if owner.difference(orders):
         flags.add("manual_gap")
     markets = defaultdict(set)

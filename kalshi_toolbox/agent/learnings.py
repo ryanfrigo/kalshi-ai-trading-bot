@@ -38,9 +38,7 @@ from kalshi_toolbox.agent.submissions import unresolved, validate_claims
 
 from kalshi_toolbox.risk.risk_governor import runtime_file
 from kalshi_toolbox.utils.balances import fixed_count
-from kalshi_toolbox.utils.order_evidence import (
-    direction, identifier, requested_direction, require_primary,
-)
+from kalshi_toolbox.utils.order_evidence import identifier, require_primary
 from kalshi_toolbox.utils.records import RecordError, append_locked, read_records, writer_lock
 from kalshi_toolbox.utils.strict_json import loads
 
@@ -132,7 +130,6 @@ def _journal_groups(rows: list[dict]) -> tuple[dict[str, list[dict]], set[str]]:
         try:
             require_primary(row)
             if (unresolved(row) or not compatible_with_account(row)
-                    or direction(row) != requested_direction(row)
                     or ("client_order_id" in row and requests[identifier(row["client_order_id"])] != 1)
                     or (row.get("order_id") is not None and orders[identifier(row["order_id"])] != 1)):
                 blocked.add(ticker)

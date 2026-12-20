@@ -15,7 +15,7 @@ from kalshi_toolbox.agent.journal import (
 )
 from kalshi_toolbox.agent.order_terms import verify_saved_terms, verify_voided_terms
 from kalshi_toolbox.risk.risk_governor import DispatchState, runtime_file
-from kalshi_toolbox.utils.order_evidence import identifier, requested_direction, require_primary
+from kalshi_toolbox.utils.order_evidence import identifier, require_primary
 from kalshi_toolbox.utils.position_book import checked_ticker
 from kalshi_toolbox.utils.records import (
     RecordError, append_locked, read_records, replace_records, same_records, writer_lock,
@@ -69,14 +69,13 @@ def validate_claims(rows: list[dict], *, allow_open: bool) -> None:
     _ids(rows, "client_order_id")
     for row in rows:
         require_primary(row)
-        ticker = identifier(row.get("ticker"))
-        if not compatible_with_account(row) or row.get("market_ticker", ticker) != ticker:
+        identifier(row.get("ticker"))
+        if not compatible_with_account(row):
             raise SubmissionHold("journal_conflict")
         if "client_order_id" in row:
             identifier(row["client_order_id"])
         if unresolved(row):
             continue
-        requested_direction(row)
         if is_rejection(row):
             if "original_count" in row or "requested_price" in row:
                 raise SubmissionHold("journal_conflict")
