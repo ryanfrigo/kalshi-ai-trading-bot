@@ -1,45 +1,23 @@
-"""Edge-measurement harness — rigorously prove (or disprove) edge vs. the book.
+"""Compare recorded forecasts, prices and outcomes on a selected sample.
 
-This is the repo's headline differentiator. The whole Kalshi/prediction-market
-AI niche claims profitability and *none of it* proves edge against the sharp
-order book out-of-sample. This module does, on settled reality:
-
-  1. ``brier_score`` — mean squared error of my probabilities vs. binary
-     outcomes. Lower = better calibrated. The proper scoring rule.
-  2. ``log_loss``    — log scoring rule; punishes confident wrongness harder.
-  3. ``edge_vs_book``— THE key metric. The price I paid for my side *is* the
-     book's implied probability for that side. ``edge_vs_book`` =
-     realized win-rate − mean implied probability: did my fills beat the price
-     the (sharp) book charged me? Positive = real edge; ~0 = the book was right.
-  4. ``forward_only``— out-of-sample honesty guard. Splits trades into
-     forward-settled (the event resolved strictly AFTER I traded — the only
-     legitimate edge) vs. suspect (resolution at/before the trade → leakage)
-     vs. unknown (can't confirm). Conservative: never silently counts a trade
-     as forward.
-  5. ``edge_report`` — assembles all of the above into one honest verdict that
-     REFUSES to claim edge on thin (n<10) or non-forward data.
-
-Design contract (mirrors ``learnings``/``settle``): every function here is
-PURE — no ``datetime.now``, no file IO. Any "today" date is passed IN by the
-CLI so output stays deterministic and unit-testable. IO + the live fetch live
-only in the CLI layer (``cli.py edge``).
-
-It deliberately reuses, not duplicates, the existing measurement plumbing:
-``learnings.calibration_table`` for the calibration curve, and the
-``realized_edge = win_rate − mean_price`` formula already sketched in
-``learnings.edge_breakdown`` is formalized here as ``edge_vs_book``.
+Time order is necessary for a forward comparison. It does not establish
+out-of-sample validity or profitability. Account reports take normalized
+settlements and verify cash by order before scoring. The pure price comparison
+without settlements is an equal-weight, pre-fee description of supplied rows.
+No account requests, file access or order operations.
 """
 from __future__ import annotations
 
 import math
-from datetime import datetime
+from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
 from kalshi_toolbox.agent.learnings import calibration_table, unassigned_settlements
+from kalshi_toolbox.agent.outcome_review import disputed_outcomes
+from kalshi_toolbox.agent.sample_cash import net_per_contract, sample_cash
 
-# Below this many forward-settled trades, we refuse to assert edge — the sample
-# is too small to distinguish skill from variance. Matches the niche's central
-# failure: claiming edge from a handful of lucky settlements.
+# Minimum descriptive sample. The account check also counts distinct events.
 _MIN_EDGE_N = 10
 
 
@@ -109,7 +87,7 @@ def log_loss(records: List[Dict[str, Any]], eps: float = 1e-15) -> Optional[Dict
 # 3. Edge vs. book — did my fills beat the price the book charged?
 # ---------------------------------------------------------------------------
 
-def _edge_stats(records: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+def _edge_stats(records: List[Dict[str, Any]], *, verified: bool = False) -> Optional[Dict[str, Any]]:
     """Core edge-vs-book stats over settled records carrying a ``price``.
 
     The price I paid for my side is the book's implied probability for that
@@ -117,7 +95,8 @@ def _edge_stats(records: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         realized_winrate = mean(o)
         mean_implied      = mean(price)
         edge_vs_book      = realized_winrate − mean_implied
-        pnl_per_contract  = mean(o − price)   # $1 payout on win, price is cost
+        pnl_per_contract  = verified net dollars / units in an account report
+                            or mean(o − price) for a pre-fee comparison
 
     Returns ``{n, realized_winrate, mean_implied, edge_vs_book,
     pnl_per_contract}`` or ``None`` if nothing is scorable. Pure.
@@ -140,29 +119,16 @@ def _edge_stats(records: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         "realized_winrate": round(realized_winrate, 4),
         "mean_implied": round(mean_implied, 4),
         "edge_vs_book": round(realized_winrate - mean_implied, 4),
-        "pnl_per_contract": round((o_sum - price_sum) / n, 4),
+        "pnl_per_contract": net_per_contract(scorable) if verified else round((o_sum - price_sum) / n, 4),
     }
 
 
 def edge_vs_book(records: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """THE key metric: did my fills beat the book's implied probabilities?
+    """Compare win frequency to entry prices, equally weighting trades before fees."""
+    return _grouped(records, verified=False)
 
-    Returns::
 
-        {
-          "overall":     {n, realized_winrate, mean_implied, edge_vs_book,
-                          pnl_per_contract} | None,
-          "by_category": {label: {...}, ...},
-          "by_side":     {label: {...}, ...},
-        }
-
-    ``overall`` is ``None`` when no settled record carries a price. Per-group
-    tables include only groups with at least one scorable record. Each settled
-    trade's ``price`` (dollars, 0–1) is treated as the book's implied
-    probability for the side I bought — so a positive ``edge_vs_book`` means my
-    side won MORE often than the price the (sharp) book charged me. Pure /
-    deterministic.
-    """
+def _grouped(records: list[dict], *, verified: bool) -> dict:
     settled = _settled(records)
     by_category: Dict[str, Dict[str, Any]] = {}
     by_side: Dict[str, Dict[str, Any]] = {}
@@ -174,16 +140,16 @@ def edge_vs_book(records: List[Dict[str, Any]]) -> Dict[str, Any]:
         side_groups.setdefault(r.get("side") or "unknown", []).append(r)
 
     for label, group in cat_groups.items():
-        stats = _edge_stats(group)
+        stats = _edge_stats(group, verified=verified)
         if stats is not None:
             by_category[label] = stats
     for label, group in side_groups.items():
-        stats = _edge_stats(group)
+        stats = _edge_stats(group, verified=verified)
         if stats is not None:
             by_side[label] = stats
 
     return {
-        "overall": _edge_stats(settled),
+        "overall": _edge_stats(settled, verified=verified),
         "by_category": by_category,
         "by_side": by_side,
     }
@@ -193,16 +159,9 @@ def edge_vs_book(records: List[Dict[str, Any]]) -> Dict[str, Any]:
 # 4. Forward-only split — the out-of-sample honesty guard
 # ---------------------------------------------------------------------------
 
-def _parse_ts(value: Any) -> Optional[datetime]:
-    """Parse an ISO-8601 timestamp into an aware datetime, or None.
-
-    Tolerates the two shapes the journal/settlements actually emit: a trailing
-    ``Z`` (UTC) and an explicit ``+00:00`` offset. Naive timestamps (no offset)
-    are assumed UTC so forward/suspect comparisons stay total-orderable.
-    Returns ``None`` for missing or unparseable values — the caller treats that
-    as 'unknown', never as forward.
-    """
-    if not value or not isinstance(value, str):
+def _parse_ts(value: Any, *, require_zone: bool = False) -> Optional[datetime]:
+    """Only legacy comparisons may assume UTC. Account evidence needs an explicit offset."""
+    if not isinstance(value, str) or len(value) > 50 or (require_zone and "T" not in value):
         return None
     text = value.strip()
     if text.endswith("Z"):
@@ -211,49 +170,33 @@ def _parse_ts(value: Any) -> Optional[datetime]:
         dt = datetime.fromisoformat(text)
     except ValueError:
         return None
-    if dt.tzinfo is None:
-        from datetime import timezone
-        dt = dt.replace(tzinfo=timezone.utc)
+    if dt.utcoffset() is None:
+        return None if require_zone else dt.replace(tzinfo=timezone.utc)
     return dt
 
 
-def _settled_at(rec: Dict[str, Any]) -> Optional[datetime]:
-    """When the market resolved, from the settlement timestamp if attached.
-
-    Reconciliation copies the settlement straight into ``outcome``; depending on
-    upstream shape the resolution time may surface as ``settled_time`` on the
-    outcome or directly on the record. We check both, preferring the outcome.
-    """
-    outcome = rec.get("outcome") or {}
-    return _parse_ts(outcome.get("settled_time")) or _parse_ts(rec.get("settled_time"))
+def _settled_at(rec: dict, *, require_receipt: bool) -> Optional[datetime]:
+    """Account reports cannot borrow a settlement time from a journal note."""
+    outcome = rec.get("outcome")
+    if not isinstance(outcome, dict):
+        return None
+    settled = _parse_ts(outcome.get("settled_time"), require_zone=require_receipt)
+    return settled if require_receipt else settled or _parse_ts(rec.get("settled_time"))
 
 
-def forward_only(records: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
-    """Split SETTLED records into forward / suspect / unknown by resolution time.
+def forward_only(records: List[Dict[str, Any]], *,
+                 require_receipt: bool = False) -> Dict[str, List[Dict[str, Any]]]:
+    """Classify settled records by timestamp order.
 
-    Only legitimate, claimable edge comes from trades whose market resolved
-    *strictly after* I placed them — anything else risks acting on an already-
-    determined (or about-to-resolve) outcome, the exact leakage that inflates
-    every competitor's backtested 'edge'.
-
-      - ``forward``  : settlement time  >  trade ``ts``  (out-of-sample, legit).
-      - ``suspect``  : settlement time  <= trade ``ts`` (resolved at/before the
-                       trade → cannot be a forward prediction).
-      - ``unknown``  : trade ``ts`` or settlement time missing/unparseable —
-                       we CANNOT confirm it was forward, so we refuse to count
-                       it as such.
-
-    Unsettled records (no ``outcome``) are excluded entirely — there is nothing
-    to classify yet. Conservative by construction: a record only lands in
-    ``forward`` when both timestamps parse AND the strict ordering holds. Pure /
-    deterministic. Returns ``{forward, suspect, unknown}``.
+    Resolution following a trade is a timing check only. Missing or ambiguous
+    times are unknown. A resolution at or before the trade is suspect.
     """
     forward: List[Dict[str, Any]] = []
     suspect: List[Dict[str, Any]] = []
     unknown: List[Dict[str, Any]] = []
     for rec in _settled(records):
-        traded_at = _parse_ts(rec.get("ts"))
-        resolved_at = _settled_at(rec)
+        traded_at = _parse_ts(rec.get("ts"), require_zone=require_receipt)
+        resolved_at = _settled_at(rec, require_receipt=require_receipt)
         if traded_at is None or resolved_at is None:
             unknown.append(rec)
         elif resolved_at > traded_at:
@@ -268,13 +211,7 @@ def forward_only(records: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]
 # ---------------------------------------------------------------------------
 
 def _verdict(forward_records: List[Dict[str, Any]]) -> str:
-    """One honest line. Claims edge ONLY on >=10 forward trades that beat book.
-
-    Computed strictly over the FORWARD subset (the only legitimate evidence):
-      - n < 10                         -> "INSUFFICIENT DATA"
-      - n >= 10 and edge_vs_book > 0   -> "BEATING THE BOOK by X.X pts ..."
-      - n >= 10 and edge_vs_book <= 0  -> "NO MEASURED EDGE ..."
-    """
+    """Describe the raw, equally weighted sample before fees and sizing."""
     n = len(forward_records)
     if n < _MIN_EDGE_N:
         return (
@@ -294,7 +231,7 @@ def _verdict(forward_records: List[Dict[str, Any]]) -> str:
         return (
             f"BEATING THE BOOK by {pts:.1f} pts over {stats['n']} forward trades "
             f"(won {stats['realized_winrate']:.0%} vs. {stats['mean_implied']:.0%} "
-            f"implied; ${stats['pnl_per_contract']:+.3f}/contract)"
+            f"implied, before fees and sizing)"
         )
     return (
         f"NO MEASURED EDGE (n={stats['n']} forward trades; won "
@@ -303,49 +240,74 @@ def _verdict(forward_records: List[Dict[str, Any]]) -> str:
     )
 
 
+def _account_verdict(stats: dict | None, cash: dict | None, *, threshold: int) -> str:
+    """Describe this matched sample only. An event count cannot establish independence."""
+    if not stats or not cash or stats["n"] < threshold:
+        return f"INSUFFICIENT DATA (need {threshold} verified forward trades)"
+    if Decimal(cash["net_dollars"]) <= 0:
+        return "NO MEASURED EDGE. The matched sample is flat or negative after fees."
+    if stats["edge_vs_book"] <= 0:
+        return "NO MEASURED EDGE on win rate. The matched sample earned cash after fees."
+    if cash["events"] is None or cash["events"] < threshold:
+        return f"INSUFFICIENT DATA (need {threshold} distinct verified events)"
+    if Decimal(cash["net_without_best_event"]) <= 0:
+        return "CONCENTRATED RESULT. Removing the best event erases the profit after fees."
+    return (
+        f"BEATING THE BOOK in this sample by {stats['edge_vs_book'] * 100:.1f} win-rate points "
+        f"across {cash['events']} events. The matched sample earned ${cash['net_dollars']} "
+        "after fees. This does not establish future performance."
+    )
+
+
 def edge_report(records: List[Dict[str, Any]], date: str, *,
                 settlements: Optional[List[dict]] = None) -> Dict[str, Any]:
-    """Assemble the full edge harness into one honest, deterministic report.
+    """Report raw timing counts and the metrics for the eligible subset.
 
-    ``date`` MUST be passed in (the CLI passes today's ISO date) — this function
-    never calls ``datetime.now`` so its output stays reproducible.
-
-    Brier, log-loss and the headline ``edge_vs_book`` / verdict are all computed
-    over the FORWARD-settled subset only: that is the sole legitimate, out-of-
-    sample evidence of edge. Counts for suspect/unknown are surfaced so the
-    leakage exposure is visible, never hidden. The calibration table is reused
-    verbatim from ``learnings.calibration_table``.
-
-    Account consumers supply normalized settlements. Keep subset metrics
-    visible but withhold the verdict if only part of a settled journal can
-    be linked or a forward outcome lacks the newer position checks.
-
-    Returns::
-
-        {
-          date, n_settled, n_forward, n_suspect, n_unknown,
-          brier, log_loss,                 # over forward subset, {value, n}|None
-          calibration_table: [...],        # over forward subset
-          edge_vs_book: {overall, by_category, by_side},  # over forward subset
-          verdict: "<one honest line>",
-        }
+    With settlements, n_scored excludes any forward outcome that cannot be
+    reconstructed. Win-rate and calibration still weight each forecast once.
+    Each pnl_per_contract field instead divides that group's verified net
+    settlement dollars by its contract quantity. The best-event stress drops
+    all included orders for that event, even across multiple markets.
     """
-    split = forward_only(records)
+    split = forward_only(records, require_receipt=settlements is not None)
     forward = split["forward"]
     coverage = {}
-    verdict = _verdict(forward)
-    if settlements is not None:
+    scored = forward
+    if settlements is None:
+        comparison = edge_vs_book(forward)
+        verdict = _verdict(forward)
+    else:
         missing = unassigned_settlements(records, settlements)
-        unchecked = sum(
-            row["outcome"].get("pnl_source") not in ("allocated_settlement", "position_match")
-            for row in forward
-        )
-        coverage = {"unassigned_settlements": missing, "unverified_outcomes": unchecked}
-        if missing or unchecked:
+        disputed = disputed_outcomes(records, settlements)
+        excluded = {id(records[i]) for i in disputed}
+        scored = [row for row in forward if id(row) not in excluded]
+        unchecked = len(forward) - len(scored)
+        comparison = _grouped(scored, verified=True)
+        cash = sample_cash(scored, settlements)
+        coverage = {
+            "unassigned_settlements": missing,
+            "unverified_outcomes": unchecked,
+            "unverified_excluded": len(disputed) - unchecked,
+            "n_scored": len(scored),
+            "settled_cash": cash,
+        }
+        if disputed:
+            verdict = (
+                "ATTRIBUTION REVIEW REQUIRED. Recheck reported outcomes against original "
+                "settlements. Disputed rows are excluded from all scores."
+            )
+        elif missing:
             verdict = (
                 "ATTRIBUTION REVIEW REQUIRED. Verify unassigned buys and older outcomes. "
                 "The metrics describe only the scored journal sample."
             )
+        elif split["suspect"] or split["unknown"]:
+            verdict = (
+                "TIMING REVIEW REQUIRED. Check excluded trades and resolution times. "
+                "Scores cover only the verified forward sample."
+            )
+        else:
+            verdict = _account_verdict(comparison["overall"], cash, threshold=_MIN_EDGE_N)
     return {
         **coverage,
         "date": date,
@@ -353,9 +315,9 @@ def edge_report(records: List[Dict[str, Any]], date: str, *,
         "n_forward": len(forward),
         "n_suspect": len(split["suspect"]),
         "n_unknown": len(split["unknown"]),
-        "brier": brier_score(forward),
-        "log_loss": log_loss(forward),
-        "calibration_table": calibration_table(forward),
-        "edge_vs_book": edge_vs_book(forward),
+        "brier": brier_score(scored),
+        "log_loss": log_loss(scored),
+        "calibration_table": calibration_table(scored),
+        "edge_vs_book": comparison,
         "verdict": verdict,
     }

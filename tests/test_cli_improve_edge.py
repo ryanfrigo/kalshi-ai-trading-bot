@@ -413,6 +413,11 @@ def test_winning_sample_cannot_hide_an_unassigned_settled_buy(edge):
     tickers = [f"DEMO-{i}" for i in range(11)]
     write_journal([_buy(t) for t in tickers])
     wins = [_raw(t, result="no", revenue=1000) for t in tickers]
+    # The legacy fixture gives every market the same parent event.
+    concentrated = edge(FakeKalshi(wins), as_json=True)
+    assert concentrated["n_forward"] == 11 and concentrated["settled_cash"]["events"] == 1
+    assert "INSUFFICIENT DATA" in concentrated["verdict"]
+    wins = [dict(row, event_ticker=f"EVENT-{i}") for i, row in enumerate(wins)]
     complete = edge(FakeKalshi(wins), as_json=True)
     assert complete["unassigned_settlements"] == complete["unverified_outcomes"] == 0
     assert "BEATING THE BOOK" in complete["verdict"]

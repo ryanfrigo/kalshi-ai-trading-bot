@@ -11,16 +11,19 @@ the output is reproducible and testable. All IO lives in the CLI.
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
 __all__ = ["render_report"]
 
 
 def _money(v: Any) -> str:
-    """Format a float dollar amount with sign, e.g. ``+$3.10`` / ``-$12.40``."""
-    f = float(v)
-    sign = "-" if f < 0 else "+"
-    return f"{sign}${abs(f):,.2f}"
+    """Keep the sign and any significant fractions of a cent in settled cash."""
+    value = Decimal(str(v))
+    sign = "-" if value < 0 else "+"
+    amount = format(value.copy_abs(), ",.6f").rstrip("0")
+    whole, fraction = amount.split(".")
+    return f"{sign}${whole}.{fraction.ljust(2, '0')}"
 
 
 def _pct(v: Any) -> str:
@@ -97,21 +100,43 @@ def _verdict_section(edge: Dict[str, Any]) -> List[str]:
     def _metric(m: Optional[Dict[str, Any]]) -> str:
         return f"{m['value']:.4f} (n={m['n']})" if m else "n/a"
 
+    checked = "n_scored" in edge
+    verification = "Forward outcomes excluded" if checked else "Older forward outcomes to verify"
+    description = (
+        "The scored sample uses verified settlement allocations including fees. "
+        "The event check removes all included markets for the most profitable event. "
+        "Per-order fee splits are estimates. "
+        if checked else "Review missed fills, earlier outcomes and mixed markets separately. "
+    )
+    details = []
+    if checked:
+        details.append(f"| Scored after verification | {edge['n_scored']} |")
+        details.append(f"| Disputed outside forward sample | {edge.get('unverified_excluded', 0)} |")
+        cash = edge.get("settled_cash")
+        if cash:
+            stress = cash["net_without_best_event"]
+            details.extend([
+                f"| Contracts in sample | {cash['units']} |",
+                f"| Distinct events | {cash['events'] if cash['events'] is not None else 'unknown'} |",
+                f"| Net after fees | {_money(cash['net_dollars'])} |",
+                f"| Net without best event | {_money(stress) if stress is not None else 'unknown'} |",
+            ])
+
     return [
         "## Edge verdict (forward-only)",
         "",
         f"> **{edge.get('verdict', 'n/a')}**",
         "",
         "Scores cover journal entries where the recorded resolution followed the trade. "
-        "Review missed fills, earlier outcomes and mixed markets separately. "
-        "A timing check alone cannot establish out-of-sample performance.",
+        f"{description}A timing check alone cannot establish out-of-sample performance.",
         "",
         "| Metric | Value |",
         "|---|---|",
         f"| Settled trades (journal) | {edge.get('n_settled', 0)} |",
         f"| Settled markets with unassigned buys | {edge.get('unassigned_settlements', 'unchecked')} |",
-        f"| Older forward outcomes to verify | {edge.get('unverified_outcomes', 'unchecked')} |",
-        f"| Forward-settled (scorable) | {edge.get('n_forward', 0)} |",
+        f"| {verification} | {edge.get('unverified_outcomes', 'unchecked')} |",
+        f"| Forward by timestamp | {edge.get('n_forward', 0)} |",
+        *details,
         f"| Quarantined (suspect / unknown) | {edge.get('n_suspect', 0)} / {edge.get('n_unknown', 0)} |",
         f"| Brier score | {_metric(edge.get('brier'))} |",
         f"| Log loss | {_metric(edge.get('log_loss'))} |",
