@@ -122,6 +122,16 @@ def _verdict_section(edge: Dict[str, Any]) -> List[str]:
                 f"| Net without best event | {_money(stress) if stress is not None else 'unknown'} |",
             ])
 
+    coverage = edge.get("forecast_coverage")
+    if coverage:
+        details.extend([
+            f"| Valid forecasts | {coverage['valid']} of {coverage['total']} |",
+            f"| Missing forecasts | {coverage['missing']} |",
+            f"| Invalid forecasts | {coverage['invalid']} |",
+            f"| Invalid outcomes | {coverage['invalid_outcomes']} |",
+            f"| Forecasts with an entry price | {coverage['paired']} |",
+        ])
+
     return [
         "## Edge verdict (forward-only)",
         "",
@@ -181,6 +191,11 @@ def _settlements_section(summary: Dict[str, Any]) -> List[str]:
 def _calibration_section(edge: Dict[str, Any]) -> List[str]:
     table = edge.get("calibration_table") or []
     if not table:
+        if edge.get("forecast_coverage", {}).get("total"):
+            return [
+                "## Calibration", "",
+                "_No usable probability and binary result pairs. Check forecast coverage above._", "",
+            ]
         return [
             "## Calibration",
             "",
@@ -191,6 +206,8 @@ def _calibration_section(edge: Dict[str, Any]) -> List[str]:
     lines = [
         "## Calibration (predicted vs. actual)",
         "",
+        "Each usable forecast counts once. The final band includes 100%.",
+        "",
         "| est_prob band | n | Predicted | Actual win rate |",
         "|---|---|---|---|",
     ]
@@ -200,6 +217,22 @@ def _calibration_section(edge: Dict[str, Any]) -> List[str]:
             f"{_pct(b.get('predicted'))} | {_pct(b.get('actual'))} |"
         )
     lines.append("")
+    pair = edge.get("entry_comparison")
+    if pair:
+        lines += [
+            "### Forecast and entry price",
+            "",
+            f"Both rows use the same {pair['n']} {'trade' if pair['n'] == 1 else 'trades'}. "
+            "Lower scores are better. The entry price may reflect a later fill. "
+            "It cannot establish which estimate was available pre-trade. "
+            "Neither score measures profit or accounts for related events.",
+            "",
+            "| Estimate | Brier score | Log loss |",
+            "|---|---|---|",
+            f"| Recorded forecast | {pair['forecast_brier']:.4f} | {pair['forecast_log_loss']:.4f} |",
+            f"| Entry price | {pair['entry_brier']:.4f} | {pair['entry_log_loss']:.4f} |",
+            "",
+        ]
     return lines
 
 

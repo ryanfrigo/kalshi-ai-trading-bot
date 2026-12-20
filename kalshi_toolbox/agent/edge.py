@@ -13,7 +13,14 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
-from kalshi_toolbox.agent.learnings import calibration_table, unassigned_settlements
+from kalshi_toolbox.agent.forecast_scores import (
+    binary_result,
+    brier_score as brier_score,
+    entry_price,
+    forecast_summary,
+    log_loss as log_loss,
+)
+from kalshi_toolbox.agent.learnings import unassigned_settlements
 from kalshi_toolbox.agent.outcome_review import disputed_outcomes
 from kalshi_toolbox.agent.sample_cash import net_per_contract, sample_cash
 
@@ -30,68 +37,11 @@ def _settled(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [r for r in records if r.get("outcome")]
 
 
-def _outcome_o(rec: Dict[str, Any]) -> float:
-    """Binary outcome for MY side: 1.0 if my side won, else 0.0."""
-    return 1.0 if rec["outcome"].get("won") else 0.0
-
-
-# ---------------------------------------------------------------------------
-# 1. Brier score — mean squared error of probability vs. outcome
-# ---------------------------------------------------------------------------
-
-def brier_score(records: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """Mean (p − o)^2 over settled records carrying an ``est_prob``.
-
-    ``p`` = my estimated probability MY side wins; ``o`` = 1.0 if it won else
-    0.0. Lower is better (0 = perfect, 0.25 = a coin-flip 50% guess, 1 = always
-    maximally wrong). Returns ``{value, n}`` or ``None`` when no scorable record
-    exists. Pure / deterministic.
-    """
-    scorable = [r for r in _settled(records) if r.get("est_prob") is not None]
-    n = len(scorable)
-    if n == 0:
-        return None
-    total = 0.0
-    for r in scorable:
-        p = float(r["est_prob"])
-        o = _outcome_o(r)
-        total += (p - o) ** 2
-    return {"value": total / n, "n": n}
-
-
-# ---------------------------------------------------------------------------
-# 2. Log loss — log scoring rule
-# ---------------------------------------------------------------------------
-
-def log_loss(records: List[Dict[str, Any]], eps: float = 1e-15) -> Optional[Dict[str, Any]]:
-    """Mean −[o·ln(p) + (1−o)·ln(1−p)] over settled records with ``est_prob``.
-
-    ``p`` is clipped to ``[eps, 1−eps]`` so a confidently-wrong 0/1 prediction
-    yields a large-but-finite penalty instead of infinity. Lower is better.
-    Returns ``{value, n}`` or ``None`` when no scorable record exists.
-    Pure / deterministic.
-    """
-    scorable = [r for r in _settled(records) if r.get("est_prob") is not None]
-    n = len(scorable)
-    if n == 0:
-        return None
-    total = 0.0
-    for r in scorable:
-        p = min(max(float(r["est_prob"]), eps), 1.0 - eps)
-        o = _outcome_o(r)
-        total += -(o * math.log(p) + (1.0 - o) * math.log(1.0 - p))
-    return {"value": total / n, "n": n}
-
-
-# ---------------------------------------------------------------------------
-# 3. Edge vs. book — did my fills beat the price the book charged?
-# ---------------------------------------------------------------------------
-
 def _edge_stats(records: List[Dict[str, Any]], *, verified: bool = False) -> Optional[Dict[str, Any]]:
     """Core edge-vs-book stats over settled records carrying a ``price``.
 
-    The price I paid for my side is the book's implied probability for that
-    side. So:
+    Treat the recorded entry price as a probability benchmark for the side
+    purchased. It can differ from the quote observed before a decision.
         realized_winrate = mean(o)
         mean_implied      = mean(price)
         edge_vs_book      = realized_winrate − mean_implied
@@ -101,17 +51,12 @@ def _edge_stats(records: List[Dict[str, Any]], *, verified: bool = False) -> Opt
     Returns ``{n, realized_winrate, mean_implied, edge_vs_book,
     pnl_per_contract}`` or ``None`` if nothing is scorable. Pure.
     """
-    scorable = [r for r in _settled(records) if r.get("price") is not None]
+    scorable = [r for r in records if binary_result(r) and entry_price(r) is not None]
     n = len(scorable)
     if n == 0:
         return None
-    o_sum = 0.0
-    price_sum = 0.0
-    for r in scorable:
-        o = _outcome_o(r)
-        price = float(r["price"])
-        o_sum += o
-        price_sum += price
+    o_sum = sum(r["outcome"]["won"] for r in scorable)
+    price_sum = math.fsum(float(r["price"]) for r in scorable)
     realized_winrate = o_sum / n
     mean_implied = price_sum / n
     return {
@@ -135,9 +80,15 @@ def _grouped(records: list[dict], *, verified: bool) -> dict:
 
     cat_groups: Dict[str, List[Dict[str, Any]]] = {}
     side_groups: Dict[str, List[Dict[str, Any]]] = {}
+
+    def label_for(value: object) -> str:
+        if isinstance(value, str) and value.strip() and value.isprintable():
+            return value
+        return "unknown"
+
     for r in settled:
-        cat_groups.setdefault(r.get("category") or "unknown", []).append(r)
-        side_groups.setdefault(r.get("side") or "unknown", []).append(r)
+        cat_groups.setdefault(label_for(r.get("category")), []).append(r)
+        side_groups.setdefault(label_for(r.get("side")), []).append(r)
 
     for label, group in cat_groups.items():
         stats = _edge_stats(group, verified=verified)
@@ -156,7 +107,7 @@ def _grouped(records: list[dict], *, verified: bool) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# 4. Forward-only split — the out-of-sample honesty guard
+# Forward-only split — the out-of-sample honesty guard
 # ---------------------------------------------------------------------------
 
 def _parse_ts(value: Any, *, require_zone: bool = False) -> Optional[datetime]:
@@ -207,10 +158,16 @@ def forward_only(records: List[Dict[str, Any]], *,
 
 
 # ---------------------------------------------------------------------------
-# 5. Edge report — the honest, gated verdict
+# Edge report — the honest, gated verdict
 # ---------------------------------------------------------------------------
 
-def _verdict(forward_records: List[Dict[str, Any]]) -> str:
+_FORECAST_REVIEW = (
+    "FORECAST REVIEW REQUIRED. The matched sample has incomplete forecast or price coverage. "
+    "Cash and win-rate statistics are separate from forecast accuracy."
+)
+
+
+def _verdict(forward_records: List[Dict[str, Any]], *, complete: bool = True) -> str:
     """Describe the raw, equally weighted sample before fees and sizing."""
     n = len(forward_records)
     if n < _MIN_EDGE_N:
@@ -225,9 +182,13 @@ def _verdict(forward_records: List[Dict[str, Any]]) -> str:
             f"INSUFFICIENT DATA (n={n} forward trades but too few carry a "
             f"fill price to measure edge vs. book)"
         )
+    if stats["n"] != n:
+        return "REVIEW REQUIRED. Some forward results or entry prices are missing or invalid."
     edge = stats["edge_vs_book"]
     pts = edge * 100.0
     if edge > 0:
+        if not complete:
+            return _FORECAST_REVIEW
         return (
             f"BEATING THE BOOK by {pts:.1f} pts over {stats['n']} forward trades "
             f"(won {stats['realized_winrate']:.0%} vs. {stats['mean_implied']:.0%} "
@@ -240,7 +201,7 @@ def _verdict(forward_records: List[Dict[str, Any]]) -> str:
     )
 
 
-def _account_verdict(stats: dict | None, cash: dict | None, *, threshold: int) -> str:
+def _account_verdict(stats: dict | None, cash: dict | None, *, threshold: int, complete: bool) -> str:
     """Describe this matched sample only. An event count cannot establish independence."""
     if not stats or not cash or stats["n"] < threshold:
         return f"INSUFFICIENT DATA (need {threshold} verified forward trades)"
@@ -252,6 +213,8 @@ def _account_verdict(stats: dict | None, cash: dict | None, *, threshold: int) -
         return f"INSUFFICIENT DATA (need {threshold} distinct verified events)"
     if Decimal(cash["net_without_best_event"]) <= 0:
         return "CONCENTRATED RESULT. Removing the best event erases the profit after fees."
+    if not complete:
+        return _FORECAST_REVIEW
     return (
         f"BEATING THE BOOK in this sample by {stats['edge_vs_book'] * 100:.1f} win-rate points "
         f"across {cash['events']} events. The matched sample earned ${cash['net_dollars']} "
@@ -268,21 +231,27 @@ def edge_report(records: List[Dict[str, Any]], date: str, *,
     Each pnl_per_contract field instead divides that group's verified net
     settlement dollars by its contract quantity. The best-event stress drops
     all included orders for that event, even across multiple markets.
+    Forecast coverage describes only this eligible sample. Missing predictions
+    never remove a row from verified cash. Paired scores compare the recorded
+    model and entry price on the same rows, once per order.
     """
     split = forward_only(records, require_receipt=settlements is not None)
     forward = split["forward"]
     coverage = {}
     scored = forward
-    if settlements is None:
-        comparison = edge_vs_book(forward)
-        verdict = _verdict(forward)
-    else:
-        missing = unassigned_settlements(records, settlements)
+    disputed = set()
+    if settlements is not None:
         disputed = disputed_outcomes(records, settlements)
         excluded = {id(records[i]) for i in disputed}
         scored = [row for row in forward if id(row) not in excluded]
+    scores = forecast_summary(scored)
+    complete = scores["forecast_coverage"]["paired"] == len(scored)
+    comparison = _grouped(scored, verified=settlements is not None)
+    if settlements is None:
+        verdict = _verdict(forward, complete=complete)
+    else:
+        missing = unassigned_settlements(records, settlements)
         unchecked = len(forward) - len(scored)
-        comparison = _grouped(scored, verified=True)
         cash = sample_cash(scored, settlements)
         coverage = {
             "unassigned_settlements": missing,
@@ -307,7 +276,9 @@ def edge_report(records: List[Dict[str, Any]], date: str, *,
                 "Scores cover only the verified forward sample."
             )
         else:
-            verdict = _account_verdict(comparison["overall"], cash, threshold=_MIN_EDGE_N)
+            verdict = _account_verdict(
+                comparison["overall"], cash, threshold=_MIN_EDGE_N, complete=complete,
+            )
     return {
         **coverage,
         "date": date,
@@ -315,9 +286,7 @@ def edge_report(records: List[Dict[str, Any]], date: str, *,
         "n_forward": len(forward),
         "n_suspect": len(split["suspect"]),
         "n_unknown": len(split["unknown"]),
-        "brier": brier_score(scored),
-        "log_loss": log_loss(scored),
-        "calibration_table": calibration_table(scored),
+        **scores,
         "edge_vs_book": comparison,
         "verdict": verdict,
     }

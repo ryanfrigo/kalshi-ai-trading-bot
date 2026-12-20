@@ -220,3 +220,33 @@ def test_event_stress_removes_two_related_markets_at_once():
     data = report(rows, paid)
     assert data["settled_cash"]["events"] == 10
     assert data["settled_cash"]["net_without_best_event"] == "5.310000"
+
+
+@pytest.mark.parametrize("prediction", [None, "0.4", True, -0.1, 1.1])
+def test_unusable_forecasts_keep_all_verified_cash_and_cannot_earn_a_positive_headline(prediction):
+    for size in (1, 50):
+        rows, paid = example(last=size)
+        original = report(rows, paid)
+        rows[-1]["est_prob"] = prediction
+        data = report(rows, paid)
+        assert data["settled_cash"] == original["settled_cash"]
+        assert data["edge_vs_book"] == original["edge_vs_book"]
+        assert data["n_scored"] == 10
+        assert data["brier"]["n"] == data["entry_comparison"]["n"] == 9
+        assert data["forecast_coverage"]["missing" if prediction is None else "invalid"] == 1
+        assert "BEATING" not in data["verdict"]
+        if size == 1:
+            assert "FORECAST REVIEW" in data["verdict"]
+        else:
+            assert data["settled_cash"]["net_dollars"] == "-14.700000"
+            assert "NO MEASURED EDGE" in data["verdict"]
+
+
+def test_unverified_forecast_never_enters_the_matched_comparison():
+    rows, paid = example(n=11)
+    rows[-1]["outcome"]["won"] = True
+    rows[-1]["est_prob"] = True
+    data = report(rows, paid)
+    assert "ATTRIBUTION REVIEW" in data["verdict"]
+    assert data["forecast_coverage"]["total"] == data["entry_comparison"]["n"] == 10
+    assert data["forecast_coverage"]["invalid"] == 0
