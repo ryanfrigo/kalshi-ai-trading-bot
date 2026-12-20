@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
+from contextlib import aclosing
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import NamedTuple
 
 from kalshi_toolbox.agent.journal import compatible_with_account, is_rejection
 from kalshi_toolbox.agent.order_terms import verify_saved_terms
+from kalshi_toolbox.utils.account_scope import require_primary
 from kalshi_toolbox.utils.balances import (
     exact_amounts,
     fixed_amount,
@@ -24,7 +26,7 @@ from kalshi_toolbox.utils.order_evidence import (
     requested_direction as _legacy,
     require_primary_subaccount as _primary,
 )
-from kalshi_toolbox.utils.pagination import fetch_all_pages, successful_read
+from kalshi_toolbox.utils.pagination import PAGE_LIMIT, iter_pages, successful_read
 from kalshi_toolbox.utils.records import read_records
 
 MESSAGES = {
@@ -247,13 +249,51 @@ def review_sources(
     return result
 
 
+async def _fill_pages(
+    client, path: str, lower: int, upper: int
+) -> tuple[list[dict], dict[str, _Fill]]:
+    """Freeze each row before the next await. Overlap belongs between sources only."""
+
+    async def fetch(limit, cursor):
+        params = {"subaccount": 0, "min_ts": lower, "max_ts": upper, "limit": limit}
+        if cursor:
+            params["cursor"] = cursor
+        return await client._make_authenticated_request("GET", path, params=params)
+
+    rows, seen = [], {}
+    async with aclosing(iter_pages(fetch, "fills")) as stream:
+        async for page in stream:
+            if len(page) > PAGE_LIMIT:
+                raise ValueError("oversized fill page")
+            for raw in page:
+                if not isinstance(raw, dict):
+                    raise ValueError("invalid fill page")
+                row = raw.copy()
+                try:
+                    fid = _identifier(row.get("fill_id"))
+                    execution = _fill(row)
+                except (KeyError, ValueError, TypeError, OSError, ArithmeticError):
+                    raise ValueError("invalid fill evidence") from None
+                if fid in seen:
+                    raise ValueError("repeated fill within source")
+                if (
+                    execution.created is None
+                    or execution.second is None
+                    or not lower <= execution.second <= upper
+                ):
+                    raise ValueError("outside requested window")
+                seen[fid] = execution
+                rows.append(row)
+    return rows, seen
+
+
 async def primary_fills(client, since: str, now: datetime) -> list[dict]:
     """GET one bounded window across live and archived fills. Never return partial pages."""
     day = date.fromisoformat(since)
-    if day.isoformat() != since or now.tzinfo is None:
+    if day.isoformat() != since or now.utcoffset() is None:
         raise ValueError("expected YYYY-MM-DD")
     start = int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp())
-    end = int(now.timestamp()) - 1
+    end = int(now.astimezone(timezone.utc).replace(microsecond=0).timestamp()) - 1
     if not 0 <= start <= end:
         raise ValueError("invalid date range")
 
@@ -261,37 +301,38 @@ async def primary_fills(client, since: str, now: datetime) -> list[dict]:
         response = await client._make_authenticated_request(
             "GET", "/trade-api/v2/historical/cutoff"
         )
-        return _timestamp(response["trades_created_ts"])
+        if not isinstance(response, dict) or not successful_read(response):
+            raise ValueError("archive cutoff unavailable")
+        require_primary(response)
+        return _timestamp(response.get("trades_created_ts"))
 
-    async def pages(path, lower, upper):
-        async def fetch(limit, cursor):
-            params = {"subaccount": 0, "min_ts": lower, "max_ts": upper, "limit": limit}
-            if cursor:
-                params["cursor"] = cursor
-            response = await client._make_authenticated_request("GET", path, params=params)
-            if not isinstance(response.get("cursor"), str):
-                raise ValueError("incomplete cursor")
-            return response
-
-        rows = await fetch_all_pages(fetch, "fills")
-        for row in rows:
-            _primary(row)
-            if not lower <= _timestamp(row["created_time"]).timestamp() < upper + 1:
-                raise ValueError("outside requested window")
-        return rows
-
+    # https://docs.kalshi.com/api-reference/historical/get-historical-cutoff-timestamps
+    # A fill can appear on both endpoints. Require the source responsible
+    # for the exact instant. A matching copy on the other side is allowed.
     boundary = await cutoff()
-    split = int(boundary.timestamp())
-    rows = []
-    # The cutoff can have subsecond precision. Overlap at the boundary and
-    # deduplicate by fill_id in review_sources. All exchange shards are included.
+    split = int(boundary.replace(microsecond=0).timestamp())
+    archived, history = [], {}
+    current, recent = [], {}
     if start <= split:
-        rows.extend(await pages("/trade-api/v2/historical/fills", start, min(end, split + 1)))
+        archived, history = await _fill_pages(
+            client, "/trade-api/v2/historical/fills", start, min(end, split + 1)
+        )
     if end >= split:
-        rows.extend(await pages("/trade-api/v2/portfolio/fills", max(start, split - 1), end))
+        current, recent = await _fill_pages(
+            client, "/trade-api/v2/portfolio/fills", max(start, split - 1), end
+        )
     if await cutoff() != boundary:
         raise ValueError("archive cutoff changed")
-    return rows
+    for fid in history.keys() & recent.keys():
+        if history[fid] != recent[fid]:
+            raise ValueError("conflicting archived fill")
+    for fid, execution in (history | recent).items():
+        if execution.created is None:
+            raise ValueError("missing execution time")
+        if fid not in (history if execution.created < boundary else recent):
+            raise ValueError("fill missing from required source")
+    # Preserve the original copies for review_sources to count each fill once.
+    return archived + current
 
 
 async def account_fills(since: str) -> list[dict]:
