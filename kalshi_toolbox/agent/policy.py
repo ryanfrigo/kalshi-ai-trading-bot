@@ -29,10 +29,9 @@ import json
 import math
 from typing import Any, Dict, List, Optional
 
-from kalshi_toolbox.agent.journal import is_pending
 from kalshi_toolbox.agent.learnings import reconcile_outcomes
+from kalshi_toolbox.agent.outcome_review import merge_settlement_records as merge_settlement_records
 from kalshi_toolbox.agent.policy_history import evidence_valid
-from kalshi_toolbox.agent.settle import settlement_to_record
 
 from kalshi_toolbox.risk.risk_governor import runtime_file
 from kalshi_toolbox.utils.records import (
@@ -314,41 +313,15 @@ def diff_policy(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
 # 4. build_settled_records — compose the settled corpus the policy learns from
 # ---------------------------------------------------------------------------
 
-def merge_settlement_records(
-    reconciled: List[Dict[str, Any]],
-    settlements: List[Dict[str, Any]],
-) -> List[Dict[str, Any]]:
-    """Union an ALREADY-reconciled journal with settlement-derived records.
-
-    A ticker with a reconciled journal outcome is NOT re-added from settlements,
-    so nothing is double-counted. Callers that have already reconciled (e.g.
-    ``cli improve``, which reconciles once for the journal write-back) pass their
-    reconciled list here to avoid reconciling twice. PURE.
-    """
-    # Unattributed, voided and pending orders cannot hide a settlement. Use
-    # its dollars once, without assigning the operator's method or prediction.
-    journaled = {r.get("ticker") for r in reconciled if r.get("outcome") and not is_pending(r)}
-    extra: List[Dict[str, Any]] = []
-    for s in settlements:
-        rec = settlement_to_record(s)
-        if rec and rec.get("ticker") not in journaled:
-            extra.append(rec)
-            journaled.add(rec.get("ticker"))
-    return reconciled + extra
-
-
 def build_settled_records(
     journal_records: List[Dict[str, Any]],
     settlements: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
     """Union the two ground-truth sources into one settled-records list.
 
-    The reconciled journal is authoritative for tickers I actually journaled (it
-    carries my ``est_prob`` and my ``category``, so it feeds both blocks and
-    calibration/haircuts). Authoritative settlements fill in every *other* market
-    I held — real outcomes with a derived series category, feeding blocks and
-    side-warnings. Delegates to already-tested pure functions; ``settlements``
-    must be in ``settlement_pnl`` (normalized) shape.
+    Count a forecast only when its saved allocation can be reproduced.
+    Other confirmed positions still contribute their account-level cash flow
+    once, without a journal label. Supply normalized settlement_pnl records.
     """
     reconciled, _ = reconcile_outcomes(journal_records, settlements)
     return merge_settlement_records(reconciled, settlements)

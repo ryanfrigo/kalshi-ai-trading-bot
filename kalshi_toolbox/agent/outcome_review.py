@@ -3,8 +3,8 @@
 from collections import Counter
 
 from kalshi_toolbox.agent.learnings import reconcile_outcomes, unassigned_settlements
-from kalshi_toolbox.agent.policy import merge_settlement_records
 from kalshi_toolbox.agent.policy_history import evidence_for, evidence_missing
+from kalshi_toolbox.agent.settle import settlement_to_record
 
 
 def disputed_outcomes(rows: list[dict], settlements: list[dict]) -> set[int]:
@@ -35,6 +35,33 @@ def disputed_outcomes(rows: list[dict], settlements: list[dict]) -> set[int]:
     return disputed
 
 
+def reviewed_predictions(rows: list[dict], settlements: list[dict]) -> list[dict]:
+    """Withhold all labels for a disputed market without changing saved evidence."""
+    if not any(row.get("outcome") is not None for row in rows):
+        return rows
+    disputed = {rows[i]["ticker"] for i in disputed_outcomes(rows, settlements)}
+    if not disputed:
+        return rows
+    return [dict(row, outcome=None) if row["ticker"] in disputed else row for row in rows]
+
+
+def _account_records(reviewed: list[dict], settlements: list[dict]) -> list[dict]:
+    """Count each remaining account position once without attaching a forecast."""
+    journaled = {row.get("ticker") for row in reviewed if row.get("outcome")}
+    extra = []
+    for settlement in settlements:
+        row = settlement_to_record(settlement)
+        if row and row.get("ticker") not in journaled:
+            extra.append(row)
+            journaled.add(row.get("ticker"))
+    return reviewed + extra
+
+
+def merge_settlement_records(reconciled: list[dict], settlements: list[dict]) -> list[dict]:
+    """Keep a position's cash once even if a disputed prediction loses its label."""
+    return _account_records(reviewed_predictions(reconciled, settlements), settlements)
+
+
 def history_matches(rows: list[dict], settlements: list[dict], policy: dict) -> bool:
     """Validate payouts, earlier evidence and legacy coverage floors.
 
@@ -49,7 +76,7 @@ def history_matches(rows: list[dict], settlements: list[dict], policy: dict) -> 
     settled = [row for row in rows if row.get("outcome")]
     if len(settled) < meta.get("journal_settled_n", 0):
         return False
-    corpus = merge_settlement_records(rows, settlements)
+    corpus = _account_records(rows, settlements)
     if sum(1 for row in corpus if row.get("outcome")) < meta.get("settled_n", 0):
         return False
     methods = Counter(row.get("method") for row in settled if row.get("method"))
