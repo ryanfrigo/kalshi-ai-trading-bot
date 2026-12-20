@@ -7,8 +7,10 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from kalshi_toolbox.agent.journal import DEFAULT_JOURNAL_PATH
+from kalshi_toolbox.agent.outcome_review import history_matches
 from kalshi_toolbox.agent.policy import load_policy, policy_is_well_formed
 from kalshi_toolbox.agent.receipt_check import REVIEW as RECEIPT_REVIEW, check_database
+from kalshi_toolbox.agent.settle import load_settlements
 from kalshi_toolbox.agent.submissions import read_submission_rows, unresolved, validate_claims
 from kalshi_toolbox.risk.risk_governor import RiskGovernor, evaluate_risk, roll_state, runtime_file
 from kalshi_toolbox.utils.balances import (
@@ -35,7 +37,7 @@ REVIEW = {
     "pending": "Unknown order outcomes need reconciliation. Check the exchange before retrying.",
     **RECEIPT_REVIEW,
     "daily": "Review pending or incomplete daily order receipts against exchange records.",
-    "history": "Check journal coverage and saved policy. Review shared activity by order ID with attribution.",
+    "history": "Check journal coverage, settlements and saved policy inputs. Review order IDs with attribution.",
     "runtime": "Local state is unreadable. Verify the runtime directory and file permissions.",
 }
 
@@ -79,7 +81,7 @@ def _history_checks(today: date, holdings: dict[str, Decimal] | None) -> list[st
         if not 0 <= (today - generated).days <= 7:
             issues.append("policy")
     except (TypeError, KeyError, ValueError):
-        meta = {}
+        policy = {}
         issues.append("policy")
 
     try:
@@ -87,7 +89,6 @@ def _history_checks(today: date, holdings: dict[str, Decimal] | None) -> list[st
         if not path.is_file():
             raise ValueError
         recorded = defaultdict(Decimal)
-        settled = 0
         rows = read_submission_rows(path)
         if any(map(unresolved, rows)):
             issues.append("pending")
@@ -103,19 +104,20 @@ def _history_checks(today: date, holdings: dict[str, Decimal] | None) -> list[st
             if row.get("outcome") is not None:
                 if not isinstance(row["outcome"], dict) or not row["outcome"]:
                     raise ValueError
-                if row["action"] == "buy":
-                    settled += 1
                 continue
             recorded[row["ticker"]] += side * direction * size
         # Unfilled orders, manual trades and partial closes can all explain
         # differences. Only flag them. Never infer fills or rewrite the journal.
         net = {k: v for k, v in recorded.items() if v}
-        if (holdings is not None and holdings != net) or settled < int(
-            meta.get("journal_settled_n", 0)
-        ):
-            issues.append("history")
     except (OSError, KeyError, TypeError, ValueError, ArithmeticError):
-        issues.append("journal")
+        return issues + ["journal"]
+
+    try:
+        matches = history_matches(rows, load_settlements(strict=True), policy)
+    except (OSError, KeyError, TypeError, ValueError, ArithmeticError):
+        matches = False
+    if not matches or (holdings is not None and holdings != net):
+        issues.append("history")
     return issues
 
 
