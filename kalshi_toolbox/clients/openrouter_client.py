@@ -8,19 +8,19 @@ import asyncio
 import json
 import math
 import re
-import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from json_repair import repair_json
-from openai import AsyncOpenAI
+from openai import APIStatusError, AsyncOpenAI
 
 from kalshi_toolbox.clients.llm_types import TradingDecision, DailyUsageTracker
-from kalshi_toolbox.clients.budget import DailyBudget, Reservation, serialized
+from kalshi_toolbox.clients.budget import DailyBudget, Reservation, add_cost, serialized
 from kalshi_toolbox.clients.usage_record import amount
 from kalshi_toolbox.config.settings import settings
-from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin, log_error_with_context
+from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin
+from kalshi_toolbox.utils.strict_json import loads
 
 
 # ---------------------------------------------------------------------------
@@ -28,7 +28,7 @@ from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin, log_error_wit
 # ---------------------------------------------------------------------------
 
 class _BudgetExhausted(Exception):
-    """Raised mid-call when the daily AI budget is spent; no further request may be made."""
+    """Stop additional attempts when spend is uncertain or a request is disallowed."""
 
 
 MODEL_PRICING: Dict[str, Dict[str, float]] = {
@@ -151,6 +151,8 @@ class OpenRouterClient(DailyBudget, TradingLoggerMixin):
         # Aggregate cost tracking
         self.total_cost: float = 0.0
         self.request_count: int = 0
+        self.reported_charges = 0
+        self.estimated_charges = 0
 
         # Daily usage tracker (same pattern as XAIClient)
         self._usage_lock = asyncio.Lock()
@@ -159,14 +161,7 @@ class OpenRouterClient(DailyBudget, TradingLoggerMixin):
         self._db_cost_tasks: set = set()
         self.daily_tracker: DailyUsageTracker = self._load_daily_tracker()
 
-        self.logger.info(
-            "OpenRouter client initialized",
-            default_model=self.default_model,
-            available_models=list(MODEL_PRICING.keys()),
-            daily_limit=self.daily_tracker.daily_limit,
-            today_cost=self.daily_tracker.total_cost,
-            today_requests=self.daily_tracker.request_count,
-        )
+        self.logger.info("OpenRouter client initialized")
 
     # ------------------------------------------------------------------
     # Mirror gateway charges to the database once
@@ -187,8 +182,8 @@ class OpenRouterClient(DailyBudget, TradingLoggerMixin):
             )
             self._db_cost_tasks.add(task)
             task.add_done_callback(self._db_cost_tasks.discard)
-        except Exception as exc:
-            self.logger.error(f"Failed to schedule DB cost update: {exc}")
+        except Exception:
+            self.logger.error("Could not schedule DB cost update.")
 
     async def _flush_db_costs(self) -> None:
         """Wait for pending DB spend writes, so a short job's last cost is not lost
@@ -201,8 +196,8 @@ class OpenRouterClient(DailyBudget, TradingLoggerMixin):
     async def _upsert_db_cost(self, cost: float) -> None:
         try:
             await self.db_manager.upsert_daily_cost(cost)
-        except Exception as exc:
-            self.logger.error(f"Failed to record daily cost in DB: {exc}")
+        except Exception:
+            self.logger.error("Could not record daily cost in DB.")
 
     def _calculate_cost(
         self, model: str, input_tokens: int, output_tokens: int
@@ -231,27 +226,38 @@ class OpenRouterClient(DailyBudget, TradingLoggerMixin):
         """Token counts for a reply that reached the API. Falls back to the
         estimate (with a WARNING) when usage is absent or reports zero tokens."""
         usage = getattr(response, "usage", None)
-        input_tokens = getattr(usage, "prompt_tokens", 0) or 0
-        output_tokens = getattr(usage, "completion_tokens", 0) or 0
+        input_tokens = getattr(usage, "prompt_tokens", 0)
+        output_tokens = getattr(usage, "completion_tokens", 0)
+        if any(
+            type(n) is not int or not 0 <= n <= 2**63 - 1 for n in (input_tokens, output_tokens)
+        ):
+            raise ValueError("Invalid usage counts")
         if input_tokens or output_tokens:
             return input_tokens, output_tokens
         input_tokens, output_tokens = self._estimate_billed_tokens(messages, max_tokens)
-        self.logger.warning(
-            "OpenRouter reply had no usage data -- recording estimated cost",
-            model=model,
-            est_input_tokens=input_tokens,
-            est_output_tokens=output_tokens,
-        )
+        self.logger.warning("OpenRouter reply had no usage data -- recording estimated cost")
         return input_tokens, output_tokens
 
+    def _charge(self, model: str, response: Any, input_tokens: int, output_tokens: int) -> float:
+        """Use the account charge when present, including an explicit zero."""
+        usage = getattr(response, "usage", None)
+        if hasattr(usage, "cost"):
+            charge = usage.cost
+            if not amount(charge):
+                raise ValueError("Invalid provider charge")
+            self.reported_charges += 1
+            return float(charge)
+        self.estimated_charges += 1
+        return self._calculate_cost(model, input_tokens, output_tokens)
+
     async def _record_spend(
-        self, model: str, input_tokens: int, output_tokens: int, cost: float
+        self, model: str, input_tokens: int, output_tokens: int, cost: float, *, hold: Reservation | None = None
     ) -> None:
         """Book a cost against the model, client and daily trackers."""
         self._track_model_cost(model, input_tokens, output_tokens, cost)
-        self.total_cost += cost
+        self.total_cost = add_cost(self.total_cost, cost)
         self.request_count += 1
-        self._update_daily_cost(cost)
+        self._update_daily_cost(cost, hold=hold)
         await self._flush_db_costs()
 
     def _track_model_cost(
@@ -265,7 +271,7 @@ class OpenRouterClient(DailyBudget, TradingLoggerMixin):
 
         tracker.input_tokens += input_tokens
         tracker.output_tokens += output_tokens
-        tracker.total_cost += cost
+        tracker.total_cost = add_cost(tracker.total_cost, cost)
         tracker.request_count += 1
         tracker.last_used = datetime.now()
 
@@ -274,33 +280,41 @@ class OpenRouterClient(DailyBudget, TradingLoggerMixin):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _is_rate_limit_error(exc: Exception) -> bool:
-        error_str = str(exc).lower()
-        return any(
-            indicator in error_str
-            for indicator in ["rate limit", "429", "too many requests", "quota"]
-        )
-
-    @staticmethod
-    def _is_retryable_error(exc: Exception) -> bool:
-        error_str = str(exc).lower()
-        return any(
-            indicator in error_str
-            for indicator in [
-                "rate limit",
-                "429",
-                "too many requests",
-                "timeout",
-                "timed out",
-                "quota",
-                "502",
-                "503",
-                "504",
-                "server error",
-                "internal error",
-                "overloaded",
-            ]
-        )
+    def _rejection(exc: Exception) -> int | None:
+        """Allow only explicit pre-generation rejections without billing evidence."""
+        if not isinstance(exc, APIStatusError) or exc.status_code not in (
+            400,
+            401,
+            402,
+            403,
+            429,
+            503,
+        ):
+            return None
+        if "x-generation-id" in exc.response.headers:
+            return None
+        try:
+            body = loads(exc.response.content)
+        except (ValueError, RuntimeError, RecursionError):
+            return None
+        if not isinstance(body, dict) or not isinstance(body.get("error"), dict):
+            return None
+        code = body["error"].get("code")
+        if type(code) is not int or code != exc.status_code:
+            return None
+        # The SDK can unwrap a nested error. Check both representations, including metadata.
+        stack = [body, exc.body]
+        while stack:
+            obj = stack.pop()
+            if isinstance(obj, dict):
+                if obj.keys() & {"usage", "cost", "choices", "id", "generation_id"}:
+                    return None
+                if "code" in obj and obj["code"] != code:
+                    return None
+                stack.extend(obj.values())
+            elif isinstance(obj, list):
+                stack.extend(obj)
+        return code
 
     def _backoff_delay(self, attempt: int) -> float:
         """Compute exponential backoff delay for *attempt* (0-based)."""
@@ -333,101 +347,103 @@ class OpenRouterClient(DailyBudget, TradingLoggerMixin):
         model: str,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
-    ) -> Tuple[str, float, int, int]:
-        """
-        Make a completion request to a single model with retries.
-
-        Returns:
-            (response_text, cost, input_tokens, output_tokens)
-
-        Raises:
-            Exception -- if all retries are exhausted for this model.
-        """
-        temperature = temperature if temperature is not None else self.temperature
+    ) -> Tuple[Optional[str], float, int, int]:
+        """Return None for an interrupted generation with a known charge."""
         max_tokens = max_tokens or self.max_tokens
-        last_exc: Optional[Exception] = None
+        response = await self.client.chat.completions.create(
+            model=model,
+            messages=messages,
+            temperature=temperature if temperature is not None else self.temperature,
+            max_tokens=max_tokens,
+        )
+        token_in, token_out = self._billed_usage(model, response, messages, max_tokens)
+        choices = getattr(response, "choices", None) or []
+        choice = choices[0] if choices else None
+        message = getattr(choice, "message", None)
+        # A successful HTTP status can still carry a provider error. Do not
+        # trade on a partial answer or send its prompt to a fallback model.
+        interrupted = (
+            getattr(response, "error", None) is not None
+            or getattr(choice, "error", None) is not None
+            or getattr(choice, "finish_reason", None) not in (None, "stop")
+            or getattr(message, "refusal", None) is not None
+            or len(choices) > 1
+        )
+        if interrupted and not hasattr(getattr(response, "usage", None), "cost"):
+            raise ValueError("Unconfirmed generation cost")
+        charge = self._charge(model, response, token_in, token_out)
+        if interrupted:
+            return None, charge, token_in, token_out
+        content = getattr(message, "content", None)
+        return content if isinstance(content, str) else "", charge, token_in, token_out
 
+    async def _billed_request(
+        self,
+        messages: List[Dict[str, str]],
+        model: str,
+        temperature: Optional[float],
+        max_tokens: Optional[int],
+    ) -> Tuple[str, float, int, int]:
+        """Reserve before each dispatch. Ambiguous failures stop every fallback."""
         for attempt in range(self.MAX_RETRIES_PER_MODEL):
-            # The caller checked the budget before attempt 0; recheck every retry.
-            if attempt > 0 and not await self._check_daily_limits():
-                raise _BudgetExhausted()
+            if attempt and not await self._check_daily_limits():
+                raise _BudgetExhausted
+            hold = self._reserve_request()
+            if hold is None:
+                raise _BudgetExhausted
+            prior_reported = self.reported_charges
             try:
-                start = time.time()
-
-                response = await self.client.chat.completions.create(
-                    model=model,
+                result = await self._request_single_model(
                     messages=messages,
+                    model=model,
                     temperature=temperature,
                     max_tokens=max_tokens,
                 )
-
-                elapsed = time.time() - start
-
-                # Validate response
-                if (
-                    not response.choices
-                    or not response.choices[0].message
-                    or not response.choices[0].message.content
-                ):
-                    # The call reached the API and may have been billed.
-                    bad_in, bad_out = self._billed_usage(model, response, messages, max_tokens)
-                    await self._record_spend(
-                        model, bad_in, bad_out, self._calculate_cost(model, bad_in, bad_out)
-                    )
-                    raise ValueError(
-                        f"Empty response from {model} on attempt {attempt + 1}"
-                    )
-
-                content = response.choices[0].message.content
-
-                # Token usage
-                input_tokens, output_tokens = self._billed_usage(
-                    model, response, messages, max_tokens
-                )
-                cost = self._calculate_cost(model, input_tokens, output_tokens)
-
-                self.logger.debug(
-                    "OpenRouter completion succeeded",
-                    model=model,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    cost=round(cost, 6),
-                    processing_time=round(elapsed, 2),
-                    attempt=attempt + 1,
-                )
-
-                return content, cost, input_tokens, output_tokens
-
             except Exception as exc:
-                last_exc = exc
-
-                # Track the error on the model
-                tracker = self.model_costs.get(model)
-                if tracker:
-                    tracker.error_count += 1
-
-                is_retryable = self._is_retryable_error(exc)
-
-                self.logger.warning(
-                    "OpenRouter request failed",
-                    model=model,
-                    attempt=attempt + 1,
-                    max_retries=self.MAX_RETRIES_PER_MODEL,
-                    retryable=is_retryable,
-                    error=str(exc),
-                )
-
-                if is_retryable and attempt < self.MAX_RETRIES_PER_MODEL - 1:
-                    delay = self._backoff_delay(attempt)
-                    if self._is_rate_limit_error(exc):
-                        delay *= 2  # Extra patience for rate limits
-                    await asyncio.sleep(delay)
-                elif not is_retryable:
-                    # Non-retryable error -- bail immediately
-                    break
-
-        # All retries exhausted for this model
-        raise last_exc  # type: ignore[misc]
+                if model in self.model_costs:
+                    self.model_costs[model].error_count += 1
+                status = self._rejection(exc)
+                if status is None or not self._release_rejected(hold):
+                    self._budget_write_failed = True
+                    self.daily_tracker.is_exhausted = True
+                    self.logger.error("Unconfirmed AI charge. Reconcile billing before resuming.")
+                    raise _BudgetExhausted from None
+                if status in (401, 402, 403):
+                    self.logger.warning(
+                        "Provider access or credit restriction. No fallback attempted."
+                    )
+                    raise _BudgetExhausted from None
+                if status == 400:
+                    raise ValueError("Model rejected request") from None
+                retry_after = exc.response.headers.get("retry-after")
+                seconds = self._backoff_delay(attempt) * (2 if status == 429 else 1)
+                if retry_after is not None:
+                    if (
+                        not retry_after.isascii()
+                        or not retry_after.isdigit()
+                        or len(retry_after) > 3
+                    ):
+                        raise _BudgetExhausted from None
+                    seconds = max(seconds, int(retry_after))
+                    if seconds > self.MAX_BACKOFF or attempt + 1 == self.MAX_RETRIES_PER_MODEL:
+                        raise _BudgetExhausted from None
+                if attempt + 1 < self.MAX_RETRIES_PER_MODEL:
+                    await asyncio.sleep(seconds)
+                continue
+            content, cost, token_in, token_out = result
+            # The provider can bill an empty or unparsable response.
+            await self._record_spend(model, token_in, token_out, cost, hold=hold)
+            if self._budget_write_failed:
+                raise _BudgetExhausted
+            await self._log_query(token_in + token_out, cost, self.reported_charges > prior_reported)
+            if not content:
+                if model in self.model_costs:
+                    self.model_costs[model].error_count += 1
+                if content is None:
+                    raise _BudgetExhausted
+                raise ValueError("Empty model response")
+            return content, cost, token_in, token_out
+        raise ValueError("Provider rejected each attempt")
 
     # ------------------------------------------------------------------
     # Public API: get_completion
@@ -461,43 +477,22 @@ class OpenRouterClient(DailyBudget, TradingLoggerMixin):
             if idx > 0 and not await self._check_daily_limits():
                 return None
             try:
-                content, cost, input_tok, output_tok = await self._request_single_model(
+                content, *_ = await self._billed_request(
                     messages=messages,
                     model=candidate_model,
                     temperature=temperature,
                     max_tokens=max_tokens,
                 )
 
-                # Update tracking
-                await self._record_spend(candidate_model, input_tok, output_tok, cost)
-
-                # Log query if db_manager is available
-                await self._log_query(
-                    strategy=strategy,
-                    query_type=query_type,
-                    prompt=prompt,
-                    response=content,
-                    market_id=market_id,
-                    tokens_used=input_tok + output_tok,
-                    cost_usd=cost,
-                )
-
                 return content
 
             except _BudgetExhausted:
                 return None
-            except Exception as exc:
-                self.logger.warning(
-                    "Model failed, trying next in fallback chain",
-                    failed_model=candidate_model,
-                    error=str(exc),
-                )
+            except Exception:
+                self.logger.warning("Model failed, trying next in fallback chain")
                 continue
 
-        self.logger.error(
-            "All OpenRouter models failed for get_completion",
-            models_tried=fallback_chain,
-        )
+        self.logger.error("All OpenRouter models failed for get_completion")
         return None
 
     # ------------------------------------------------------------------
@@ -530,52 +525,27 @@ class OpenRouterClient(DailyBudget, TradingLoggerMixin):
             if idx > 0 and not await self._check_daily_limits():
                 return None
             try:
-                content, cost, input_tok, output_tok = await self._request_single_model(
+                content, *_ = await self._billed_request(
                     messages=messages,
                     model=candidate_model,
                     temperature=0.1,  # Low temperature for structured output
                     max_tokens=4000,
                 )
 
-                # Update tracking
-                await self._record_spend(candidate_model, input_tok, output_tok, cost)
-
                 decision = self._parse_trading_decision(content)
 
                 if decision is not None:
-                    # Log the successful query
-                    await self._log_query(
-                        strategy="openrouter",
-                        query_type="trading_decision",
-                        prompt=prompt,
-                        response=content,
-                        tokens_used=input_tok + output_tok,
-                        cost_usd=cost,
-                        confidence_extracted=decision.confidence,
-                        decision_extracted=decision.action,
-                    )
                     return decision
 
-                self.logger.warning(
-                    "Failed to parse trading decision from model response",
-                    model=candidate_model,
-                    response_preview=content[:200] if content else "EMPTY",
-                )
+                self.logger.warning("Failed to parse trading decision from model response")
 
             except _BudgetExhausted:
                 return None
-            except Exception as exc:
-                self.logger.warning(
-                    "Model failed for trading decision, trying fallback",
-                    failed_model=candidate_model,
-                    error=str(exc),
-                )
+            except Exception:
+                self.logger.warning("Model failed for trading decision, trying fallback")
                 continue
 
-        self.logger.error(
-            "All OpenRouter models failed for get_trading_decision",
-            models_tried=fallback_chain,
-        )
+        self.logger.error("All OpenRouter models failed for get_trading_decision")
         return None
 
     # ------------------------------------------------------------------
@@ -658,10 +628,7 @@ If you do not recommend trading, use action "SKIP":
                 if json_match:
                     json_str = json_match.group(0)
                 else:
-                    self.logger.warning(
-                        "No JSON found in trading decision response",
-                        response_preview=response_text[:300],
-                    )
+                    self.logger.warning("No JSON found in trading decision response")
                     return None
 
             # Attempt standard parse first, then repair
@@ -687,18 +654,18 @@ If you do not recommend trading, use action "SKIP":
             side = str(data.get("side", "YES")).strip().lower()
             confidence = float(data.get("confidence", 0.5))
             if not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0:
-                self.logger.warning("Rejecting decision: confidence out of range", confidence=confidence)
+                self.logger.warning("Rejecting decision: confidence out of range")
                 return None
 
             raw_price = data.get("limit_price")
             limit_price = None
             if action in ("BUY", "SELL"):
                 if side not in ("yes", "no"):
-                    self.logger.warning("Rejecting decision: invalid side", side=side)
+                    self.logger.warning("Rejecting decision: invalid side")
                     return None
                 price = float(raw_price) if raw_price is not None else float("nan")
                 if not math.isfinite(price) or not 1 <= price <= 99:
-                    self.logger.warning("Rejecting decision: invalid limit_price", limit_price=raw_price)
+                    self.logger.warning("Rejecting decision: invalid limit_price")
                     return None
                 limit_price = int(price)
             elif raw_price is not None:
@@ -717,50 +684,35 @@ If you do not recommend trading, use action "SKIP":
                 reasoning=reasoning,
             )
 
-        except Exception as exc:
-            self.logger.error(
-                f"Error parsing trading decision: {exc}",
-                response_preview=response_text[:500] if response_text else "EMPTY",
-            )
+        except Exception:
+            self.logger.error("Error parsing trading decision")
             return None
 
     # ------------------------------------------------------------------
     # Query logging
     # ------------------------------------------------------------------
 
-    async def _log_query(
-        self,
-        strategy: str,
-        query_type: str,
-        prompt: str,
-        response: str,
-        market_id: Optional[str] = None,
-        tokens_used: Optional[int] = None,
-        cost_usd: Optional[float] = None,
-        confidence_extracted: Optional[float] = None,
-        decision_extracted: Optional[str] = None,
-    ) -> None:
-        """Persist a query record if a database manager is available."""
+    async def _log_query(self, tokens: int, cost_usd: float, reported: bool) -> None:
+        """Store only fixed categories and usage. No user or model text in diagnostics."""
         if not self.db_manager:
             return
         try:
             from kalshi_toolbox.utils.database import LLMQuery
 
-            llm_query = LLMQuery(
-                timestamp=datetime.now(),
-                strategy=strategy,
-                query_type=query_type,
-                market_id=market_id,
-                prompt=prompt[:2000],
-                response=response[:5000],
-                tokens_used=tokens_used,
-                cost_usd=cost_usd,
-                confidence_extracted=confidence_extracted,
-                decision_extracted=decision_extracted,
+            await self.db_manager.log_llm_query(
+                LLMQuery(
+                    timestamp=datetime.now(),
+                    strategy="unassigned",
+                    query_type="reported_charge" if reported else "estimated_charge",
+                    market_id=None,
+                    prompt="[withheld]",
+                    response="[withheld]",
+                    tokens_used=tokens,
+                    cost_usd=cost_usd,
+                )
             )
-            asyncio.create_task(self.db_manager.log_llm_query(llm_query))
-        except Exception as exc:
-            self.logger.error(f"Failed to log LLM query: {exc}")
+        except Exception:
+            self.logger.error("The optional AI usage log could not be written.")
 
     # ------------------------------------------------------------------
     # Diagnostics
@@ -785,6 +737,8 @@ If you do not recommend trading, use action "SKIP":
             "daily_cost": round(self.daily_tracker.total_cost, 6),
             "daily_limit": self.daily_tracker.daily_limit,
             "daily_exhausted": self.daily_tracker.is_exhausted,
+            "reported_charges": getattr(self, "reported_charges", 0),
+            "estimated_charges": getattr(self, "estimated_charges", 0),
             "per_model": per_model,
         }
 
@@ -799,8 +753,4 @@ If you do not recommend trading, use action "SKIP":
             await self.client.close()
         except Exception:
             pass
-        self.logger.info(
-            "OpenRouter client closed",
-            total_cost=round(self.total_cost, 6),
-            total_requests=self.request_count,
-        )
+        self.logger.info("OpenRouter client closed")

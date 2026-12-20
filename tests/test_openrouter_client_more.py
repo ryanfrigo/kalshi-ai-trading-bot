@@ -35,6 +35,14 @@ def resp(content="hello", prompt=1000, completion=500, usage=True, choices=True)
     return SimpleNamespace(choices=[SimpleNamespace(message=msg)] if choices else [], usage=u)
 
 
+def rejected(status):
+    """Status and envelope matter. A timeout message alone says nothing about billing."""
+    request = httpx.Request("POST", "https://openrouter.invalid/fixture")
+    body = {"error": {"code": status}}
+    response = httpx.Response(status, request=request, json=body)
+    return openai.APIStatusError("provider rejected", response=response, body=body["error"])
+
+
 class FakeCompletions:
     """Scripted ``chat.completions.create``: per-model queue of responses/exceptions."""
 
@@ -148,7 +156,7 @@ async def test_completion_records_cost_exactly_once_everywhere(make, sleeps):
 
 
 async def test_retried_call_that_finally_succeeds_is_billed_once(make, sleeps):
-    c = make({SONNET: [RuntimeError("503 overloaded"), RuntimeError("502 bad"), resp("ok", 1000, 500)]})
+    c = make({SONNET: [rejected(503), rejected(503), resp("ok", 1000, 500)]})
     assert await c.get_completion("hi", model=SONNET) == "ok"
     assert len(calls(c).calls) == 3
     assert c.request_count == 1 and c.daily_tracker.request_count == 1
@@ -157,7 +165,7 @@ async def test_retried_call_that_finally_succeeds_is_billed_once(make, sleeps):
 
 
 async def test_fallback_after_failure_bills_only_the_model_that_answered(make, sleeps):
-    c = make({SONNET: [RuntimeError("bad request")], GPT: [resp("ok", 2000, 1000)]})
+    c = make({SONNET: [rejected(400)], GPT: [resp("ok", 2000, 1000)]})
     assert await c.get_completion("hi", model=SONNET) == "ok"
     assert c.model_costs[SONNET].total_cost == 0 and c.model_costs[SONNET].request_count == 0
     assert c.model_costs[GPT].total_cost == pytest.approx(0.012)
@@ -293,18 +301,24 @@ def test_backoff_schedule_is_exponential_and_capped(make):
     assert [c._backoff_delay(i) for i in range(7)] == [1, 2, 4, 8, 16, 30, 30]
 
 
-@pytest.mark.parametrize("msg,retry", [
-    ("Error 429", True), ("rate limit hit", True), ("Too Many Requests", True),
-    ("502 bad gateway", True), ("503", True), ("504", True), ("upstream timeout", True),
-    ("model overloaded", True), ("Internal Error", True), ("server error", True),
-    ("401 invalid api key", False), ("400 bad request", False), ("context length exceeded", False),
+@pytest.mark.parametrize("msg", [
+    "Error 429", "rate limit hit", "Too Many Requests", "502 bad gateway", "503", "504",
+    "upstream timeout", "model overloaded", "Internal Error", "server error",
+    "401 invalid api key", "400 bad request", "context length exceeded",
 ])
-def test_retryable_classification(make, msg, retry):
-    assert OpenRouterClient._is_retryable_error(RuntimeError(msg)) is retry
+def test_message_alone_cannot_release_an_unconfirmed_attempt(msg):
+    assert OpenRouterClient._rejection(RuntimeError(msg)) is None
+
+
+@pytest.mark.parametrize("status", [401, 402, 403])
+async def test_access_and_credit_errors_stop_all_fallbacks(status, make, sleeps):
+    c = make({SONNET: [rejected(status)], GPT: [resp("never")]})
+    assert await c.get_completion("hi") is None
+    assert calls(c).models == [SONNET] and not sleeps
 
 
 async def test_retryable_error_is_tried_max_retries_times_with_backoff(make, sleeps):
-    c = make({SONNET: [RuntimeError("503 overloaded")]})
+    c = make({SONNET: [rejected(503)]})
     out = await c.get_completion("hi", model=SONNET)
     assert out is None
     per_model = OpenRouterClient.MAX_RETRIES_PER_MODEL
@@ -319,20 +333,20 @@ async def test_retryable_error_is_tried_max_retries_times_with_backoff(make, sle
 
 
 async def test_rate_limit_doubles_the_delay(make, sleeps):
-    c = make({SONNET: [RuntimeError("429 rate limit"), RuntimeError("429 rate limit"), resp("ok")]})
+    c = make({SONNET: [rejected(429), rejected(429), resp("ok")]})
     await c.get_completion("hi", model=SONNET)
     assert sleeps == [2.0, 4.0]
 
 
 async def test_non_retryable_error_is_tried_once_and_falls_back(make, sleeps):
-    c = make({SONNET: [RuntimeError("401 invalid api key")], GPT: [resp("ok")]})
+    c = make({SONNET: [rejected(400)], GPT: [resp("ok")]})
     assert await c.get_completion("hi", model=SONNET) == "ok"
     assert calls(c).models == [SONNET, GPT]
     assert sleeps == []
 
 
 async def test_total_http_calls_are_bounded_when_everything_fails(make, sleeps):
-    script = {m: [RuntimeError("503 overloaded")] for m in DEFAULT_FALLBACK_ORDER}
+    script = {m: [rejected(503)] for m in DEFAULT_FALLBACK_ORDER}
     c = make(script)
     assert await c.get_completion("hi") is None
     assert len(calls(c).calls) == 3 * len(DEFAULT_FALLBACK_ORDER)      # 12, no more
@@ -347,15 +361,16 @@ async def test_empty_reply_is_not_retried_and_falls_through(make, sleeps):
         assert calls(c).models == [SONNET, GPT]
 
 
-async def test_sdk_timeout_is_retried_on_the_same_model(make, sleeps):
+async def test_sdk_timeout_holds_across_restart_instead_of_retrying(make, sleeps):
     exc = openai.APITimeoutError(request=httpx.Request("POST", "https://openrouter.invalid/x"))
-    c = make({SONNET: [exc, resp("ok")]})
-    assert await c.get_completion("hi", model=SONNET) == "ok"
-    assert calls(c).models == [SONNET, SONNET]
+    c = make({SONNET: [exc, resp("never")]})
+    assert await c.get_completion("hi", model=SONNET) is None
+    assert calls(c).models == [SONNET] and not sleeps
+    assert not await make()._check_daily_limits()
 
 
 async def test_quota_error_backs_off_before_moving_on(make, sleeps):
-    c = make({SONNET: [RuntimeError("quota exceeded"), resp("ok")]})
+    c = make({SONNET: [rejected(429), resp("ok")]})
     await c.get_completion("hi", model=SONNET)
     assert calls(c).models[:2] == [SONNET, SONNET]
 
@@ -403,14 +418,14 @@ def test_fallback_chain_contents(make):
 
 
 async def test_models_are_tried_in_chain_order_and_stop_at_first_success(make, sleeps):
-    c = make({SONNET: [RuntimeError("400 no")], GPT: [RuntimeError("400 no")], GEMINI: [resp("ok")],
+    c = make({SONNET: [rejected(400)], GPT: [rejected(400)], GEMINI: [resp("ok")],
               R1: [resp("never")]})
     assert await c.get_completion("hi") == "ok"
     assert calls(c).models == [SONNET, GPT, GEMINI]
 
 
 async def test_all_models_failing_returns_none_and_bills_nothing(make, sleeps):
-    c = make({m: [RuntimeError("400 no")] for m in DEFAULT_FALLBACK_ORDER})
+    c = make({m: [rejected(400)] for m in DEFAULT_FALLBACK_ORDER})
     assert await c.get_completion("hi") is None
     assert await c.get_trading_decision({"title": "t"}, {"cash": 1}) is None
     assert c.total_cost == 0 and c.daily_tracker.total_cost == 0
@@ -563,14 +578,16 @@ async def test_close_flushes_pending_db_costs(make, sleeps):
     assert len(db.costs) == 1
 
 
-async def test_query_log_is_written_with_truncation(make):
+async def test_query_log_is_written_without_private_content(make):
     db = FakeDb()
     c = make({SONNET: [resp("r" * 6000, 100, 50)]}, db=db)
     await c.get_completion("p" * 3000, model=SONNET, strategy="s", market_id="M")
     await asyncio.sleep(0)
     await asyncio.sleep(0)
     q = db.queries[0]
-    assert len(q.prompt) == 2000 and len(q.response) == 5000 and q.tokens_used == 150
+    assert q.prompt == q.response == "[withheld]" and q.tokens_used == 150
+    assert q.strategy == "unassigned" and q.market_id is None
+    assert q.query_type == "estimated_charge"
     assert q.cost_usd == pytest.approx(c._calculate_cost(SONNET, 100, 50))
 
 
@@ -585,12 +602,13 @@ async def test_missing_usage_cost_is_prompt_chars_over_4_plus_max_tokens(make, s
 
 async def test_budget_rechecked_before_each_retry(make, sleeps):
     # First attempt is retryable-failing; the budget is spent externally in between.
-    c = make({SONNET: [RuntimeError("503 service unavailable"), resp()]}, limit=1.0)
+    c = make({SONNET: [rejected(503), resp()]}, limit=1.0)
     n = {"i": 0}
+    original = c._check_daily_limits
 
     async def gate():
         n["i"] += 1
-        return n["i"] == 1        # open for the entry check, closed for the retry
+        return n["i"] == 1 and await original()  # wallet closed by the next check
     c._check_daily_limits = gate
     assert await c.get_completion("hi", model=SONNET) is None
     assert len(calls(c).calls) == 1
@@ -631,9 +649,9 @@ async def test_billed_empty_reply_is_booked_exactly_once_per_attempt(make, sleep
     booked = []
     real = c._record_spend
 
-    async def spy(model, i, o, cost):
+    async def spy(model, i, o, cost, *, hold):
         booked.append((model, i, o, cost))
-        await real(model, i, o, cost)
+        await real(model, i, o, cost, hold=hold)
     monkeypatch.setattr(c, "_record_spend", spy)
 
     assert await c.get_completion("hi", model=SONNET) is None
@@ -672,13 +690,14 @@ async def test_nan_limit_means_no_http_call(make, sleeps):
 
 
 async def test_budget_spent_during_a_decision_retry_stops_the_fallback_chain(make, sleeps):
-    c = make({SONNET: [RuntimeError("503 service unavailable"), resp(GOOD_JSON)],
+    c = make({SONNET: [rejected(503), resp(GOOD_JSON)],
               GPT: [resp(GOOD_JSON)]}, limit=1.0)
     n = {"i": 0}
+    original = c._check_daily_limits
 
     async def gate():
         n["i"] += 1
-        return n["i"] == 1        # open for the entry check, closed for the retry
+        return n["i"] == 1 and await original()  # wallet closed by the next check
     c._check_daily_limits = gate
     assert await c.get_trading_decision({"title": "t"}, {"cash": 1}, model=SONNET) is None
     assert calls(c).models == [SONNET]

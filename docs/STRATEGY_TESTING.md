@@ -53,7 +53,7 @@ With `--json`, A is the top-level report and B is under `comparison`. The source
 | `brier_model`, `brier_book` | Squared error on settled entries versus their entry price. Lower is better. Strategies selecting different trades have different scoring populations. |
 | `unreadable_snapshots` | Number of files the reader skipped. Check the expected dates separately. Entirely missing files cannot be counted. |
 
-For a paid model, account for skipped trades, retries, failed calls and caching. The daily backtest has no model bill. If you paid one cent for every observation, 600 evaluations would cost $6 even with no fills. Use actual bills where available. The paper runner can model a per-evaluation cost.
+For a paid model, account for skipped trades, retries, failed calls and caching. The daily backtest has no model bill. If you paid one cent for every observation, 600 evaluations would cost $6 even with no fills. Use [reported model charges](AI_USAGE.md) and reconcile them with actual bills where available. The paper runner can model a per-evaluation cost.
 
 ## Before using recorded data
 

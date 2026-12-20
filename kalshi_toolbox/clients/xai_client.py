@@ -67,13 +67,7 @@ class XAIClient(DailyBudget, TradingLoggerMixin):
         # Lazy OpenRouter client (initialised on first LLM call)
         self._openrouter_client = None
 
-        self.logger.info(
-            "XAIClient (OpenRouter delegate) initialized",
-            primary_model=self.primary_model,
-            daily_limit=self.daily_tracker.daily_limit,
-            today_cost=self.daily_tracker.total_cost,
-            today_requests=self.daily_tracker.request_count,
-        )
+        self.logger.info("XAIClient (OpenRouter delegate) initialized")
 
     # ------------------------------------------------------------------
     # Daily cost tracking
@@ -86,8 +80,8 @@ class XAIClient(DailyBudget, TradingLoggerMixin):
                 from kalshi_toolbox.clients.openrouter_client import OpenRouterClient
                 self._openrouter_client = OpenRouterClient(db_manager=self.db_manager)
                 self.logger.info("OpenRouter client initialised (via XAIClient shim)")
-            except Exception as e:
-                self.logger.error(f"Failed to init OpenRouter client: {e}")
+            except Exception:
+                self.logger.error("Failed to initialize OpenRouter client")
         return self._openrouter_client
 
     async def _delegate(self, client, method, **kwargs):
@@ -190,8 +184,4 @@ class XAIClient(DailyBudget, TradingLoggerMixin):
         """Clean up resources."""
         if self._openrouter_client:
             await self._openrouter_client.close()
-        self.logger.info(
-            "XAIClient closed",
-            total_estimated_cost=self.total_cost,
-            total_requests=self.request_count,
-        )
+        self.logger.info("XAIClient closed")

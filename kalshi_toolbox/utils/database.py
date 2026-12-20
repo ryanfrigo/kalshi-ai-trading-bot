@@ -85,7 +85,7 @@ class DatabaseManager(TradingLoggerMixin):
     def __init__(self, db_path: str = "trading_system.db"):
         """Initialize database connection."""
         self.db_path = db_path
-        self.logger.info("Initializing database manager", db_path=db_path)
+        self.logger.info("Initializing database manager")
 
     async def initialize(self) -> None:
         """Initialize database schema and run migrations."""
@@ -654,8 +654,8 @@ class DatabaseManager(TradingLoggerMixin):
                 """, query_dict)
                 await db.commit()
                 
-        except Exception as e:
-            self.logger.error(f"Error logging LLM query: {e}")
+        except Exception:
+            self.logger.error("Error logging LLM query.")
 
     async def get_llm_queries(
         self, 
@@ -840,8 +840,8 @@ class DatabaseManager(TradingLoggerMixin):
                         analysis_count = analysis_count + 1
                 """, (date, cost))
                 await db.commit()
-        except Exception as e:
-            self.logger.error(f"Failed to upsert daily cost: {e}")
+        except Exception:
+            self.logger.error("Failed to upsert daily cost.")
 
     async def get_market_analysis_count_today(self, market_id: str) -> int:
         """Get number of times market was analyzed today."""
