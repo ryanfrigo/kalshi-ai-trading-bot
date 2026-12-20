@@ -32,6 +32,8 @@ def run(responses, sell_raises=(), sell_refuses=()):
         r = responses[ticker]
         if isinstance(r, Exception):
             raise r
+        if r.get("market"):
+            return {**r, "market": {"ticker": ticker, **r["market"]}}
         return r
 
     client = MagicMock()

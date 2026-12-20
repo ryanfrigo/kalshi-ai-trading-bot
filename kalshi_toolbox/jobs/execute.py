@@ -13,7 +13,7 @@ from typing import Optional, Dict
 from kalshi_toolbox.utils.database import DatabaseManager, Position, TradeLog, owner_managed
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.clients.kalshi_client import KalshiClient, KalshiAPIError, KalshiOrderOutcomeUnknown
-from kalshi_toolbox.utils.market_prices import get_market_prices
+from kalshi_toolbox.utils.market_evidence import exit_bids, market_for_ticker
 from kalshi_toolbox.utils.account_pages import (
     clean_response, complete_rows, hundredths, position_units, remaining_units,
 )
@@ -695,11 +695,7 @@ async def place_profit_taking_orders(
                 
                 # Get current market data
                 market_response = await kalshi_client.get_market(position.market_id)
-                market_data = market_response.get('market', {})
-                
-                if not market_data:
-                    logger.warning(f"Could not get market data for {position.market_id}")
-                    continue
+                market_data = market_for_ticker(market_response, position.market_id)
                 
                 if str(market_data.get('status') or '').strip().lower() != 'active':
                     logger.info(f"Skipping {position.market_id}: market status "
@@ -708,7 +704,7 @@ async def place_profit_taking_orders(
                 
                 # Price the held side at its bid, what a sell can get. v2 sends
                 # *_dollars fields only; there is no yes_price/no_price key.
-                yes_bid, _, no_bid, _ = get_market_prices(market_data)
+                yes_bid, no_bid = exit_bids(market_data)
                 current_price = yes_bid if position.side == "YES" else no_bid
                 
                 # Calculate current profit
@@ -797,11 +793,7 @@ async def place_stop_loss_orders(
                 
                 # Get current market data
                 market_response = await kalshi_client.get_market(position.market_id)
-                market_data = market_response.get('market', {})
-                
-                if not market_data:
-                    logger.warning(f"Could not get market data for {position.market_id}")
-                    continue
+                market_data = market_for_ticker(market_response, position.market_id)
                 
                 if str(market_data.get('status') or '').strip().lower() != 'active':
                     logger.info(f"Skipping {position.market_id}: market status "
@@ -810,7 +802,7 @@ async def place_stop_loss_orders(
                 
                 # Price the held side at its bid, what a sell can get. v2 sends
                 # *_dollars fields only; there is no yes_price/no_price key.
-                yes_bid, _, no_bid, _ = get_market_prices(market_data)
+                yes_bid, no_bid = exit_bids(market_data)
                 current_price = yes_bid if position.side == "YES" else no_bid
                 
                 # Calculate current loss

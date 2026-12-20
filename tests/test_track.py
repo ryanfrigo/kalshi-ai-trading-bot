@@ -56,7 +56,8 @@ async def test_run_tracking_closes_position(mock_kalshi_client):
     mock_api = mock_kalshi_client.return_value
     mock_api.get_market = AsyncMock(return_value={
         "market": {
-            "status": "closed",
+            "ticker": "TRACK-TEST-1",
+            "status": "finalized",
             "result": "YES"
         }
     })
@@ -131,6 +132,7 @@ async def test_non_resolution_exit_requires_successful_sell(
     mock_api = mock_kalshi_client.return_value
     mock_api.get_market = AsyncMock(return_value={
         "market": {
+            "ticker": "TRACK-NO-RES-1",
             "status": "active",
             "result": None,
             "yes_bid_dollars": 0.46,  # +15%: below the 20% profit-taking job
@@ -195,6 +197,7 @@ async def test_non_resolution_exit_closes_after_successful_sell(
     mock_api = mock_kalshi_client.return_value
     mock_api.get_market = AsyncMock(return_value={
         "market": {
+            "ticker": "TRACK-NO-RES-2",
             "status": "active",
             "result": None,
             "yes_bid_dollars": 0.46,  # +15%: below the 20% profit-taking job
@@ -237,7 +240,7 @@ def _resolved_position(side: str) -> Position:
 async def test_resolution_result_yes_pays_yes_position_in_full():
     """Kalshi returns result 'yes' (lowercase); a YES position settles at 1.0."""
     should_exit, reason, exit_price = await should_exit_position(
-        _resolved_position("YES"), 0.0, 0.0, "closed", "yes"
+        _resolved_position("YES"), 0.0, 0.0, "finalized", "yes"
     )
     assert should_exit is True
     assert reason == "market_resolution"
@@ -247,7 +250,7 @@ async def test_resolution_result_yes_pays_yes_position_in_full():
 async def test_resolution_result_yes_settles_no_position_at_zero():
     """Kalshi returns result 'yes'; a NO position settles at 0.0."""
     should_exit, reason, exit_price = await should_exit_position(
-        _resolved_position("NO"), 0.0, 0.0, "closed", "yes"
+        _resolved_position("NO"), 0.0, 0.0, "finalized", "yes"
     )
     assert should_exit is True
     assert reason == "market_resolution"
@@ -287,6 +290,7 @@ async def test_v2_dollar_bid_drives_take_profit_price(mock_kalshi_client, mock_p
     mock_api = mock_kalshi_client.return_value
     mock_api.get_market = AsyncMock(return_value={
         "market": {
+            "ticker": "TRACK-V2-PRICE-1",
             "status": "active",
             "result": None,
             "yes_bid_dollars": 0.46,  # +15%: below the 20% profit-taking job

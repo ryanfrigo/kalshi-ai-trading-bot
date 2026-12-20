@@ -36,7 +36,7 @@ class Exchange:
         return 10.0
 
     async def get_market(self, ticker):
-        return {"market": {"status": "finalized", "result": "yes"}}
+        return {"market": {"ticker": ticker, "status": "finalized", "result": "yes"}}
 
     async def close(self):
         pass

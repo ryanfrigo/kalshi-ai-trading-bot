@@ -10,7 +10,7 @@ import sqlite3
 import os
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
 
 
 DB_PATH = os.environ.get(
@@ -120,7 +120,7 @@ def log_signal(
     return signal_id
 
 
-def settle_signal(signal_id: int, settlement_price: Optional[float], *, void: bool = False):
+def settle_signal(signal_id: int, settlement_price: Optional[float], *, void: bool = False) -> bool:
     """
     Settle a pending signal. ``settlement_price`` is the YES side's settlement value
     in [0, 1] (1.0 YES won, 0.0 NO won, 0.5 a half-and-half payout).
@@ -129,8 +129,10 @@ def settle_signal(signal_id: int, settlement_price: Optional[float], *, void: bo
     P&L is payout minus entry price (so 0.5 pays both sides 0.5, nobody gets a full
     win). ``void=True`` is a refund: P&L 0, outcome 'void'. A non-finite or
     out-of-range price raises ValueError and leaves the signal pending. Only
-    pending signals are touched; settling twice is a no-op.
+    pending signals change. Return True only when this call recorded the result.
     """
+    if type(void) is not bool or (not void and type(settlement_price) is bool):
+        raise ValueError("Invalid settlement terms")
     if void:
         outcome, pnl, settlement_price = "void", 0.0, None
     else:
@@ -141,24 +143,28 @@ def settle_signal(signal_id: int, settlement_price: Optional[float], *, void: bo
         if not math.isfinite(settlement_price) or not 0.0 <= settlement_price <= 1.0:
             raise ValueError(f"settlement_price must be finite and in [0, 1], got {settlement_price!r}")
     conn = get_connection()
-    row = conn.execute("SELECT * FROM signals WHERE id = ?", (signal_id,)).fetchone()
-    if not row:
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM signals WHERE id = ? AND outcome = 'pending'", (signal_id,)
+        ).fetchone()
+        if not row:
+            return False
+        if not void:
+            payout = settlement_price if row["side"] == "YES" else 1.0 - settlement_price
+            # Classify at the ledger precision, including scalar break-even payouts.
+            pnl = round(payout - row["entry_price"], 4)
+            outcome = "win" if pnl > 0 else "loss" if pnl < 0 else "push"
+        changed = conn.execute(
+            """UPDATE signals
+               SET outcome = ?, settlement_price = ?, pnl = ?, settled_at = ?
+               WHERE id = ? AND outcome = 'pending'""",
+            (outcome, settlement_price, pnl, datetime.now(timezone.utc).isoformat(), signal_id),
+        )
+        conn.commit()
+        return changed.rowcount == 1
+    finally:
         conn.close()
-        return
-
-    if not void:
-        payout = settlement_price if row["side"] == "YES" else 1.0 - settlement_price
-        pnl = payout - row["entry_price"]
-        outcome = "win" if pnl > 0 else "loss" if pnl < 0 else "push"
-
-    conn.execute(
-        """UPDATE signals
-           SET outcome = ?, settlement_price = ?, pnl = ?, settled_at = ?
-           WHERE id = ? AND outcome = 'pending'""",
-        (outcome, settlement_price, round(pnl, 4), datetime.now(timezone.utc).isoformat(), signal_id),
-    )
-    conn.commit()
-    conn.close()
 
 
 def get_pending_signals() -> List[Dict]:

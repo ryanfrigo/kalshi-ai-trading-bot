@@ -9,42 +9,15 @@ This job monitors open positions and implements smart exit strategies:
 - Confidence-based exits
 """
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Optional
 
 from kalshi_toolbox.utils.database import DatabaseManager, Position, TradeLog, owner_managed
-from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.utils.logging_setup import setup_logging, get_trading_logger
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
-from kalshi_toolbox.utils.market_prices import get_market_prices
+from kalshi_toolbox.utils.market_evidence import exit_bids, market_for_ticker, settlement_price
 
 _warned_unresolved: set = set()
-
-
-def _settlement_price(side: str, result, settlement_value, status: str) -> Optional[float]:
-    """The held side's settlement price from get-market, or None if undetermined.
-
-    `result` 'yes'/'no' (any case) is authoritative; otherwise
-    `settlement_value_dollars` (the YES side's value, populated only after
-    determination; https://docs.kalshi.com/api-reference/market/get-market) covers
-    scalar markets, but only at determined/finalized: on a closed market it can
-    still hold a "0.0000" default. Anything else, including '' and 'scalar' alone,
-    is None.
-    """
-    if str(status or '').strip().lower() == 'disputed':
-        return None  # a dispute can still flip the result
-    r = str(result or '').strip().lower()
-    if r in ('yes', 'no'):
-        return 1.0 if r == str(side).lower() else 0.0
-    if str(status or '').lower() not in ('determined', 'finalized'):
-        return None
-    try:
-        yes_value = float(settlement_value)
-    except (TypeError, ValueError):
-        return None
-    if not 0.0 <= yes_value <= 1.0:
-        return None
-    return yes_value if str(side).upper() == "YES" else 1.0 - yes_value
 
 
 async def should_exit_position(
@@ -70,7 +43,7 @@ async def should_exit_position(
     # The same holds for every non-active status (disputed, amended, initialized,
     # inactive, unknown): only 'active' runs the price-based exits below.
     if str(market_status or '').lower() != 'active':
-        settled = _settlement_price(position.side, market_result, settlement_value, market_status)
+        settled = settlement_price(position.side, market_result, settlement_value, market_status)
         if settled is None:
             key = (position.market_id, position.side)
             if key not in _warned_unresolved:
@@ -186,6 +159,7 @@ async def run_tracking(db_manager: Optional[DatabaseManager] = None, live: bool 
             any exit path (log lines only); a live=1 row may be a real holding. True sends
             and records real sells.
     """
+    live = live is True
     logger = get_trading_logger("position_tracking")
     logger.info("Starting enhanced position tracking job with sell limit orders.")
 
@@ -249,17 +223,13 @@ async def run_tracking(db_manager: Optional[DatabaseManager] = None, live: bool 
             try:
                 # Get current market data
                 market_response = await kalshi_client.get_market(position.market_id)
-                market_data = market_response.get('market', {})
+                market_data = market_for_ticker(market_response, position.market_id)
 
-                if not market_data:
-                    logger.warning(f"Could not retrieve market data for {position.market_id}. Skipping.")
-                    continue
-
-                # Current prices in dollars: the bid, since that is what a sell fills at
-                yes_bid, _, no_bid, _ = get_market_prices(market_data)
-                current_yes_price = yes_bid
-                current_no_price = no_bid
-                market_status = market_data.get('status', 'unknown')
+                market_status = market_data["status"]
+                # Closed books can contain stale bids. Only use them for active exits.
+                current_yes_price, current_no_price = (
+                    exit_bids(market_data) if market_status.lower() == "active" else (0.0, 0.0)
+                )
                 market_result = market_data.get('result')  # Market resolution result
                 settlement_value = market_data.get('settlement_value_dollars')
                 
@@ -355,6 +325,7 @@ async def run_tracking(db_manager: Optional[DatabaseManager] = None, live: bool 
                     trade_log = TradeLog(
                         market_id=position.market_id,
                         side=position.side,
+                        strategy=position.strategy,
                         entry_price=position.entry_price,
                         exit_price=exit_price,
                         quantity=position.quantity,
@@ -365,11 +336,13 @@ async def run_tracking(db_manager: Optional[DatabaseManager] = None, live: bool 
                     )
 
                     # Only market resolution reaches here: Kalshi settles it, no sell.
-                    await db_manager.add_trade_log(trade_log)
-                    await db_manager.update_position_status(position.id, 'closed')
-
-                    if is_resolution:
-                        resolution_exits += 1
+                    saved = await db_manager.record_partial_exit(
+                        position.id, trade_log, position.quantity, expected=position, status="closed",
+                    )
+                    if saved is not True:
+                        logger.warning("Settlement was not saved. Recheck the position.")
+                        continue
+                    resolution_exits += 1
                     logger.info(
                         f"Position for market {position.market_id} closed via {exit_reason}. "
                         f"PnL: ${pnl:.2f}"

@@ -49,7 +49,8 @@ class FakeKalshi:
         self.sent = []  # count of every sell actually sent
 
     async def get_market(self, ticker):
-        return {"market": {"status": "active", "yes_bid_dollars": f"{self.yes_cents / 100:.4f}",
+        return {"market": {"ticker": ticker, "status": "active",
+                           "yes_bid_dollars": f"{self.yes_cents / 100:.4f}",
                            "no_bid_dollars": f"{(100 - self.yes_cents) / 100:.4f}"}}
 
     async def _held_on_side(self, ticker, side):
@@ -277,7 +278,7 @@ def _track(tmp_path, client, yes_bid=0.46):
     # default +15%: hits take_profit_price 0.45 but not run_tracking's 20%
     # profit-taking job, so the sell comes from the close loop under test.
     client.get_market = AsyncMock(return_value={"market": {
-        "status": "active", "result": None, "yes_bid_dollars": yes_bid,
+        "ticker": "PH-1", "status": "active", "result": None, "yes_bid_dollars": yes_bid,
         "no_bid_dollars": round(1 - yes_bid, 2)}})
     client.close = AsyncMock()
 

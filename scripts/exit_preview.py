@@ -259,7 +259,7 @@ def exit_rows(positions, client: ReadOnlyClient, db: ReadOnlyDB,
         elif not ex[0]:
             steps.append("hold")
         elif ex[1] == "market_resolution":
-            closes = [w for w in db.writes if w[0] == "update_position_status"
+            closes = [w for w in db.writes if w[0] == "record_partial_exit" and w[2].get("status") == "closed"
                       and w[1] and w[1][0] == p.id]
             steps.append(f"resolution: DB close at {ex[2]:.2f}, no order"
                          + ("" if closes else " (not written)"))

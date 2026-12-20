@@ -355,7 +355,9 @@ def test_resolution_is_not_booked_while_an_exit_order_is_unreconciled(tmp_path):
     from kalshi_toolbox.jobs.track import run_tracking
     client = AsyncMock()
     client.get_order = AsyncMock(side_effect=RuntimeError("HTTP 503"))
-    client.get_market = AsyncMock(return_value={"market": {"status": "finalized", "result": "yes"}})
+    client.get_market = AsyncMock(return_value={"market": {
+        "ticker": "RX-1", "status": "finalized", "result": "yes",
+    }})
 
     async def go():
         db = await _db(tmp_path)

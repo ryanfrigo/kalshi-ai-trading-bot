@@ -94,6 +94,14 @@ A match leads to a [single order check](https://docs.kalshi.com/api-reference/or
 
 The AI journal uses the same read-only lookup for uncertain orders. A missing order stays pending. A single terminal match with a valid zero-fill cancellation or expiry can be voided. Duplicate request or exchange order identities prevent assignment. For newly recovered fills, `price_source` distinguishes an average inferred from costs (`fill_cost`) from an order limit (`order_limit`) or a local fallback (`journal_limit`). Limit prices are estimates. Leave these out of execution-quality claims until checked against fills.
 
+## When a market stops trading
+
+The tracker and signal ledger wait for `finalized` in a [single-market response](https://docs.kalshi.com/api-reference/market/get-market) with the requested ticker. A market can stop trading or announce a result before the [dispute window closes](https://docs.kalshi.com/getting_started/market_lifecycle). The tracker leaves provisional results open. It also skips stop-loss and profit-taking orders when tickers conflict, bid fields disagree or the two bids cross.
+
+A finalized YES or NO result gives the binary payout. A contradictory settlement value blocks it. A scalar result also needs a valid YES settlement value in dollars. For example, a YES value of 0.3000 pays 0.7000 per NO contract. Unrecognized outcomes stay open. The legacy signal ledger treats an explicit final `void` without a payout as a simulated refund. A position with an unverified exit stays open until reconciliation.
+
+The tracker records the trade log and closes the local position in one transaction after checking its original ownership and remaining quantity. A later worker cannot book that position again. A local payout is an estimate until independently matched to the account statement. The [standalone paper study](PAPER_STUDY.md) still uses only finalized binary outcomes with timestamps and confirmed values.
+
 ## Maker quotes
 
 Treat the maker as experimental. Its analysis expects a flat market fixture. The live market envelope, maker inventory reconciliation and shared-account ownership are unresolved. Keep it off on shared accounts.

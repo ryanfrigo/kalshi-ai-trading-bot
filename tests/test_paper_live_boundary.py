@@ -575,7 +575,7 @@ async def test_profit_and_stop_helpers_default_paper(wire, tmp_path, helper, mar
     ("exit_level", {"status": "active", "yes_bid_dollars": 0.46, "yes_ask_dollars": 0.48,
                     "no_bid_dollars": 0.52, "no_ask_dollars": 0.54}, {"take_profit": 0.45}, "take_profit"),
     # resolution: used to close the row and log pnl with no sell
-    ("resolution", {"status": "closed", "result": "yes", "yes_bid_dollars": 0.0,
+    ("resolution", {"status": "finalized", "result": "yes", "yes_bid_dollars": 0.0,
                     "no_bid_dollars": 0.0}, {}, "market_resolution"),
 ])
 async def test_paper_run_leaves_db_byte_identical_and_sends_nothing(wire, tmp_path, name, market, pos_kw, reason):

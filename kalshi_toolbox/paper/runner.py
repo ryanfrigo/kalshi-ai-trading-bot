@@ -16,20 +16,17 @@ Usage:
 
 import asyncio
 import argparse
-import sys
 import os
-from datetime import datetime, timezone
 
 from kalshi_toolbox.paper.tracker import (
     log_signal,
     settle_signal,
     get_pending_signals,
-    get_all_signals,
     get_stats,
 )
 from kalshi_toolbox.paper.dashboard import generate_html
-from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.utils.logging_setup import setup_logging, get_trading_logger
+from kalshi_toolbox.utils.market_evidence import market_for_ticker, settlement_price
 
 logger = get_trading_logger("paper_trader")
 
@@ -145,37 +142,29 @@ async def check_settlements():
     kalshi = KalshiClient()
     settled_count = 0
 
-    for sig in pending:
-        try:
-            market = await kalshi.get_market(sig["market_id"])
-            if not market:
-                continue
+    try:
+        for sig in pending:
+            try:
+                ticker = sig["market_id"]
+                market = market_for_ticker(await kalshi.get_market(ticker), ticker)
+                status = market["status"].strip().lower()
+                result = market.get("result")
+                if status != "finalized" or not isinstance(result, str):
+                    continue
+                result = result.strip().lower()
+                amount = market.get("settlement_value_dollars")
+                void = result == "void"
+                price = settlement_price("YES", result, amount, status)
+                if (void and amount is not None) or (not void and price is None):
+                    continue
+                if settle_signal(sig["id"], price, void=void):
+                    settled_count += 1
+            except Exception:
+                logger.warning("A signal could not be verified. Check the pending ledger.")
+    finally:
+        await kalshi.close()
 
-            status = str(market.get("status") or "").strip().lower()
-            result = str(market.get("result") or "").strip().lower()
-
-            # Only determined/finalized are final (closed just means trading
-            # stopped; disputed can still flip), same rule as kalshi_toolbox/jobs/track.py.
-            if status not in ("determined", "finalized"):
-                continue
-
-            if result == "void":
-                settle_signal(sig["id"], None, void=True)
-                logger.info(f"🏁 Signal #{sig['id']} voided (refund): {sig['market_title']}")
-                settled_count += 1
-                continue
-            if result not in ("yes", "no"):
-                continue  # missing/empty/scalar result: never booked
-
-            settlement_price = 1.0 if result == "yes" else 0.0
-            settle_signal(sig["id"], settlement_price)
-            logger.info(f"🏁 Signal #{sig['id']} settled ({result}): {sig['market_title']}")
-            settled_count += 1
-
-        except Exception as e:
-            logger.warning(f"Settlement check failed for {sig['market_id']}: {e}")
-
-    logger.info(f"✅ Settled {settled_count}/{len(pending)} pending signals")
+    logger.info(f"Settled {settled_count}/{len(pending)} pending signals")
     return settled_count
 
 

@@ -1,9 +1,10 @@
 from datetime import datetime
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from kalshi_toolbox.jobs.track import should_exit_position
-from kalshi_toolbox.utils.database import Position
+from kalshi_toolbox.jobs.track import run_tracking, should_exit_position
+from kalshi_toolbox.utils.database import DatabaseManager, Position
 
 pytestmark = pytest.mark.asyncio
 
@@ -13,7 +14,7 @@ def _pos():
                     timestamp=datetime.now(), live=True, status="open", id=1)
 
 
-@pytest.mark.parametrize("status", ["closed", "determined", "finalized", "FINALIZED", "Determined"])
+@pytest.mark.parametrize("status", ["finalized", "FINALIZED", "Finalized"])
 async def test_settled_statuses_book_resolution(status):
     assert await should_exit_position(_pos(), 0.0, 0.0, status, "no") == (True, "market_resolution", 1.0)
     assert (await should_exit_position(_pos(), 1.0, 0.0, status, "yes"))[2] == 0.0
@@ -54,15 +55,15 @@ async def test_settled_status_without_authoritative_result_books_nothing(status,
     assert await should_exit_position(pos, 0.40, 0.55, status, result) == (False, "", 0.0)
 
 
-async def test_settlement_value_dollars_is_authoritative_without_result():
+async def test_final_scalar_value_is_converted_to_the_held_side():
     """get-market settlement_value_dollars is the YES side's settlement value
     (https://docs.kalshi.com/api-reference/market/get-market)."""
     yes_pos, no_pos = _pos(), _pos()
     yes_pos.side = "YES"
     assert await should_exit_position(
-        yes_pos, 0.40, 0.55, "determined", "", "1.0000") == (True, "market_resolution", 1.0)
+        yes_pos, 0.40, 0.55, "finalized", "scalar", "1.0000") == (True, "market_resolution", 1.0)
     assert await should_exit_position(
-        no_pos, 0.40, 0.55, "determined", "", "1.0000") == (True, "market_resolution", 0.0)
+        no_pos, 0.40, 0.55, "finalized", "scalar", "1.0000") == (True, "market_resolution", 0.0)
     assert (await should_exit_position(
         yes_pos, 0.40, 0.55, "finalized", "scalar", "0.3000"))[2] == pytest.approx(0.3)
     assert (await should_exit_position(
@@ -72,8 +73,8 @@ async def test_settlement_value_dollars_is_authoritative_without_result():
 async def test_result_is_case_insensitive_and_unknown_result_waits():
     pos = _pos()
     pos.side = "YES"
-    assert (await should_exit_position(pos, 0.0, 0.0, "closed", " YES "))[2] == 1.0
-    assert (await should_exit_position(pos, 0.4, 0.5, "closed", "voided"))[0] is False
+    assert (await should_exit_position(pos, 0.0, 0.0, "finalized", " YES "))[2] == 1.0
+    assert (await should_exit_position(pos, 0.4, 0.5, "finalized", "voided"))[0] is False
 
 
 async def test_active_market_ignores_settlement_fields_and_keeps_exits():
@@ -92,16 +93,10 @@ async def test_closed_ignores_settlement_value_default():
     pos = _pos()
     pos.side = "YES"
     assert await should_exit_position(pos, 0.40, 0.55, "closed", "", "0.0000") == (False, "", 0.0)
-    assert (await should_exit_position(pos, 0.0, 0.0, "closed", "yes", "0.0000"))[2] == 1.0
+    assert (await should_exit_position(pos, 0.0, 0.0, "closed", "yes", "0.0000"))[0] is False
 
 
 # --- through run_tracking -------------------------------------------------
-
-from unittest.mock import AsyncMock, patch
-
-from kalshi_toolbox.jobs.track import run_tracking
-from kalshi_toolbox.utils.database import DatabaseManager
-
 
 async def _run(tmp_path, market, side="NO"):
     db = DatabaseManager(db_path=str(tmp_path / "t.db"))
@@ -110,7 +105,7 @@ async def _run(tmp_path, market, side="NO"):
     pos.side, pos.id, pos.entry_price = side, None, 0.50
     await db.add_position(pos)
     with patch("kalshi_toolbox.jobs.track.KalshiClient") as client:
-        client.return_value.get_market = AsyncMock(return_value={"market": market})
+        client.return_value.get_market = AsyncMock(return_value={"market": {"ticker": pos.market_id, **market}})
         client.return_value.close = AsyncMock()
         await run_tracking(db_manager=db, live=True)
     return await db.get_open_live_positions(), await db.get_all_trade_logs()
@@ -169,9 +164,9 @@ async def test_unresolved_row_warns_once_across_passes():
 async def test_uppercase_result_and_mixed_case_status_settle():
     pos = _pos()
     pos.side = "YES"
-    assert await should_exit_position(pos, 0.0, 0.0, "closed", "YES") == (True, "market_resolution", 1.0)
+    assert await should_exit_position(pos, 0.0, 0.0, "finalized", "YES") == (True, "market_resolution", 1.0)
     assert await should_exit_position(
-        pos, 0.4, 0.5, "Determined", "", "1.0000") == (True, "market_resolution", 1.0)
+        pos, 0.4, 0.5, "Finalized", "Scalar", "1.0000") == (True, "market_resolution", 1.0)
 
 
 @pytest.mark.parametrize("status", ["disputed", "Disputed", "DISPUTED"])
@@ -186,7 +181,9 @@ async def test_disputed_waits_even_with_result(status, result):
     track._warned_unresolved.clear()
 
 
-async def test_amended_with_result_settles():
+@pytest.mark.parametrize("status", ["amended", "determined", "closed", "inactive", "unknown"])
+async def test_provisional_results_wait_for_finalization(status):
     pos = _pos()
     pos.side = "YES"
-    assert await should_exit_position(pos, 0.0, 0.0, "amended", "yes") == (True, "market_resolution", 1.0)
+    assert await should_exit_position(pos, 0.0, 0.0, status, "yes") == (False, "", 0.0)
+    assert await should_exit_position(pos, 0.0, 0.0, status, "scalar", "1.0000") == (False, "", 0.0)

@@ -31,7 +31,7 @@ class FakeKalshi:
         self.calls, self.sent, self.on_cancel = [], [], None
 
     async def get_market(self, ticker):
-        return {"market": {"status": "active", "yes_bid_dollars": "0.0000",
+        return {"market": {"ticker": ticker, "status": "active", "yes_bid_dollars": "0.0000",
                            "no_bid_dollars": f"{self.no_bid / 100:.4f}"}}
 
     async def _held_on_side(self, ticker, side):

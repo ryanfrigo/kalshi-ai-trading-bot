@@ -26,7 +26,7 @@ MARKETS = {
     "T-HOLD": {"status": "active", "yes_bid_dollars": 0.41, "yes_ask_dollars": 0.43,
                "no_bid_dollars": 0.57, "no_ask_dollars": 0.59},
     # settled YES: closes in the DB, no order
-    "T-RES": {"status": "closed", "result": "yes", "yes_bid_dollars": 0.0,
+    "T-RES": {"status": "finalized", "result": "yes", "yes_bid_dollars": 0.0,
               "no_bid_dollars": 0.0},
     # YES held at .40, legacy yes_price 60c (+50%): profit-take sells, then the
     # take_profit exit is blocked because that sell is (simulated) resting
@@ -149,7 +149,7 @@ async def test_preview_reports_the_real_exit_decisions(tmp_path, wire, capsys):
     assert "CLOSE" in rows["T-RES"] and "resolution: DB close at 1.00" in rows["T-RES"]
     assert "profit_take: sell 4 @ 59c" in rows["T-PT"]  # .60 * .98, rounded
     assert "take_profit: blocked, nothing sellable" in rows["T-PT"]
-    assert "update_position_status" in out  # resolution write reported, not made
+    assert "record_partial_exit" in out  # atomic resolution reported, no mutation
     assert rc == 0
 
 
@@ -157,8 +157,8 @@ async def test_resting_report_fields_and_events_endpoint_answer(tmp_path, wire, 
     _, factory = wire
     await ep.run(await _db(tmp_path), _journal(tmp_path, ["J-1"]), client_factory=factory)
     out = capsys.readouterr().out
-    j1 = next(l for l in out.splitlines() if l.startswith("J-1"))
-    x9 = next(l for l in out.splitlines() if l.startswith("X-9"))
+    j1 = next(line for line in out.splitlines() if line.startswith("J-1"))
+    x9 = next(line for line in out.splitlines() if line.startswith("X-9"))
     assert j1.split()[2:5] == ["yes", "yes", "yes"]
     assert x9.split()[2:5] == ["NO", "NO", "NO"] and "guard blocks" in x9
 

@@ -35,7 +35,7 @@ async def test_real_bid_below_stop_still_triggers():
 
 
 async def test_resolution_with_zero_bid_still_exits():
-    should_exit, reason, _ = await should_exit_position(_pos("YES"), 0.0, 0.0, "closed", "YES")
+    should_exit, reason, _ = await should_exit_position(_pos("YES"), 0.0, 0.0, "finalized", "YES")
     assert should_exit and reason == "market_resolution"
 
 
@@ -50,7 +50,7 @@ async def test_run_tracking_empty_book_does_not_sell(mock_client, mock_sell, mar
     db.get_open_live_positions = AsyncMock(return_value=[_pos("YES")])
     db.add_trade_log = AsyncMock()
     db.update_position_status = AsyncMock()
-    mock_client.return_value.get_market = AsyncMock(return_value={"market": market})
+    mock_client.return_value.get_market = AsyncMock(return_value={"market": {"ticker": "NP-1", **market}})
     mock_client.return_value.close = AsyncMock()
     with patch("kalshi_toolbox.jobs.execute.place_profit_taking_orders", AsyncMock(return_value={"orders_placed": 0})), \
          patch("kalshi_toolbox.jobs.execute.place_stop_loss_orders", AsyncMock(return_value={"orders_placed": 0})):
@@ -83,7 +83,7 @@ async def test_run_tracking_nan_entry_or_stop_skips_that_position_and_continues(
 
     async def get_market(ticker):
         seen.append(ticker)
-        return {"market": {"status": "active", "yes_bid_dollars": 0.30, "no_bid_dollars": 0.60}}
+        return {"market": {"ticker": ticker, "status": "active", "yes_bid_dollars": 0.30, "no_bid_dollars": 0.60}}
 
     db = MagicMock()
     db.get_open_live_positions = AsyncMock(return_value=[bad_entry, bad_stop, good])
@@ -107,7 +107,7 @@ async def _track(mock_client, market, decision, live):
     db.get_open_live_positions = AsyncMock(return_value=[_pos("YES")])
     db.add_trade_log = AsyncMock()
     db.update_position_status = AsyncMock()
-    mock_client.return_value.get_market = AsyncMock(return_value={"market": market})
+    mock_client.return_value.get_market = AsyncMock(return_value={"market": {"ticker": "NP-1", **market}})
     mock_client.return_value.close = AsyncMock()
     paper = MagicMock(return_value=True)
     with patch("kalshi_toolbox.jobs.execute.place_profit_taking_orders", AsyncMock(return_value={"orders_placed": 0})), \
@@ -175,7 +175,7 @@ async def test_paper_exit_that_fails_leaves_the_position_open(mock_client, mock_
     db.get_open_live_positions = AsyncMock(return_value=[_pos("YES")])
     db.add_trade_log = AsyncMock()
     db.update_position_status = AsyncMock()
-    mock_client.return_value.get_market = AsyncMock(return_value={"market": LIVE_BOOK})
+    mock_client.return_value.get_market = AsyncMock(return_value={"market": {"ticker": "NP-1", **LIVE_BOOK}})
     mock_client.return_value.close = AsyncMock()
     with patch("kalshi_toolbox.jobs.execute.place_profit_taking_orders", AsyncMock(return_value={"orders_placed": 0})), \
          patch("kalshi_toolbox.jobs.execute.place_stop_loss_orders", AsyncMock(return_value={"orders_placed": 0})), \

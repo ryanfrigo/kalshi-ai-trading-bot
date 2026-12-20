@@ -39,7 +39,9 @@ def _client(order_resp=_DEFAULT, market=None, balance=1_000_000):
                           "fill_count": "0.00", "remaining_count": f"{req['count']:.2f}"}}
 
     c.place_order = AsyncMock(side_effect=acknowledge)
-    c.get_market = AsyncMock(return_value={"market": market if market is not None else {}})
+    c.get_market = AsyncMock(side_effect=lambda ticker: {
+        "market": {"ticker": ticker, **(market or {})}
+    })
     c.get_balance = AsyncMock(return_value={"balance": balance})
     # Exit sells first check what the exchange says is sellable: hold plenty, nothing resting.
     c._held_on_side = AsyncMock(return_value=1_000_000.0)
@@ -152,7 +154,9 @@ async def test_profit_taking_skips_missing_or_zero_price(market):
 
 async def test_profit_taking_one_failure_does_not_stop_the_rest():
     c = _client()
-    c.get_market = AsyncMock(side_effect=[RuntimeError("boom"), {"market": _bids(yes=90)}])
+    c.get_market = AsyncMock(side_effect=[RuntimeError("boom"), {"market": {
+        "ticker": "B", **_bids(yes=90),
+    }}])
     res = await place_profit_taking_orders(
         _db([_pos(market_id="A"), _pos(market_id="B")]), c, profit_threshold=0.25, live=True)
     assert res == {"orders_placed": 1, "positions_processed": 2}
