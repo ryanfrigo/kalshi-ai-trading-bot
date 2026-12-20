@@ -6,6 +6,7 @@ Pick a question and a baseline before you open a test window. For example, does 
 | --- | --- | --- |
 | Two price or forecast rules | [Browser builder](https://kalshi-community.vercel.app/) | Side, size, price, fees and visible depth across fictional samples |
 | Timestamps and public books | [Paper runner](PAPER_STUDY.md) | Partial fills, correlated contracts, forecast age, costs and unresolved exposure |
+| One group of markets still open | `python3 -SB -m examples.09_forward_check` | [Record the decisions first](PAPER_STUDY.md#record-decisions-before-settlement) and score every market later without rerunning the strategy |
 | A Python function | `python cli.py backtest --demo --strategy examples/07_backtest_strategy.py` | Daily entry logic and the simulator's order and risk checks |
 
 The browser and paper study work without installing the trading client. The daily backtest uses the [project dependencies](../README.md#from-a-git-checkout).

@@ -24,6 +24,9 @@ def _parser():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--demo", action="store_true", help="use 48 fictional markets")
     source.add_argument("--books", type=Path, help="local chronological order books (JSONL)")
+    source.add_argument("--score", type=Path, help="score a frozen receipt without rerunning a strategy")
+    parser.add_argument("--freeze", type=Path, help="save simulated fills before all markets close")
+    parser.add_argument("--sha256", help="original SHA-256 printed by --freeze, required with --score")
     primary = parser.add_mutually_exclusive_group()
     primary.add_argument("--forecasts", type=Path, help="timestamped YES percentages for local books")
     primary.add_argument(
@@ -56,18 +59,17 @@ def _parser():
     parser.add_argument(
         "--sample", type=int, choices=range(1, 7), help="override demo sample for both rules"
     )
-    parser.add_argument("--cash-cents", type=int, default=Limits.cash, help="starting paper cash")
+    parser.add_argument("--cash-cents", type=int, help="starting paper cash")
     parser.add_argument(
-        "--order-cents", type=int, default=Limits.per_order, help="maximum fill cost including fee"
+        "--order-cents", type=int, help="maximum fill cost including fee"
     )
     parser.add_argument(
         "--event-cents",
         type=int,
-        default=Limits.per_event,
         help="maximum outstanding cost per event",
     )
     parser.add_argument(
-        "--max-age", type=int, default=Limits.forecast_age, help="maximum forecast age in seconds"
+        "--max-age", type=int, help="maximum forecast age in seconds"
     )
     parser.add_argument(
         "--json", action="store_true", help="emit aggregate JSON on standard output"
@@ -91,6 +93,22 @@ def _source(forecasts, requests):
 def run(args) -> dict:
     a = args.forecasts or args.requests
     b = args.compare_forecasts or args.compare_requests
+    overrides = {"cash": args.cash_cents, "per_order": args.order_cents,
+                 "per_event": args.event_cents, "forecast_age": args.max_age}
+    supplied = {k: v for k, v in overrides.items() if v is not None}
+    split = args.holdout_pct is not None or args.holdout_from is not None
+    if args.score:
+        if not args.sha256 or any((args.freeze, a, b, args.rule, args.compare, args.sample,
+                                   supplied, split, args.decisions, args.explain)):
+            raise ValueError("Use --score with --sha256 and optionally --outcomes and --json only")
+        from kalshi_toolbox.paper.forward import score
+
+        outcomes = records.load_rows(args.outcomes, records.outcome) if args.outcomes else []
+        return score(args.score, args.sha256, outcomes)
+    if args.sha256 is not None:
+        raise ValueError("Use --sha256 only with --score")
+    if args.freeze and (args.demo or args.outcomes or split or args.decisions or args.explain):
+        raise ValueError("Use --freeze with local books before settlement and without holdout options")
     if args.explain and not (b or args.compare or args.holdout_pct is not None or args.holdout_from):
         raise ValueError("Use --explain with a comparison or holdout window")
     if args.demo and (a or b or args.outcomes):
@@ -102,7 +120,7 @@ def run(args) -> dict:
     rule, sample = records.load_rule(args.rule) if args.rule else (RULE, SAMPLE)
     if args.requests and rule.method != "forecast":
         raise ValueError("Use --requests with a forecast rule")
-    limits = Limits(args.cash_cents, args.order_cents, args.event_cents, args.max_age)
+    limits = Limits(**supplied)
     if args.demo:
         sample = args.sample or sample
         inputs = synthetic(sample)
@@ -126,7 +144,12 @@ def run(args) -> dict:
                 "Provide a source and a forecast rule for both A and B"
             )
         alternate = _source(args.compare_forecasts, args.compare_requests)
-    if args.holdout_pct is not None or args.holdout_from is not None:
+    if args.freeze:
+        from kalshi_toolbox.paper.forward import freeze
+
+        return freeze(args.freeze, inputs[0], inputs[1], rule=rule, other=second,
+                      other_forecasts=alternate, limits=limits)
+    if split:
         if args.decisions:
             raise ValueError("Holdout checks produce aggregates only. Omit --decisions")
         cutoff = records._when(args.holdout_from) if args.holdout_from is not None else None
@@ -300,6 +323,31 @@ def _print_holdout(report: dict):
         print(f"Holdout +{extra}¢ skipped because a total move would exceed 10¢")
 
 
+def _print_forward(report):
+    label = "Fictional" if report["source"] == "fictional" else "Local records"
+    print(f"{label} · paper only · {_count(report['markets'], 'market')} · {_count(report['events'], 'event')}")
+    if "sha256" in report:
+        for name, summary in report["entries"].items():
+            print(f"{name} · {_count(summary['contracts'], 'contract')} · "
+                  f"{summary['open_at_cost_cents']}¢ committed including fees · "
+                  f"forecasts {_dollars(summary['forecast_cost_microusd'])}")
+        print(f"Recorded {report['scenarios']} price scenarios. Keep this SHA-256 separately.")
+        print(report["sha256"])
+        return
+    if report["missing"]:
+        print(f"{_count(report['missing'], 'outcome')} pending. All totals withheld.")
+        return
+    for row in report["scenarios"]:
+        line = f"+{row['extra_cents']}¢ move · A net {_amount(row['A']['net_cents'])}"
+        if "B" in row:
+            line += f" · B net {_amount(row['B']['net_cents'])}"
+            line += f" · A minus B {_amount(row['net_difference_cents'])}"
+            line += f" · gap without best event {_amount(row['difference_without_best_event_cents'])}"
+        else:
+            line += f" · without best event {_amount(row['A']['without_best_event_cents'])}"
+        print(line)
+
+
 def main():
     parser = _parser()
     args = parser.parse_args()
@@ -309,6 +357,9 @@ def main():
         parser.error(str(exc))
     if args.json:
         print(json.dumps(report, allow_nan=False, sort_keys=True))
+        return
+    if args.freeze or args.score:
+        _print_forward(report)
         return
     label = f"Fictional sample {report['sample']}" if args.demo else "Local records"
     print(f"{label} · paper only")

@@ -145,7 +145,7 @@ async def main():
 asyncio.run(main())
 ```
 
-Eight runnable scripts live in [`examples/`](examples/):
+The [examples](examples/) include nine runnable scripts.
 
 | Script | Shows |
 |---|---|
@@ -157,6 +157,7 @@ Eight runnable scripts live in [`examples/`](examples/):
 | `06_custom_bot.py` | Replay a rule offline, then preview it against a current order book |
 | `07_backtest_strategy.py` | A strategy file for `cli.py backtest`: the follow-the-book baseline |
 | `08_compare_strategies.py` | Test two rules on later events and at worse prices, offline |
+| [`09_forward_check.py`](examples/09_forward_check.py) | [Record decisions before close](docs/PAPER_STUDY.md#record-decisions-before-settlement), then score the same fills without rerunning a strategy or model |
 
 ## Use it from the command line
 

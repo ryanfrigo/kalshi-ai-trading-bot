@@ -184,6 +184,48 @@ For settlement, pass the same list with `--settlement`. If any payout is still p
 
 Choose the rule before collecting test records. To compare the two browser exports, add `--rule /path/to/rule.json --compare /path/to/baseline.json`. For a forecast rule, record the actual response time and collect a fresh book **after** the prediction is available.
 
+## Record decisions before settlement
+
+Try the [four-market walkthrough](../examples/09_forward_check.py) from the checkout. It runs without keys, dependencies, a model or a network connection.
+
+```sh
+python3 -SB -m examples.09_forward_check
+```
+
+A uses forecasts and B uses prices alone. The second order in their first event exceeds the shared example event cap for each rule. In market C the forecast arrives after the only quote. B takes a loss that A skips. The fourth market has no usable book. Leaving its outcome out withholds **all** totals.
+
+| Fictional result at the original prices | Amount |
+| --- | ---: |
+| A after trading fees and four forecast charges | +$1.71 |
+| B after trading fees | +$0.15 |
+| A minus B | +$1.56 |
+| Same gap after removing the most favorable event | −$0.02 |
+
+Removing C takes out its forecast charge as well as B's loss. The other three requests cost 1.8¢ in total, rounded up to 2¢. The example fails a simple requirement that the advantage survive removal of one event.
+
+### Use a private receipt
+
+Choose the rules, markets, timing and acceptance criteria first. Keep the inputs, source revision and original digest outside Git. Use a private directory for each run. With `study` set to that directory and [books recorded](#capture-several-markets-together), run this **before the first close**.
+
+```sh
+python3 -SB -m kalshi_toolbox.paper --books "$study/books.jsonl" \
+  --freeze "$study/receipt.json"
+```
+
+This uses the default price rule. Add `--rule` and `--compare` for browser exports, plus `--forecasts` or `--requests` for recorded answers and charges. You can also use `freeze` with a trusted Python `Strategy` as in the walkthrough. Freeze takes no outcomes. It checks the local clock before and after the decisions. All observations must be in the past or present and every market must still be open.
+
+Copy the printed SHA-256 into a separate private record now. Keep it with the rejection criteria. Later, set `digest` to that original value. First check progress, then provide the independently recorded [binary outcomes](#use-a-local-recording).
+
+```sh
+python3 -SB -m kalshi_toolbox.paper --score "$study/receipt.json" --sha256 "$digest"
+python3 -SB -m kalshi_toolbox.paper --score "$study/receipt.json" --sha256 "$digest" \
+  --outcomes "$study/outcomes.jsonl" --json
+```
+
+Scoring reads only the receipt and outcomes. It never calls the strategy or model again. Use one settlement per recorded ticker, including skips. A valid incomplete file returns `status=pending` with no scenario totals. Extra tickers, duplicates, outcomes before the recorded close and future timestamps stop the run. This protocol excludes early resolutions. Keep those cases separate without changing the original timestamps.
+
+The private receipt contains identifiers, simulated fills, charges by event and checksums of the full decision rows. The base case and up to two adverse moves reuse the original proposals. Moves beyond the 10¢ bound are omitted. The program creates a new file only, with owner-only permissions on POSIX and a 16 MiB limit. Keep the original inputs for a full audit. The digest detects changes relative to the copy you kept. It cannot authenticate timestamps, enforce preregistration or prove that a simulated order could have filled.
+
 ## Use a local recording
 
 Keep the three files separate in a private directory. Each line is one JSON object. All timestamps need an explicit UTC offset. Preserve the original observation times. Never backdate a prediction or paste a settlement into a model prompt.
