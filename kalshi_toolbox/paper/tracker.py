@@ -306,7 +306,11 @@ def get_all_signals() -> List[Dict]:
 
 
 def get_stats() -> Dict[str, Any]:
-    """Compute summary statistics over all settled signals."""
+    """Legacy raw statistics, including gross sums over available rows only.
+
+    Use paper.review.read_report for checked performance. It replays each
+    payout, rejects incomplete settlement fields and preserves subcents.
+    """
     return summarize_signals(get_all_signals())
 
 

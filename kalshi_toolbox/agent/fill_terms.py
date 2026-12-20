@@ -6,8 +6,7 @@ complete quantity. Never use a rounded journal display price as an exact cost.
 
 from __future__ import annotations
 
-import re
-from datetime import datetime, timezone
+from datetime import datetime
 from decimal import Decimal
 from typing import NamedTuple
 
@@ -17,6 +16,7 @@ from kalshi_toolbox.utils.balances import (
     fixed_count,
     require_whole_alias,
 )
+from kalshi_toolbox.utils.execution_time import execution_time
 from kalshi_toolbox.utils.order_evidence import (
     direction,
     identifier,
@@ -39,23 +39,6 @@ class Fill(NamedTuple):
     fee: Decimal | None
     created: datetime | None
     second: int | None
-
-
-# datetime.fromisoformat accepts arbitrary separators and can silently lose
-# precision. Do not collapse two executions into the same instant.
-_STAMP = re.compile(
-    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
-    r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-5][0-9])"
-)
-
-
-def execution_time(raw: str) -> datetime:
-    if isinstance(raw, str) and _STAMP.fullmatch(raw):
-        try:
-            return datetime.fromisoformat(raw).astimezone(timezone.utc)
-        except (ValueError, OverflowError):
-            pass
-    raise ValueError("invalid execution timestamp")
 
 
 @exact_amounts()

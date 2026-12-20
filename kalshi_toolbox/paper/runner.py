@@ -7,12 +7,13 @@ Run python -m kalshi_toolbox.paper.runner --help for actions and costs.
 import argparse
 import asyncio
 import sys
-from datetime import datetime
 
 from kalshi_toolbox.paper import tracker
 from kalshi_toolbox.paper.dashboard import dashboard_path, generate_html
 from kalshi_toolbox.paper.public import PublicMarkets, book, check_ticker
+from kalshi_toolbox.paper.review import PaperReportError, dollars, read_report
 from kalshi_toolbox.paper.signals import ScanError, analyze, read_decision
+from kalshi_toolbox.utils.execution_time import execution_time
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.utils.market_quote import market_row
 from kalshi_toolbox.utils.settlement import final_settlement
@@ -72,13 +73,10 @@ async def check_settlements(*, strict=False):
         for sig in pending:
             try:
                 tracker.check_pending(sig)
+                opened = execution_time(sig["timestamp"])
                 ticker = sig["market_id"]
                 response = await kalshi.get_market(ticker)
                 market = market_row(response, ticker)
-                opened = datetime.fromisoformat(sig["timestamp"])
-                if opened.utcoffset() is None:
-                    failed = True
-                    continue
                 evidence = final_settlement(market, ticker, opened)
                 if evidence is None:
                     if str(market.get("status", "")).lower() == "finalized":
@@ -107,7 +105,7 @@ async def check_settlements(*, strict=False):
 # ---------------------------------------------------------------------------
 
 def print_stats():
-    stats = tracker.get_stats()
+    _, stats = read_report()
     print("\n📊 Paper Trading Stats")
     print("=" * 40)
     print(f"  Total signals:  {stats['total_signals']}")
@@ -116,16 +114,13 @@ def print_stats():
     print(f"  Wins:           {stats['wins']}")
     print(f"  Losses:         {stats['losses']}")
     print(f"  Win rate (before fees):   {stats['win_rate']}%")
-    print(f"  Total P&L (before fees):  ${stats['total_pnl']:.2f}")
-    print(f"  Avg return (before fees): ${stats['avg_return']:.4f}")
-    print(f"  Best trade:     ${stats['best_trade']:.2f}")
-    print(f"  Worst trade:    ${stats['worst_trade']:.2f}")
+    print(f"  Total P&L (before fees):  {dollars(stats['total_pnl'])}")
+    print(f"  Avg return (before fees): {dollars(stats['avg_return'], 4)}")
+    print(f"  Best trade:     {dollars(stats['best_trade'])}")
+    print(f"  Worst trade:    {dollars(stats['worst_trade'])}")
     print("  Gross paper P&L excludes Kalshi trading fees.")
-    if stats["estimated_net_pnl"] is None:
-        print("  Fee estimate unavailable. Check incomplete paper records.")
-    else:
-        print(f"  Estimated fees for one contract per signal    ${stats['estimated_fees']:.2f}")
-        print(f"  P&L after estimated general taker fees        ${stats['estimated_net_pnl']:.2f}")
+    print(f"  Estimated fees for one contract per signal    {dollars(stats['estimated_fees'])}")
+    print(f"  P&L after estimated general taker fees        {dollars(stats['estimated_net_pnl'])}")
     print()
 
 
@@ -178,7 +173,7 @@ async def main(argv=None) -> int:
                 await asyncio.sleep(args.interval or 900)
         else:
             parser.print_help()
-    except ScanError as err:
+    except (ScanError, PaperReportError) as err:
         print(err, file=sys.stderr)
         return 1
     except Exception:

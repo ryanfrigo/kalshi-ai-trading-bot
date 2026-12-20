@@ -5,7 +5,8 @@ from html import escape
 from pathlib import Path
 
 from kalshi_toolbox.paper import tracker
-from kalshi_toolbox.paper.tracker import get_all_signals, summarize_signals
+from kalshi_toolbox.paper.review import dollars as _money, read_report
+from kalshi_toolbox.utils.execution_time import execution_time
 from kalshi_toolbox.utils.local_html import write_local_html
 
 # Match only the original generated paper dashboard on a first upgrade.
@@ -17,21 +18,15 @@ _LEGACY = """<!DOCTYPE html>
 <title>Kalshi AI Bot — Paper Trading Dashboard</title>""".encode()
 
 
-def _money(value, digits=2):
-    if value is None:
-        return "—"
-    return ("−" if value < 0 else "") + f"${abs(value):,.{digits}f}"
-
-
 def _series(signals: list[dict]) -> list[tuple[float, float]]:
     """Cumulative dollars in settlement order. Stop the chart if a row lacks P&L."""
     rows = [row for row in signals if row["outcome"] != "pending"]
     if not rows or any(r["estimated_net_pnl"] is None or not r["settled_at"] for r in rows):
         return []
     values = [(0.0, 0.0)]
-    for s in sorted(rows, key=lambda row: (row["settled_at"], row["id"])):
+    for s in sorted(rows, key=lambda row: (datetime.fromisoformat(row["settled_at"]), row["id"])):
         gross, net = values[-1]
-        values.append((gross + s["pnl"], net + s["estimated_net_pnl"]))
+        values.append((round(gross + s["pnl"], 4), round(net + s["estimated_net_pnl"], 4)))
     return values
 
 
@@ -70,7 +65,7 @@ def _row(s):
     confidence = f"{s['confidence']:.0%}" if isinstance(s["confidence"], (int, float)) else "—"
     title = escape(s["market_title"])
     return f"""<tr>
-      <td data-label="Entry UTC">{escape(s["timestamp"][:16].replace("T", " "))}</td>
+      <td data-label="Entry UTC">{execution_time(s["timestamp"]):%Y-%m-%d %H:%M}</td>
       <td><details><summary>{title}</summary><small>{escape(s["market_id"])}</small>
           <p>{escape(s["reasoning"] or "No notes")}</p></details></td>
       <td data-label="Side · Price">{escape(s["side"])} · {s["entry_price"]:.1%}</td>
@@ -82,8 +77,7 @@ def _row(s):
 
 def generate_html(output_path: str | None = None) -> str:
     """Render from one SQLite read. Signal details belong on the operator's device."""
-    signals = get_all_signals()
-    stats = summarize_signals(signals)
+    signals, stats = read_report()
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     metrics = [
         ("Total Signals", stats["total_signals"]),
