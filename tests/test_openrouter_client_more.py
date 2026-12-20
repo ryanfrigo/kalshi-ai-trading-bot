@@ -463,17 +463,17 @@ def test_parse_truncated_without_closing_brace_returns_none(parse):
     assert parse('```json\n{"action": "BUY", "side": "YES"') is None
 
 
-def test_parse_truncated_after_nested_object_is_repaired(parse):
+def test_parse_truncated_after_nested_object_is_not_actionable(parse):
     d = parse('{"action":"BUY","side":"NO","limit_price":40,"confidence":0.8,"meta":{"a":1}')
-    assert d is not None and (d.side, d.limit_price, d.confidence) == ("NO", 40, 0.8)
+    assert d is None
 
 
-def test_parse_missing_confidence_defaults_to_half(parse):
+def test_missing_forecast_has_no_default_trade_probability(parse):
     d = parse('{"action": "BUY", "side": "YES", "limit_price": 55}')
-    assert d.confidence == 0.5 and d.limit_price == 55
+    assert d is None
 
 
-@pytest.mark.parametrize("raw,norm", [("buy_yes", "BUY"), ("BUY_NO", "BUY"), ("Buy", "BUY"),
+@pytest.mark.parametrize("raw,norm", [("buy_yes", "BUY"), ("Buy", "BUY"),
                                       ("sell", "SELL"), ("hold", "SKIP"), ("", "SKIP"),
                                       ("LIQUIDATE", "SKIP")])
 def test_action_normalisation(parse, raw, norm):
@@ -535,13 +535,30 @@ def test_parse_caps_reasoning_at_1000_chars(parse):
     assert d is not None and d.reasoning == "x" * 1000
 
 
-@pytest.mark.xfail(strict=True, reason="openrouter_client.py:693-698 greedy `\\{.*\\}` over a reply "
-                   "with a second brace group (e.g. a trailing example '{like this}') builds invalid "
-                   "JSON; json_repair gives up and the parse returns None, "
-                   "discarding a valid first object (a skipped trade, not a wrong one)")
 def test_parse_reply_with_trailing_brace_text_uses_first_object(parse):
     d = parse(GOOD_JSON + "\nNote: use the format {action: BUY} always")
     assert d is not None and d.limit_price == 55 and d.confidence == 0.72
+
+
+def test_buy_no_implies_no_and_cannot_contradict_explicit_side(parse):
+    assert parse(GOOD_JSON.replace("BUY", "BUY_NO")) is None
+    implied = parse('{"action":"BUY_NO","limit_price":55,"confidence":0.7}')
+    assert implied.action == "BUY" and implied.side == "NO"
+
+
+@pytest.mark.parametrize("reply", [
+    GOOD_JSON + GOOD_JSON, "[" + GOOD_JSON + "]",
+    GOOD_JSON + '\n{"action":"SKIP"}', GOOD_JSON + '\n{"action":',
+    GOOD_JSON.replace("0.72", "true"), GOOD_JSON.replace("55", "55.9"),
+    GOOD_JSON.replace("55", "55.0000000000000000001"),
+    GOOD_JSON.replace("55", '"5_5"'),
+    GOOD_JSON.replace("0.72", "1.0000000000000000000001"),
+    GOOD_JSON.replace("55", "true"), GOOD_JSON.replace('"side": "YES", ', ""),
+    GOOD_JSON.replace("0.72", '0.72, "confidence": 0.91'),
+    GOOD_JSON.replace("0.72", '0.72, "data": {"x": 0, "x": 1}'),
+])
+def test_ambiguous_or_wrong_unit_response_is_never_actionable(parse, reply):
+    assert parse(reply) is None
 
 
 async def test_decision_with_nonstring_content_is_handled(make, sleeps):
@@ -556,10 +573,30 @@ def test_trading_prompt_handles_dollar_and_cent_fields_and_truncates_news(make):
     p = c._build_trading_prompt({"title": "T", "yes_bid_dollars": "0.40", "yes_ask_dollars": "0.50",
                                  "no_bid_dollars": "0.50", "no_ask_dollars": "0.60"},
                                 {"cash": 100.0, "max_trade_value": 5.0}, "n" * 900)
-    assert "YES price: 0.45c" in p and "Max trade value: $5.00" in p
+    assert '"yes_reference_cents": 45.0' in p and '"no_reference_cents": 55.0' in p
+    assert "$5.00" not in p and "cash" not in p
     assert "n" * 800 + "..." in p and "n" * 801 not in p
     legacy = c._build_trading_prompt({"yes_bid": 40, "yes_ask": 50, "no_bid": 50, "no_ask": 60}, {"balance": 10}, "")
-    assert "YES price: 45.0c" in legacy and "Unknown Market" in legacy
+    assert '"yes_reference_cents": 45.0' in legacy and "Unknown Market" in legacy
+
+
+def test_internal_price_fields_are_in_dollars_and_portfolio_is_never_sent(make):
+    client = make()
+    market = {"title": "Q", "yes_price": 0.29, "no_price": 0.72, "volume": 1400}
+    private = {"cash": 1260.14, "available_balance": 1982, "max_trade_value": 500, "marker": "PRIVATE"}
+    prompt = client._build_trading_prompt(market, private, "")
+    assert prompt == client._build_trading_prompt(market, {}, "")
+    assert '"yes_reference_cents": 29.0' in prompt
+    assert '"no_reference_cents": 72.0' in prompt
+    assert '"volume_contracts": 1400' in prompt
+
+
+@pytest.mark.parametrize("market", [
+    {}, {"yes_price": 52}, {"yes_price": True}, {"yes_bid_dollars": "0.52"},
+    {"yes_bid": 56, "yes_ask": 54}, {"yes_bid": 50, "yes_ask_dollars": "0.52"},
+])
+def test_missing_or_mixed_quote_does_not_invent_a_midpoint(make, market):
+    assert '"yes_reference_cents": null' in make()._build_trading_prompt(market, {}, "")
 
 
 def test_cost_summary_only_lists_used_models(make):

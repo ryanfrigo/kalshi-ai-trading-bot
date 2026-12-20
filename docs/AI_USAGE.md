@@ -11,6 +11,16 @@ The gateway checks `DAILY_AI_COST_LIMIT` before a call, retry or fallback. A sin
 - New gateway diagnostic rows store charge category, date, token count and cost. Prompts, answers, market identifiers and strategy names are withheld. Older rows and other jobs can still contain sensitive material. A prompt sent to an external model leaves your machine. Keep private inputs out of model calls.
 - A structured refusal can allow another attempt. The gateway checks [provider error status](https://openrouter.ai/docs/api_reference/errors-and-debugging), the error body and any billing evidence. A 400 can move to another model. A 429 or 503 can retry after backoff. A delay outside the retry window stops the call. Authentication and credit failures stop fallbacks.
 
+## What a model decision means
+
+The directional decision job reads [contract rules](https://docs.kalshi.com/api-reference/market/get-market) and sends the question, rules, price references, volume, time remaining and any news context. Keep sensitive material out of those fields. Position sizing and the account balance stay local to this job. This protection does not cover custom prompts, unrelated strategies or third-party integrations.
+
+A reference of 45 means 45 cents. An internal price of 0.45 dollars and a bid/ask pair of 40 and 50 cents both yield that reference. The price a buyer can actually pay may be higher. With a missing quote the reference stays unknown.
+
+The model proposes a side and a maximum price in whole cents. Its confidence is the estimated payout probability for that side on a 0 to 1 scale. The decision job considers only an explicit buy with a valid side and a reference at or below the maximum. A skip or sell cannot create an entry. Incomplete JSON, conflicting sides, duplicate keys and ambiguous proposals are rejected. A fallback may generate a separate proposal.
+
+A proposal is research input. Recheck executable prices, fees, liquidity, exposure, account ownership and risk controls independently before any execution.
+
 ## If the client stops
 
 `logs/daily_openrouter_usage.pkl` is the local gateway record. The legacy wrapper also mirrors its calls to `logs/daily_ai_usage.pkl`. They can describe the same work. **Do not add their totals.** Both use the local calendar day. Existing valid records carry forward on upgrade.

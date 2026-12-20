@@ -16,6 +16,7 @@ from datetime import datetime
 from kalshi_toolbox.utils.database import DatabaseManager, Market, Position
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
+from kalshi_toolbox.clients.usage_record import amount
 from kalshi_toolbox.clients.xai_client import XAIClient
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
 
@@ -62,6 +63,24 @@ def _calculate_dynamic_quantity(
     return quantity
 
 
+def _valid_entry(decision, market: Market) -> bool:
+    """Only an explicit buy within its own side's ceiling can propose an entry."""
+    if getattr(decision, "action", None) != "BUY":
+        return False
+    side = getattr(decision, "side", None)
+    if side not in ("YES", "NO"):
+        return False
+    ceiling = getattr(decision, "limit_price", None)
+    confidence = getattr(decision, "confidence", None)
+    reference = market.yes_price if side == "YES" else market.no_price
+    return (
+        type(ceiling) is int and 1 <= ceiling <= 99
+        and type(confidence) in (int, float) and 0 <= confidence <= 1
+        and type(reference) in (int, float) and 0 < reference <= ceiling / 100
+        and market.expiration_ts > time.time()
+    )
+
+
 async def make_decision_for_market(
     market: Market,
     db_manager: DatabaseManager,
@@ -78,11 +97,9 @@ async def make_decision_for_market(
     try:
         # CHECK 1: Daily budget enforcement
         daily_cost = await db_manager.get_daily_ai_cost()
-        if daily_cost >= settings.trading.daily_ai_budget:
-            logger.warning(
-                f"Daily AI budget of ${settings.trading.daily_ai_budget} exceeded. "
-                f"Current cost: ${daily_cost:.3f}. Skipping analysis."
-            )
+        budget = settings.trading.daily_ai_budget
+        if not amount(daily_cost) or not amount(budget) or daily_cost >= budget:
+            logger.warning("Daily model budget exhausted or unavailable. Skipping analysis.")
             return None
 
         # CHECK 2: Recent analysis deduplication
@@ -109,12 +126,38 @@ async def make_decision_for_market(
             logger.info(f"Market {market.market_id} in excluded category '{market.category}'. Skipping.")
             return None
 
+        if not amount(market.expiration_ts) or market.expiration_ts <= time.time():
+            return None
         # Get real-time portfolio balance
         balance_response = await kalshi_client.get_balance()
-        available_balance = balance_response.get("balance", 0) / 100  # Convert cents to dollars
-        portfolio_data = {"available_balance": available_balance}
-        
-        logger.info(f"Current available balance: ${available_balance:.2f}")
+        # Keep account information on this side of the model boundary.
+        balance_cents = balance_response.get("balance")
+        if not amount(balance_cents) or balance_cents == 0:
+            return None
+        available_balance = balance_cents / 100
+        details = (await kalshi_client.get_market(market.market_id)).get("market", {})
+        if (
+            details.get("ticker", market.market_id) != market.market_id
+            or details.get("status", "active") != "active"
+        ):
+            return None
+        primary = details.get("rules_primary") or details.get("rules")
+        secondary = details.get("rules_secondary")
+        if not isinstance(primary, str) or not primary.strip():
+            return None
+        if secondary is not None and not isinstance(secondary, str):
+            return None
+        rules = primary.strip()
+        if isinstance(secondary, str) and secondary.strip():
+            rules += "\n" + secondary.strip()
+        if len(rules) > 4000 or len(market.title) > 500:
+            return None
+        market_data = {
+            "ticker": market.market_id, "title": market.title, "rules": rules,
+            "yes_price": market.yes_price, "no_price": market.no_price,
+            "volume": market.volume, "expiration_ts": market.expiration_ts,
+            "days_to_expiry": (market.expiration_ts - time.time()) / 86400,
+        }
 
         # Initialize tracking variables
         total_analysis_cost = 0.0
@@ -135,8 +178,8 @@ async def make_decision_for_market(
                 news_summary = f"Near-expiry high-confidence analysis. Market at {market.yes_price:.2f}"
                 
                 decision = await xai_client.get_trading_decision(
-                    market_data={"title": market.title, "yes_price": market.yes_price},
-                    portfolio_data=portfolio_data,
+                    market_data=market_data,
+                    portfolio_data={},
                     news_summary=news_summary
                 )
                 
@@ -148,6 +191,12 @@ async def make_decision_for_market(
                     logger.warning(f"No decision was made for market {market.market_id}. Skipping.")
                     await db_manager.record_market_analysis(
                         market.market_id, "SKIP", 0.0, total_analysis_cost, "no_decision"
+                    )
+                    return None
+
+                if not _valid_entry(decision, market):
+                    await db_manager.record_market_analysis(
+                        market.market_id, "SKIP", 0.0, total_analysis_cost, "no_eligible_buy"
                     )
                     return None
 
@@ -239,17 +288,6 @@ async def make_decision_for_market(
             sentiment_enabled=sentiment_analysis,
         )
         
-        # Cost-optimized market data fetching
-        full_market_data_response = await kalshi_client.get_market(market.market_id)
-        full_market_data = full_market_data_response.get("market", {})
-        rules = full_market_data.get("rules", "No rules available.")
-        
-        market_data = {
-            "ticker": market.market_id, "title": market.title, "rules": rules,
-            "yes_price": market.yes_price, "no_price": market.no_price,
-            "volume": market.volume, "expiration_ts": market.expiration_ts,
-        }
-
         # COST OPTIMIZATION: Skip expensive news search for low-volume markets
         if (settings.trading.skip_news_for_low_volume and
             market.volume < settings.trading.news_search_volume_threshold):
@@ -309,7 +347,7 @@ async def make_decision_for_market(
         # --- LLM Decision (single-model via OpenRouter fallback chain) ---
         decision = await xai_client.get_trading_decision(
             market_data=market_data,
-            portfolio_data=portfolio_data,
+            portfolio_data={},
             news_summary=news_summary,
         )
         total_analysis_cost += 0.015
@@ -318,6 +356,12 @@ async def make_decision_for_market(
             logger.warning(f"No decision was made for market {market.market_id}. Skipping.")
             await db_manager.record_market_analysis(
                 market.market_id, "SKIP", 0.0, total_analysis_cost, "no_decision"
+            )
+            return None
+
+        if not _valid_entry(decision, market):
+            await db_manager.record_market_analysis(
+                market.market_id, "SKIP", 0.0, total_analysis_cost, "no_eligible_buy"
             )
             return None
 
