@@ -90,21 +90,21 @@ pip install -e '.[mcp]'
 
 | Tool        | Kind        | What it does                                                                 |
 |-------------|-------------|------------------------------------------------------------------------------|
-| `brief`     | read-only*  | Governor verdict, equity, fractional positions and paged resting orders       |
+| `brief`     | read-only   | Preview the governor, equity, positions and resting orders without updating the baseline. |
 | `status`    | read-only   | Balance, portfolio value, active event positions                             |
-| `settle`    | read-only*  | Pull recent primary-subaccount settlements and summarize local results. Mixed positions add dollars only. Writes a local log. |
-| `learnings` | read-only*  | Reconcile outcomes → calibration + edge + candidate learnings (`dry=true` default)|
+| `settle`    | local write | Read primary-account settlements, append new rows to the local log and summarize it. Mixed positions add dollars only. |
+| `learnings` | local write | Preview reconciled outcomes by default. With `dry=false`, this can replace journal entries and append learnings. |
 | `edge`      | read-only   | **The headline:** Brier / log-loss / edge-vs-book + a gated verdict          |
 | `policy`    | read-only   | The Edge Policy your settled record earns (blocks / warnings / haircuts) — the pre-trade gate |
-| `scores`    | read-only*  | Category scores, win rates, allocation limits                                |
+| `scores`    | read-only   | Read saved category scores and blocks from an inactive `./trading_system.db`. An empty list means no scores were found. |
 | `history`   | read-only   | Private trade rows and totals from `./trading_system.db` in the server's working directory. The client can see them. Use [CLI status only](STRATEGY_REVIEW.md#find-the-local-trade-history) for private checks. |
 | `hunt`      | read-only   | Broad live-book scan for edge candidates (research material, not a buy list) |
 | `trade`     | **mutating**| Place ONE guarded order — **dry-run unless `confirm=true`**                   |
 | `close`     | **mutating**| Sell (close) a position — **dry-run unless `confirm=true`**                  |
 
-Here, read-only refers to the exchange. Tools marked with an asterisk may update local files such as the governor baseline, journal, settlement log or SQLite schema. In `brief`, null balances or any `read_errors` mean the snapshot is incomplete. The whole-contract `close` helper leaves fractional remainders.
+Read-only tools can still send private records to the client. Use an inactive database copy for `scores` and `history`. In `brief`, null balances or any `read_errors` mean the snapshot is incomplete. The whole-contract `close` helper leaves fractional remainders.
 
-`trade` and `close` carry the `destructiveHint` annotation. The other tools carry `readOnlyHint`. These annotations help clients display warnings. They do not enforce authorization.
+Seven tools carry `readOnlyHint=true`. Both local writers set it to `false`, even when a preview is the default. `learnings`, `trade` and `close` also set `destructiveHint=true`. These hints help clients display warnings. They cannot enforce authorization.
 
 ## Trading server configuration
 

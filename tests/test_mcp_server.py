@@ -27,7 +27,7 @@ EXPECTED_TOOLS = {
     "brief", "settle", "learnings", "edge", "policy", "status",
     "scores", "history", "hunt", "trade", "close",
 }
-READ_ONLY = {"brief", "settle", "learnings", "edge", "policy", "status", "scores", "history", "hunt"}
+READ_ONLY = {"brief", "edge", "policy", "status", "scores", "history", "hunt"}
 MUTATING = {"trade", "close"}
 
 
@@ -49,6 +49,33 @@ def test_read_only_tools_annotated_read_only():
     by_name = {t.name: t for t in _list_tools()}
     for name in READ_ONLY:
         assert by_name[name].annotations.readOnlyHint is True, name
+
+
+def test_documented_write_access_matches_client_discovery():
+    from pathlib import Path
+
+    guide = (Path(__file__).resolve().parents[1] / "docs" / "MCP.md").read_text(encoding="utf-8")
+    table = guide.split("## Tools\n", 1)[1].strip().split("\n\n", 1)[0]
+    rows = [line.split("|") for line in table.splitlines()[2:]]
+    access = {row[1].strip(" `"): row[2].strip(" *") for row in rows}
+    assert access.keys() == EXPECTED_TOOLS
+    assert {name for name, kind in access.items() if kind == "read-only"} == READ_ONLY
+    assert {name for name, kind in access.items() if kind == "local write"} == {"settle", "learnings"}
+    assert {name for name, kind in access.items() if kind == "mutating"} == MUTATING
+
+
+def test_client_discovery_accounts_for_local_writes_even_with_a_dry_default():
+    tools = {tool.name: tool for tool in _list_tools()}
+    assert {name for name, tool in tools.items() if tool.annotations.readOnlyHint} == READ_ONLY
+    for name in ("settle", "learnings"):
+        tool = tools[name]
+        assert tool.annotations.readOnlyHint is False
+        assert tool.annotations.openWorldHint is True
+        assert tool.annotations.idempotentHint is False
+        assert "local" in tool.description
+    assert tools["settle"].annotations.destructiveHint is False
+    assert tools["learnings"].annotations.destructiveHint is True
+    assert tools["learnings"].inputSchema["properties"]["dry"]["default"] is True
 
 
 def test_mutating_tools_annotated_destructive_not_read_only():

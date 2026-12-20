@@ -1236,8 +1236,7 @@ async def test_read_only_tools_send_only_gets_and_never_touch_the_order_path(ex,
         "total_cost_dollars": "1.00", "total_cost_shares_fp": "3.00",
         "realized_pnl_dollars": "0.00", "fees_paid_dollars": "0.02",
     }]
-    # History and scores read the same local database. Isolate history before
-    # the scorer initializes its own tables in that file.
+    # Reading history and scores must leave this history-only database unchanged.
     db = tmp_path / "trading_system.db"
     con = sqlite3.connect(db)
     con.execute("CREATE TABLE trade_logs (market_id, side, entry_price, exit_price, quantity, "
@@ -1270,12 +1269,11 @@ async def test_read_only_tools_send_only_gets_and_never_touch_the_order_path(ex,
     assert out["status"]["open_market_count"] == 1
     assert out["status"]["active_positions"][0]["fees"] == 0.02
     assert out["history"]["total_trades"] == 1
-    # A brief has no authority to create a baseline or lock. Only the
-    # score tables change here. There are no new settlements to record.
+    # There are no new settlements to record. A request for scores must not
+    # initialize tables, seed results or migrate a database.
     assert out["brief"]["governor"]["preview"]
-    changed = {k for k in after if before.get(k) != after[k]}
-    assert changed == {"trading_system.db"}, changed
-    assert before.keys() <= after.keys()
+    assert out["scores"] == []
+    assert before == after
 
 
 async def test_learnings_default_dry_writes_no_journal_or_learnings(ex, tmp_path):

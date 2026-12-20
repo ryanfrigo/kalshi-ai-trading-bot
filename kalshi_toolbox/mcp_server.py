@@ -3,19 +3,21 @@
 This is the distribution layer: it lets any MCP
 client (Claude Desktop, Claude Code, etc.) drive the SAME governor-gated tools the
 CLI already exposes — ``brief``, ``settle``, ``learnings``, ``edge``, ``hunt`` and
-the two mutating hands ``trade`` / ``close``.
+the two order tools ``trade`` and ``close``.
 
 TRUST MODEL (read this before connecting):
   - Runs LOCALLY on the user's own machine, against the user's own Kalshi key.
   - Signing uses the local private-key file. The client sends the key ID,
     timestamp and signature with authenticated requests to the exchange.
-  - It adds NO new authority. Every tool calls an EXISTING function; the mutating
+  - It adds NO new authority. Every tool calls an EXISTING function; the order
     tools route through ``place_guarded_order`` / ``close_position``, which enforce
     the risk governor (daily-loss + drawdown kill switch + manual halt) and the 10%
     per-position cap. There is no code path here that bypasses them.
 
 SAFETY:
-  - The two mutating tools (``trade``, ``close``) default to ``confirm=False`` →
+  - The settlement tool can append local records. Learnings can update the
+    decision journal and the local learnings file when dry=False.
+  - The two order tools (``trade``, ``close``) default to ``confirm=False`` →
     they return a DRY-RUN preview (the guard checks, the capped size) and place NO
     order. A model can supply a Boolean True. Use the separate review server
     to remove order tools entirely. The client governor runs at submission.
@@ -35,7 +37,12 @@ mcp = FastMCP("kalshi-trading")
 
 # Annotation presets (MCP hints to the client about a tool's nature).
 _READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=True)
-_MUTATING = ToolAnnotations(destructiveHint=True, openWorldHint=True)
+_APPEND = ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True,
+)
+_MUTATING = ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True,
+)
 
 
 async def _with_client(fn):
@@ -54,7 +61,7 @@ async def _with_client(fn):
 
 
 # ---------------------------------------------------------------------------
-# READ-ONLY tools — surface the same JSON the CLI already produces.
+# Tools without exchange writes. Local recording has separate annotations.
 # ---------------------------------------------------------------------------
 
 @mcp.tool(annotations=_READ_ONLY)
@@ -72,11 +79,10 @@ async def brief() -> Dict[str, Any]:
         raise RuntimeError("Account preview unavailable. Verify local settings and connection.") from None
 
 
-@mcp.tool(annotations=_READ_ONLY)
+@mcp.tool(annotations=_APPEND)
 async def settle() -> Dict[str, Any]:
-    """Pull recent primary-subaccount settlements, append new ones to the local log,
-    and summarize single-side wins and all settlement P&L. Read-only vs. the account
-    (writes only the local settlements log). Mirrors ``cli.py settle``."""
+    """Append new primary-account settlements to the local log and summarize them.
+    Reads private exchange data. Creates or appends local records. No orders."""
     from kalshi_toolbox.agent.settle import (
         fetch_settlements, settlement_pnl, record_settlements,
         summarize_settlements, load_settlements,
@@ -92,13 +98,11 @@ async def settle() -> Dict[str, Any]:
     return await _with_client(_run)
 
 
-@mcp.tool(annotations=_READ_ONLY)
+@mcp.tool(annotations=_MUTATING)
 async def learnings(dry: StrictBool = True) -> Dict[str, Any]:
-    """Reconcile settled outcomes into the journal and surface candidate learnings
-    (calibration + per-category/side edge + deterministic flag rules). Defaults to
-    ``dry=True`` (no journal/learnings writes) for a read-only preview; pass
-    ``dry=False`` to persist reconciled outcomes + new learnings. Mirrors
-    ``cli.py learnings --json``."""
+    """Preview reconciled outcomes and candidate learnings from private records.
+    With dry=True (default), keep the preview in memory. With dry=False, update
+    the local journal and save new learnings. No orders."""
     from datetime import date as _date
 
     from kalshi_toolbox.agent.settle import fetch_settlements, settlement_pnl
@@ -205,13 +209,18 @@ async def status() -> Dict[str, Any]:
 
 @mcp.tool(annotations=_READ_ONLY)
 async def scores() -> List[Dict[str, Any]]:
-    """Current category scores, win rates, ROI, and allocation limits from the
-    scoring system (score < 30 = BLOCKED). Read-only. Mirrors ``cli.py scores``."""
-    from kalshi_toolbox.strategies.category_scorer import CategoryScorer
+    """Read private category scores and blocks from an inactive local trading_system.db.
+    Returns an empty list if no scores are saved. Never creates tables or seeds results."""
+    import asyncio
 
-    scorer = CategoryScorer()
-    await scorer.initialize()
-    return await scorer.get_all_scores()
+    from kalshi_toolbox.agent.score_review import saved_scores
+
+    try:
+        return await asyncio.to_thread(saved_scores)
+    except Exception:
+        raise RuntimeError(
+            "Category scores unavailable. Verify the inactive local database and score tables."
+        ) from None
 
 
 @mcp.tool(annotations=_READ_ONLY)
@@ -264,7 +273,7 @@ async def hunt(top: int = 25, books: bool = True) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# MUTATING tools — dry-run by default; route through the guarded functions.
+# Order tools preview by default and use the same guards as the CLI.
 # ---------------------------------------------------------------------------
 
 async def _order_call(fn, *, confirm: bool):
