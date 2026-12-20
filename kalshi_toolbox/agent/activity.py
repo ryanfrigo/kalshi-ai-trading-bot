@@ -7,7 +7,8 @@ positive signed holding means YES and each negative holding means NO.
 from __future__ import annotations
 
 import re
-from contextlib import contextmanager
+from collections.abc import Callable
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -84,6 +85,7 @@ class _Book:
     ids: set[str] = field(default_factory=set)
     settled: set[str] = field(default_factory=set)
     orders: dict[str, tuple[str, str]] = field(default_factory=dict)
+    checkpoints: list[str] = field(default_factory=list)
     fills: int = 0
     events: int = 0
     contracts: Decimal = Decimal(0)
@@ -202,7 +204,7 @@ def _review(source: str, month: str | None) -> tuple[dict, _Book]:
     if len(source.encode("utf-8")) > _LIMIT:
         raise ReviewError("ledger_input")
     book = _Book()
-    checkpoints = [HEADER]
+    checkpoints = book.checkpoints
     locations = []
     last = kind = None
     for n, line in enumerate(source.removesuffix("\n").split("\n"), 1):
@@ -237,7 +239,7 @@ def _review(source: str, month: str | None) -> tuple[dict, _Book]:
     if kind != "checkpoint" or len(locations) < 2:
         raise ReviewError("sequence")
     try:
-        metrics = review_csv("\n".join(checkpoints) + "\n", month=month)
+        metrics = review_csv(HEADER + "\n" + "\n".join(checkpoints) + "\n", month=month)
     except ReviewError as exc:
         raise ReviewError(exc.code, locations[exc.row - 2] if exc.row else None) from None
     metrics.update(fills=book.fills, settlements=len(book.settled))
@@ -258,16 +260,21 @@ def _read(path: Path):
         raise ReviewError("ledger_input") from None
 
 
-def _linked(previous: _Book, current: _Book) -> bool:
+def _link_issue(previous: _Book, current: _Book) -> str | None:
+    if (previous.scope, previous.policy, previous.closing) != (
+        current.scope,
+        current.policy,
+        current.opening,
+    ):
+        return "ledger_link"
+    if not previous.ids.isdisjoint(current.ids):
+        return "duplicate"
     active = {market for market, _ in current.orders.values()} | current.settled
-    return (
-        previous.scope == current.scope
-        and previous.policy == current.policy
-        and previous.closing == current.opening
-        and previous.ids.isdisjoint(current.ids)
-        and previous.settled.isdisjoint(active)
-        and all(previous.orders.get(oid, terms) == terms for oid, terms in current.orders.items())
-    )
+    if not previous.settled.isdisjoint(active):
+        return "settlement"
+    if any(previous.orders.get(oid, terms) != terms for oid, terms in current.orders.items()):
+        return "order"
+    return None
 
 
 def review_file(path: Path, *, month: str | None = None, previous: Path | None = None) -> dict:
@@ -283,6 +290,76 @@ def review_file(path: Path, *, month: str | None = None, previous: Path | None =
                     _, prior = _review(earlier, f"{end.year:04d}-{end.month:02d}")
             except (ReviewError, OverflowError):
                 raise ReviewError("previous") from None
-            if not _linked(prior, book):
+            if _link_issue(prior, book):
                 raise ReviewError("ledger_link")
     return metrics
+
+
+def _month_names(start: str, end: str) -> list[str]:
+    first = _month_window(start)[0]
+    last = _month_window(end)[0]
+    count = (last.year - first.year) * 12 + last.month - first.month + 1
+    # All source files stay open until the last month has been checked.
+    if not 1 <= count <= 60:
+        raise ReviewError("ledger_range")
+    months = []
+    for i in range(count):
+        years, month = divmod(first.month - 1 + i, 12)
+        months.append(f"{first.year + years:04d}-{month + 1:02d}")
+    return months
+
+
+def _review_months(names: list[str], read: Callable[[str], str]) -> dict:
+    history = None
+    monthly = {}
+    size = 0
+    for name in names:
+        text = read(name)
+        size += len(text.encode("utf-8"))
+        if size > _LIMIT:
+            raise ReviewError("ledger_range")
+        monthly[name], current = _review(text, name)
+        if history is None:
+            history = current
+            continue
+        issue = _link_issue(history, current)
+        if issue:
+            raise ReviewError(issue)
+        history.ids.update(current.ids)
+        history.settled.update(current.settled)
+        history.orders.update(current.orders)
+        history.closing = current.closing
+        history.fills += current.fills
+        # The two boundary checkpoints describe the same instant. Keep the
+        # close with its activity, then continue without resetting the peak.
+        history.checkpoints.extend(current.checkpoints[1:])
+
+    if history is None:
+        raise ReviewError("ledger_range")
+    totals = review_csv(
+        HEADER + "\n" + "\n".join(history.checkpoints) + "\n", include_boundaries=True
+    )
+    totals.update(fills=history.fills, settlements=len(history.settled))
+    return {"months": monthly, "totals": totals}
+
+
+def review_months(directory: Path, *, start: str, end: str) -> dict:
+    """Review YYYY-MM.jsonl copies for every month in the inclusive interval.
+
+    Return private aggregates only after checking all source versions, cash,
+    inventory, cross-month identity and finality. Evidence before the start
+    and omitted activity cannot be inferred from the supplied files.
+    """
+    names = _month_names(start, end)
+    try:
+        root = directory.absolute()
+        if root.is_symlink() or not root.is_dir():
+            raise ReviewError("ledger_input")
+        with ExitStack() as stack:
+
+            def read(name: str) -> str:
+                return stack.enter_context(_read(root / (name + ".jsonl")))
+
+            return _review_months(names, read)
+    except OSError:
+        raise ReviewError("ledger_input") from None

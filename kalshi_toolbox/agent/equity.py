@@ -59,6 +59,7 @@ ISSUES = {
     "order": "An order ID changed market or direction. Check the original fills.",
     "settlement": "Check the settlement result, signed holding, payout and subsequent activity.",
     "ledger_link": "Check prior cash, inventory, marks, IDs and ending settlements.",
+    "ledger_range": "Supply consecutive UTC months in order, up to 60 files and 8 MiB combined.",
 }
 
 
@@ -121,7 +122,7 @@ def _month_window(month: str) -> tuple[datetime, datetime]:
         raise ReviewError("month") from None
 
 
-def _calculate(rows, month: str | None) -> dict:
+def _calculate(rows, month: str | None, *, include_boundaries: bool = False) -> dict:
     window = _month_window(month) if month is not None else None
     if next(rows, None) != HEADER.split(","):
         raise ReviewError("schema", 1)
@@ -185,7 +186,7 @@ def _calculate(rows, month: str | None) -> dict:
         "time_weighted_return_pct": show((nav - 1) * 100),
         "max_observed_drawdown_pct": show(max_dd * 100),
     }
-    if window:
+    if window or include_boundaries:
         metrics.update(
             opening_cash_usd=show(first.cash),
             opening_marks_usd=show(first.mark),
@@ -201,7 +202,7 @@ def _calculate(rows, month: str | None) -> dict:
     return metrics
 
 
-def review_csv(source: str, *, month: str | None = None) -> dict:
+def review_csv(source: str, *, month: str | None = None, include_boundaries: bool = False) -> dict:
     """Verify the full series before releasing any metrics."""
     if len(source.encode("utf-8")) > _MAX_BYTES:
         raise ReviewError("input")
@@ -210,7 +211,11 @@ def review_csv(source: str, *, month: str | None = None) -> dict:
         # isolate the ratio rounding and traps from the embedding application.
         with localcontext(Context(prec=48)) as ctx:
             ctx.traps[Underflow] = True
-            return _calculate(csv.reader(io.StringIO(source, newline=""), strict=True), month)
+            return _calculate(
+                csv.reader(io.StringIO(source, newline=""), strict=True),
+                month,
+                include_boundaries=include_boundaries,
+            )
     except csv.Error:
         raise ReviewError("schema") from None
     except DecimalException:
