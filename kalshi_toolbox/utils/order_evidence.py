@@ -52,7 +52,7 @@ def checked_order_response(response: dict, oid: str) -> dict:
     """
     _require_read(response)
     order = _require_read(response.get("order"))
-    if order.get("order_id") != identifier(oid):
+    if order.get("order_id") != order_path_id(oid):
         raise ValueError("wrong order in response")
     for field in (
         "order_id", "client_order_id", "ticker", "market_ticker", "status",
@@ -111,7 +111,7 @@ def verify_identity(order: dict, ticker: str, side: str, action: str) -> str:
         raise ValueError("wrong market")
     if direction(order) != requested_direction({"action": action, "side": side}):
         raise ValueError("wrong exposure")
-    return identifier(order["order_id"])
+    return order_path_id(order["order_id"])
 
 
 @exact_amounts()
@@ -199,8 +199,11 @@ async def find_order_by_request(coid: str, ticker: str, client) -> dict | None:
                     if found is not None and not same_records([order], [found]):
                         raise LookupError("conflicting order receipts")
                     found = deepcopy(order)
-    if found is not None and found["order_id"] in elsewhere:
-        raise LookupError("conflicting order ownership")
+    if found is not None:
+        # Finish both histories before accepting an ID for a detail lookup.
+        oid = order_path_id(found["order_id"])
+        if oid in elsewhere:
+            raise LookupError("conflicting order ownership")
     return found
 
 

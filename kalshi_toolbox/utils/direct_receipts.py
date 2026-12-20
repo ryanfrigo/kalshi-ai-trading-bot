@@ -13,6 +13,7 @@ from kalshi_toolbox.utils.order_evidence import (
     TERMINAL,
     direction,
     identifier,
+    order_path_id,
     require_primary,
     requested_direction,
 )
@@ -92,14 +93,14 @@ def verify_acknowledgement(data: object, submitted: dict) -> Acknowledgement:
     """Reject contradictory fields even when they are duplicated outside 'order'."""
     if not isinstance(data, dict) or not isinstance(order := data.get("order", data), dict):
         raise ValueError("missing order acknowledgement")
-    oid = identifier(order.get("order_id"))
+    # A claimed order must be addressable by the independent detail lookup.
+    oid = order_path_id(order.get("order_id"))
     identifier(submitted["client_order_id"])
     identifier(submitted["ticker"])
     count = fixed_count(submitted["count"])
     price = fixed_amount(submitted["price"])
     if (
-        oid.startswith("coid:")
-        or not count
+        not count
         or not 0 < price < 1
         or submitted["side"] not in ("bid", "ask")
         or submitted["time_in_force"] not in ("good_till_canceled", "immediate_or_cancel")
