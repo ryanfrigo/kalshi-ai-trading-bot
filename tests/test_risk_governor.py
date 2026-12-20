@@ -107,25 +107,25 @@ def test_two_governors_cannot_overwrite_a_new_high_with_an_older_read(tmp_path):
     asyncio.run(slow.check(100_000))
     read = Event()
     high_saved = Event()
-    save = slow.save_state
+    save = slow._save_locked
 
-    def delayed(state):
+    def delayed(state, before):
         # Without read-modify-write locking, the high reading could commit
         # here and then be silently replaced by our older, smaller peak.
         read.set()
         high_saved.wait(0.15)
-        save(state)
+        save(state, before)
 
     def second():
         assert read.wait(3)
         asyncio.run(high.check(150_000))
         high_saved.set()
 
-    slow.save_state = delayed
+    slow._save_locked = delayed
     with ThreadPoolExecutor(max_workers=2) as workers:
         first = workers.submit(asyncio.run, slow.check(101_000))
         other = workers.submit(second)
-        first.result(timeout=5)
+        assert not first.result(timeout=5).halted
         other.result(timeout=5)
     assert high.load_state()["peak_equity_cents"] == 150_000
     assert asyncio.run(high.check(120_000)).halted

@@ -4,6 +4,7 @@ import json
 import os
 import stat
 import tempfile
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -188,8 +189,14 @@ def _install(path: Path, tmp: Path, before: tuple | None) -> None:
     sync_directory(path.parent)
 
 
-def replace_bytes_locked(path: Path, data: bytes) -> None:
-    """Install one private record under writer_lock, preserving the old file on failure."""
+def replace_bytes_locked(
+    path: Path, data: bytes, *, unchanged: Callable[[], bool] | None = None
+) -> None:
+    """Install one private record under writer_lock.
+
+    Optionally confirm the caller's earlier read after taking our own version.
+    _install checks that version again just before the rename.
+    """
     before = _path_version(path)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
         tmp = Path(out.name)
@@ -198,6 +205,8 @@ def replace_bytes_locked(path: Path, data: bytes) -> None:
             out.flush()
             os.fsync(out.fileno())
             out.close()
+            if unchanged is not None and not unchanged():
+                raise RecordError("Record changed before replacement.")
             _install(path, tmp, before)
         finally:
             out.close()

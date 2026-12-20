@@ -19,7 +19,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import tempfile
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from fractions import Fraction
@@ -27,7 +26,13 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from kalshi_toolbox.utils.balances import balance_cents
-from kalshi_toolbox.utils.records import RecordError, open_record, writer_lock
+from kalshi_toolbox.utils.records import (
+    RecordError, open_record, replace_bytes_locked, stable_copy, sync_directory, writer_lock,
+)
+from kalshi_toolbox.utils.strict_json import loads
+
+# A normal state contains a date and two integer cent values.
+_MAX_STATE_BYTES = 64 * 1024
 
 # Anchored to the repo root (kalshi_toolbox/risk/ -> repo), not the cwd: a process started
 # from anywhere must read the same baseline and the same kill switch.
@@ -233,8 +238,10 @@ def equity_cents_from_balance(bal: Dict) -> int:
 
 
 def _valid_state(state: object) -> bool:
-    """True only for the shape ``roll_state`` relies on."""
-    if not isinstance(state, dict) or not isinstance(state.get("date"), str):
+    """Do not silently discard fields from an unrecognized baseline format."""
+    if not isinstance(state, dict) or set(state) != {"date", "sod_equity_cents", "peak_equity_cents"}:
+        return False
+    if not isinstance(state["date"], str):
         return False
     try:
         if date.fromisoformat(state["date"]).isoformat() != state["date"]:
@@ -304,41 +311,30 @@ class RiskGovernor:
         return self._clock().strftime("%Y-%m-%d")
 
     def load_state(self) -> Dict:
-        if self.state_path.is_symlink():
-            raise RiskStateCorrupt("Unexpected risk state link")
+        """Only a missing initial baseline may use first-run behavior."""
         try:
-            raw = self.state_path.read_text()
+            with stable_copy(self.state_path, _MAX_STATE_BYTES) as data:
+                state = loads(data.decode("utf-8"), exact_numbers=True)
+                if not _valid_state(state):
+                    raise ValueError
+            return state
         except FileNotFoundError:
-            return {}  # first run: no baseline yet
-        except UnicodeError as exc:
-            raise RiskStateCorrupt("Unreadable risk state") from exc
-        try:
-            state = json.loads(raw)
-        except ValueError as exc:
-            raise RiskStateCorrupt(str(self.state_path)) from exc
-        if not _valid_state(state):
-            raise RiskStateCorrupt(str(self.state_path))
-        return state
+            return {}
+        except (ValueError, OSError, RecursionError):
+            raise RiskStateCorrupt("Unverified risk baseline") from None
 
     def save_state(self, state: Dict) -> None:
-        """Write via temp file + fsync + rename, so a crash never leaves a torn file."""
-        payload = json.dumps(state, indent=2)
-        self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(
-            dir=self.state_path.parent, prefix=f".{self.state_path.name}.", suffix=".tmp"
+        """Serialize a direct save with other local writers."""
+        with writer_lock(self.state_path):
+            self._save_locked(state)
+
+    def _save_locked(self, state: Dict, before: DispatchState | None = None) -> None:
+        payload = json.dumps(state, indent=2, allow_nan=False).encode("utf-8")
+        if len(payload) > _MAX_STATE_BYTES or not _valid_state(state):
+            raise RiskStateCorrupt("Invalid risk baseline")
+        replace_bytes_locked(
+            self.state_path, payload, unchanged=before.unchanged if before else None
         )
-        try:
-            with os.fdopen(fd, "w") as f:
-                f.write(payload)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, self.state_path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except FileNotFoundError:
-                pass
-            raise
 
     # --- manual kill switch -------------------------------------------------
     def is_manually_halted(self) -> bool:
@@ -350,10 +346,20 @@ class RiskGovernor:
         return True
 
     def trip_manual_halt(self, reason: str = "manual halt") -> None:
-        if self.halt_flag_path.is_symlink():
-            raise RiskStateCorrupt("Unexpected halt flag link")
-        self.halt_flag_path.parent.mkdir(parents=True, exist_ok=True)
-        self.halt_flag_path.write_text(reason)
+        """Create the stop immediately. An interrupted note must leave it in place."""
+        flag = self.halt_flag_path
+        flag.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            flag.touch(mode=0o600, exist_ok=False)
+        except FileExistsError:
+            pass
+        else:
+            sync_directory(flag.parent)
+        try:
+            with writer_lock(flag):
+                replace_bytes_locked(flag, reason.encode("utf-8"))
+        except RecordError:
+            raise RiskStateCorrupt("Unverified halt flag") from None
 
     def clear_manual_halt(self) -> None:
         try:
@@ -380,15 +386,20 @@ class RiskGovernor:
         try:
             with writer_lock(self.state_path):
                 return self._check_locked(current_equity_cents)
-        except RecordError:
+        except (RecordError, OSError, RiskStateCorrupt):
+            self.dispatch_state = None
             return GovernorDecision(
                 True, ["STATE_CORRUPT: verify risk state location"], current_equity_cents, 0, 0
             )
 
     def _check_locked(self, current_equity_cents: int) -> GovernorDecision:
         today = self._today()
+        paths = (self.state_path.absolute(), self.halt_flag_path.absolute())
+        before = DispatchState.capture(paths)
         try:
             prev = self.load_state()
+            if bool(prev) != (before.version is not None):
+                raise RiskStateCorrupt("Risk baseline changed during review")
             if prev and prev["date"] > today:
                 raise RiskStateCorrupt("Saved baseline is in the future")
         except RiskStateCorrupt:
@@ -420,14 +431,13 @@ class RiskGovernor:
                 prev.get("sod_equity_cents", 0), prev.get("peak_equity_cents", 0),
             )
         state = roll_state(prev, current_equity_cents, today)
-        self.save_state(state)
+        self._save_locked(state, before)
         # Pin the exact file while the writer lock is still held. Never grant
         # the next writer's baseline the authority of the prior decision.
-        self.dispatch_state = DispatchState.capture(
-            (self.state_path.absolute(), self.halt_flag_path.absolute())
-        )
-        if self.dispatch_state.version is None:
-            raise RecordError("Missing risk baseline")
+        saved = DispatchState.capture(paths)
+        if saved.version is None or self.load_state() != state or not saved.unchanged():
+            raise RecordError("Unconfirmed risk baseline")
+        self.dispatch_state = saved
 
         decision = evaluate_risk(
             current_equity_cents,
