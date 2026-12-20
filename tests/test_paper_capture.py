@@ -72,6 +72,18 @@ def feed(monkeypatch):
     return queue, calls, closed
 
 
+def test_python_snapshot_reads_the_same_anonymous_book(feed):
+    queue, calls, closed = feed
+    snap = capture.read_snapshot("SIM-X")
+    assert len(calls) == len(closed) == 2 and not queue
+    assert snap.at == NOW and snap.book.quote.yes_depth == 5
+    for error in (OSError("omit-this"), {"market": {"ticker": "omit-this"}}, 429):
+        queue.append(error)
+        with pytest.raises(ValueError) as rejected:
+            capture.read_snapshot("SIM-X")
+        assert "omit-this" not in str(rejected.value)
+
+
 def test_capture_and_replay_without_an_account(feed, monkeypatch, capsys):
     queue, calls, closed = feed
     capture.main(["SIM-X"])

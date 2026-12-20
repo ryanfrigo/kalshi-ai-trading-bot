@@ -10,6 +10,34 @@ The [web builder](https://kalshi-community.vercel.app/) and the [standalone exam
 
 To test your own Python decisions on these books, see [Use one function in two replays](STRATEGY_TESTING.md#use-one-function-in-two-replays). The library supports callbacks. The command below loads JSON data only.
 
+## Will this quote clear the hurdle?
+
+Try the [one-quote example](../examples/05_paper_strategy.py) with a probability you choose. No model, key or database is involved.
+
+```sh
+python3 -SB -m examples.05_paper_strategy --demo
+python3 -SB -m examples.05_paper_strategy --demo --prob .44
+python3 -SB -m examples.05_paper_strategy --demo --prob .30 --count 2
+```
+
+The first run requests ten YES contracts at 40¢. Only three are visible. The example charges 120¢ plus a 6¢ estimated fee. YES would return 300¢ for a 174¢ gain. NO would lose all 126¢. At 45% the expected payout is 135¢. Subtract the debit and the remaining 9¢ just meets the 3¢ requirement per contract. At 44% the expected gain is 6¢, so the rule skips. The third run tries the other side.
+
+This example accepts whole percentage points as decimals, `--min-edge` from .01 to .20 dollars per contract, `--count` from 1 to 20 and `--max-price` from 1 to 99 cents. It uses the same rule and estimated fee as the paper runner. It assumes free estimates and immediate execution against the displayed top level. Actual fills, fees and payouts can differ. Use the [request log](#pay-once-per-forecast-request) when forecasts cost money or arrive late.
+
+### Keep one decision for later
+
+To use a [public book](#capture-a-public-order-book), replace `YOUR-TICKER` with an open binary market. Only the ticker and ordinary connection metadata go to the public API. The example fixes the probability before requesting the book. With a ticker, `--prob` is required. Keep real inputs out of shared shell history.
+
+```sh
+ticker=YOUR-TICKER
+study=$(mktemp -d) && python3 -SB -m examples.05_paper_strategy "$ticker" \
+  --prob .45 --max-price 50 --freeze "$study/receipt.json"
+```
+
+Keep the printed SHA-256 separately. Follow [scoring a private receipt](#use-a-private-receipt) when the market finalizes. Skips also need a settlement. Use a private, durable folder outside the checkout for longer studies. A temporary folder may disappear on reboot.
+
+**Change for existing users.** Example 05 used to append one signal to the SQLite tracker even when it priced a larger quantity. It now previews without writing. The optional `--freeze` file keeps the simulated size and fees for the base and stressed quotes. Existing SQLite rows stay untouched. The [one-contract ledger](#review-a-signal-ledger-offline) remains separate.
+
 ## Run a second rule
 
 Use the included [forecast example](../examples/forecast.json) or save a modified copy outside the checkout. The runner accepts data only and rejects extra fields or executable code.
@@ -192,7 +220,7 @@ With `--json`, look for `gap_breakdown` and `change_from_holdout`. Values ending
 
 ## Capture a public order book
 
-From the repository root, use one public market ticker you choose. This optional command is the only step here that needs network access. It makes anonymous HTTPS GET requests to Kalshi's [market](https://docs.kalshi.com/api-reference/market/get-market) and [order book](https://docs.kalshi.com/getting_started/orderbook_responses) endpoints. There is no API key, account lookup, order route, scheduled polling or model call. Kalshi receives the requested ticker and your connection metadata.
+From the repository root, use one public market ticker you choose. Like the optional one-quote example with a ticker, this command requires network access. It makes anonymous HTTPS GET requests to Kalshi's [market](https://docs.kalshi.com/api-reference/market/get-market) and [order book](https://docs.kalshi.com/getting_started/orderbook_responses) endpoints. There is no API key, account lookup, order route, scheduled polling or model call. Kalshi receives the requested ticker and your connection metadata.
 
 On macOS or Linux, replace `YOUR-TICKER` below with an active binary market ticker and keep the same shell open. The temporary directory is private and may be cleared on reboot. Choose a durable directory outside the repository for a longer study.
 

@@ -12,7 +12,7 @@ from http.client import HTTPException, HTTPSConnection
 import json
 
 from kalshi_toolbox.paper import records
-from kalshi_toolbox.paper.study import validate_ticker
+from kalshi_toolbox.paper.study import Snapshot, validate_ticker
 from kalshi_toolbox.utils.account_pages import clean_response
 
 HOST = "external-api.kalshi.com"
@@ -160,22 +160,35 @@ def _capture(tickers: list[str], settlement: bool) -> list[dict]:
     return output
 
 
+def _checked_rows(tickers: list[str], settlement: bool) -> list[dict]:
+    """Keep network diagnostics and untrusted response fields out of caller errors."""
+    try:
+        return _capture(tickers, settlement)
+    except _PublicError as exc:
+        raise ValueError(str(exc)) from None
+    except (HTTPException, OSError):
+        raise ValueError("Public market data unavailable. No record was captured.") from None
+    except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
+        raise ValueError("Inconsistent or unsupported public market data. No record was captured.") from None
+
+
+def read_snapshot(ticker: str) -> Snapshot:
+    """Read one active binary market and its top bids using anonymous GETs only."""
+    return records.snapshot(_checked_rows([ticker], False)[0])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("tickers", metavar="TICKER", nargs="+", help=f"1 to {MAX_MARKETS} binary markets")
     parser.add_argument("--settlement", action="store_true", help="get the final outcome instead")
     args = parser.parse_args(argv)
     try:
-        rows = _capture(args.tickers, args.settlement)
+        rows = _checked_rows(args.tickers, args.settlement)
         lines = [json.dumps(row, allow_nan=False, separators=(",", ":")) for row in rows]
         if any(len(line) + 1 > records.MAX_LINE for line in lines):
-            raise ValueError
-    except _PublicError as exc:
+            raise ValueError("Public record exceeds the size limit.")
+    except ValueError as exc:
         parser.error(str(exc))
-    except (HTTPException, OSError):
-        parser.error("Public market data unavailable. No record was captured.")
-    except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
-        parser.error("Inconsistent or unsupported public market data. No record was captured.")
     print("\n".join(lines))
 
 

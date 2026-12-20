@@ -4,6 +4,7 @@ Pick a question and a baseline before you open a test window. For example, does 
 
 | Starting point | Run from a checkout | What it tests |
 | --- | --- | --- |
+| One probability | `python3 -SB -m examples.05_paper_strategy --demo` | [What can fill](PAPER_STUDY.md#will-this-quote-clear-the-hurdle), both possible payoffs and when to pass |
 | Two price or forecast rules | [Browser builder](https://kalshi-community.vercel.app/) | Side, size, price, fees and visible depth across fictional samples |
 | Timestamps and public books | [Paper runner](PAPER_STUDY.md) | Partial fills, correlated contracts, forecast age, costs and unresolved exposure |
 | Two rules chosen using past results | `python3 -SB -m kalshi_toolbox.paper --demo --walk-forward 3 --compare examples/forecast.json` | [Would switching have helped](PAPER_STUDY.md#would-switching-rules-have-helped) after paying to monitor both rules? |
