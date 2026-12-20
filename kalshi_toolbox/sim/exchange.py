@@ -12,13 +12,14 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from fractions import Fraction
 from typing import Any, Dict, Iterable, List, Optional
 
 from kalshi_toolbox.clients.kalshi_client import KalshiAPIError
 from kalshi_toolbox.data.outcomes import checked_outcome
 from kalshi_toolbox.data.snapshot import OUTCOME_FIELDS
 from kalshi_toolbox.utils.balances import fixed_amount, fixed_count, money_math
-from kalshi_toolbox.utils.fees import affordable_contracts, taker_fee
+from kalshi_toolbox.utils.fees import affordable_contracts, taker_fee_cents
 
 POSITIONS_PATH = "/trade-api/v2/portfolio/positions"
 
@@ -40,7 +41,8 @@ def _cents(price: Optional[float], *, ask: bool = False) -> Optional[int]:
         return None
     if not 0 < p < 1:
         return None
-    c = int((p * 100).to_integral_value(rounding=ROUND_CEILING if ask else ROUND_FLOOR))
+    scaled = money_math().multiply(p, 100)
+    c = int(scaled.to_integral_value(rounding=ROUND_CEILING if ask else ROUND_FLOOR))
     return c if 1 <= c <= 99 else None
 
 
@@ -50,7 +52,7 @@ def _mark(row: Dict[str, Any], side: str) -> int:
         bid = fixed_amount(str(row.get(f"{side}_bid")))
     except ValueError:
         return 0
-    return int(100 * bid) if bid <= 1 else 0
+    return int(money_math().multiply(100, bid)) if bid <= 1 else 0
 
 
 def _available_size(row: dict, bid_side: str) -> int | None:
@@ -64,7 +66,7 @@ def _available_size(row: dict, bid_side: str) -> int | None:
         bid = fixed_amount(str(row[f"{bid_side}_bid"]))
         ask = fixed_amount(str(row[f"{ask_side}_ask"]))
         other_ask = row.get(f"{bid_side}_ask")
-        if not 0 < bid < 1 or bid + ask != 1:
+        if not 0 < bid < 1 or money_math().add(bid, ask) != 1:
             return None
         if other_ask and fixed_amount(str(other_ask)) < bid:
             return None
@@ -209,16 +211,15 @@ class SimExchange:
 
     async def get_orderbook(self, ticker: str, depth: int = 10) -> Dict[str, Any]:
         row = (await self.get_market(ticker))["market"]
-        if self.require_depth:
-            levels = {}
-            for name in ("yes", "no"):
-                remaining = self._level(ticker, name)
-                price = row[name + "_bid_dollars"]
-                levels[name + "_dollars"] = [[str(price), f"{remaining}.00"]] if remaining else []
-            return {"orderbook_fp": levels}
-        side = lambda bid: [[f"{bid:.2f}", "1000000.00"]] if 0 < bid < 1 else []  # noqa: E731
-        return {"orderbook_fp": {"yes_dollars": side(row["yes_bid_dollars"]),
-                                 "no_dollars": side(row["no_bid_dollars"])}}
+        levels = {}
+        for name in ("yes", "no"):
+            remaining = self._level(ticker, name) if self.require_depth else 1_000_000
+            price = row[name + "_bid_dollars"]
+            levels[name + "_dollars"] = (
+                [[format(Decimal(str(price)), "f"), f"{remaining}.00"]]
+                if remaining and 0 < price < 1 else []
+            )
+        return {"orderbook_fp": levels}
 
     async def get_positions(self, ticker: Optional[str] = None, **_) -> Dict[str, Any]:
         rows = [{
@@ -281,14 +282,11 @@ class SimExchange:
         if (limit is None and type_ != "market") or (limit is not None and limit < ask):
             return 0
 
-        def fee_for(n: int) -> int:
-            return int(round(taker_fee(n, ask / 100.0) * 100))
-
         count = min(count, affordable_contracts(self.cash_cents, ask))
         count = self._consume(ticker, "no" if side == "yes" else "yes", count)
         if count < 1:
             return 0
-        fee = fee_for(count)
+        fee = taker_fee_cents(count, ask)
         self.cash_cents -= count * ask + fee
         self.fees_cents += fee
         if held:
@@ -314,12 +312,13 @@ class SimExchange:
         count = self._consume(ticker, side, min(count, held["count"]))
         if count < 1:
             return 0
-        fee = int(round(taker_fee(count, bid / 100.0) * 100))
+        fee = taker_fee_cents(count, bid)
         self.cash_cents += count * bid - fee
         self.fees_cents += fee
-        share = count / held["count"]
-        part = {**held, "count": count, "cost_cents": int(round(held["cost_cents"] * share)),
-                "fee_cents": int(round(held["fee_cents"] * share)) + fee}
+        # Allocate in whole cents, ties to even. Leave the exact remainder on the open lot.
+        share = Fraction(count, held["count"])
+        part = {**held, "count": count, "cost_cents": round(held["cost_cents"] * share),
+                "fee_cents": round(held["fee_cents"] * share) + fee}
         self._closed_trade(ticker, part, count * bid, "sold", self.now.isoformat() if self.now else "")
         if count == held["count"]:
             del self.positions[ticker]

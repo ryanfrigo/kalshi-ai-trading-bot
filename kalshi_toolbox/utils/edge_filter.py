@@ -6,7 +6,7 @@ requires a fresh book, the actual side's ask, available size and risk checks.
 
 from typing import Optional, Dict, Any, List
 from dataclasses import dataclass
-from decimal import Decimal
+from fractions import Fraction
 import math
 
 import kalshi_toolbox.config.settings as config
@@ -116,8 +116,8 @@ class EdgeFilter:
 
         # Preserve gross fields for callers. Compare the estimated net amount
         # in whole-order units so dividing a rounded fee cannot shift a cutoff.
-        signed = Decimal(str(ai_probability)) - Decimal(str(market_probability))
-        fee = Decimal(str(taker_fee(contracts, market_probability)))
+        signed = Fraction(str(ai_probability)) - Fraction(str(market_probability))
+        fee = Fraction(str(taker_fee(contracts, market_probability)))
         net_order = abs(signed) * contracts - fee
         net_edge = float(net_order / contracts)
         edge_magnitude = float(signed)
@@ -133,7 +133,7 @@ class EdgeFilter:
         if confidence < required_confidence:
             passes_filter = False
             reason = f"Confidence {confidence:.1%} below minimum {required_confidence:.1%}"
-        elif net_order < Decimal(str(required_edge)) * contracts:
+        elif net_order < Fraction(str(required_edge)) * contracts:
             passes_filter = False
             reason = f"Edge after estimated fee {net_edge:.3%} below required {required_edge:.1%}"
         else:

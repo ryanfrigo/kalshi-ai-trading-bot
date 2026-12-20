@@ -11,11 +11,33 @@ from executed fees. See https://kalshi.com/docs/kalshi-fee-schedule.pdf
 """
 
 import math
+from decimal import Decimal
+from fractions import Fraction
 
-__all__ = ["GENERAL_TAKER_RATE", "taker_fee", "review_quote", "affordable_contracts"]
+__all__ = [
+    "GENERAL_TAKER_RATE",
+    "taker_fee",
+    "taker_fee_cents",
+    "review_quote",
+    "affordable_contracts",
+]
 
 _TAKER_BPS = 700
 GENERAL_TAKER_RATE = _TAKER_BPS / 10_000
+_SCALE = 1_000_000  # basis points times cents per dollar
+
+
+def _scaled_fee(price_cents: int) -> int:
+    return _TAKER_BPS * price_cents * (100 - price_cents)
+
+
+def taker_fee_cents(count: int, price_cents: int) -> int:
+    """General whole-order fee for whole contracts at a whole-cent price."""
+    if type(count) is not int or count < 0:
+        raise ValueError("Expected a nonnegative whole count")
+    if type(price_cents) is not int or not 0 <= price_cents <= 100:
+        raise ValueError("Expected a whole-cent price in [0, 100]")
+    return (count * _scaled_fee(price_cents) + _SCALE - 1) // _SCALE
 
 
 def affordable_contracts(cash_cents: int, price_cents: int) -> int:
@@ -28,26 +50,43 @@ def affordable_contracts(cash_cents: int, price_cents: int) -> int:
         return 0
     if type(cash_cents) is not int or cash_cents <= 0:
         return 0
-    scaled_fee = _TAKER_BPS * price_cents * (100 - price_cents)
-    return cash_cents * 1_000_000 // (price_cents * 1_000_000 + scaled_fee)
+    return cash_cents * _SCALE // (price_cents * _SCALE + _scaled_fee(price_cents))
 
 
-def taker_fee(count: float, price: float, rate: float = GENERAL_TAKER_RATE) -> float:
+def _fraction(value: int | float | Decimal) -> Fraction:
+    if type(value) is int:
+        return Fraction(value)
+    if type(value) is float and math.isfinite(value):
+        return Fraction(str(value))
+    if isinstance(value, Decimal) and value.is_finite():
+        # Bound the exponent before expanding an arbitrary power of ten.
+        if value.is_zero():
+            return Fraction(0)
+        if 0 < abs(float(value)) < math.inf:
+            return Fraction(value)
+    raise ValueError("taker_fee: expected finite numbers")
+
+
+def taker_fee(
+    count: float | Decimal, price: float | Decimal, rate: float | Decimal = GENERAL_TAKER_RATE
+) -> float:
     """Estimated fee in dollars for an order of ``count`` contracts at ``price``.
 
-    ``price`` is in dollars (0 to 1). The 1e-9 guards float noise on exact
-    cents. Raises ValueError for NaN, a negative count or a price outside
-    [0, 1], so a bad input cannot produce a negative fee.
+    ``price`` is in dollars (0 to 1). Interpret floats by their decimal text,
+    then take one exact ceiling in cents. A positive fraction of a cent
+    always counts, including on fractional orders and custom rates.
     """
-    if any(isinstance(x, bool) or not math.isfinite(x) for x in (count, price, rate)) or rate < 0:
-        raise ValueError("taker_fee: expected finite inputs and a nonnegative rate")
-    if count < 0:
-        raise ValueError(f"taker_fee: count must be >= 0, got {count}")
-    if price < 0 or price > 1:
-        raise ValueError(f"taker_fee: price must be in [0, 1], got {price}")
-    if count == 0 or price == 0 or price == 1:
-        return 0.0
-    return math.ceil(rate * count * price * (1 - price) * 100 - 1e-9) / 100
+    n, p, r = map(_fraction, (count, price, rate))
+    if n < 0 or r < 0 or not 0 <= p <= 1:
+        raise ValueError("taker_fee: expected nonnegative count and rate and a price in [0, 1]")
+    cents = math.ceil(r * n * p * (1 - p) * 100)
+    try:
+        dollars = cents / 100
+    except OverflowError:
+        raise ValueError("taker_fee: fee exceeds supported precision") from None
+    if Fraction(str(dollars)) * 100 != cents:
+        raise ValueError("taker_fee: fee exceeds supported precision")
+    return dollars
 
 
 def review_quote(price_cents: int, contracts: int = 1, extra_cents: int = 1) -> dict:
@@ -63,7 +102,7 @@ def review_quote(price_cents: int, contracts: int = 1, extra_cents: int = 1) -> 
         raise ValueError("contracts must be a whole number from 1 to 1,000,000")
     if type(extra_cents) is not int or not 0 <= extra_cents <= 100:
         raise ValueError("extra_cents must be a whole number from 0 to 100")
-    fee = round(100 * taker_fee(contracts, price_cents / 100))
+    fee = taker_fee_cents(contracts, price_cents)
 
     def payoff(extra: int) -> dict:
         cost = contracts * (price_cents + extra) + fee
