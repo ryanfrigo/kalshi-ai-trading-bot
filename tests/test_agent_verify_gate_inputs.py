@@ -1,7 +1,7 @@
 """The verify gate refuses malformed LLM or operator input, so it can never read as BUY_NO."""
 import pytest
 
-from kalshi_toolbox.agent.verify import aggregate_verdict
+from kalshi_toolbox.agent.verify import aggregate_verdict, run_verify
 
 CANDIDATE = {"ticker": "T", "question": "q", "no_ask": 0.90}
 RESEARCH = {
@@ -91,3 +91,35 @@ def test_a_no_ask_of_a_dollar_is_a_price_with_no_edge():
 def test_replies_must_be_objects(research, skeptic):
     with pytest.raises(ValueError):
         aggregate_verdict(CANDIDATE, research, skeptic)
+
+@pytest.mark.parametrize("value", [0.001, 0.4, 1, 1.0])
+def test_do_not_infer_percent_units_from_a_fraction(value):
+    for section, field in (("research", "true_yes_pct"), ("skeptic", "adjusted_true_yes_pct")):
+        with pytest.raises(ValueError, match=field + ".*40"):
+            _gate(**{section: {field: value}})
+
+
+@pytest.mark.parametrize("value", [None, [], 0.4, 10**400])
+async def test_bad_first_forecast_never_requests_a_second_model_call(value):
+    calls = []
+
+    async def model(prompt, schema):
+        calls.append(schema)
+        if len(calls) > 1:
+            pytest.fail("an invalid first forecast must stop here")
+        return {**RESEARCH, "true_yes_pct": value}
+
+    with pytest.raises(ValueError, match="true_yes_pct"):
+        await run_verify(CANDIDATE, model)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("price", [0.934, 0.9301, 0.9300000000000002])
+def test_subthreshold_difference_never_rounds_up(price):
+    decision = _gate(candidate={"no_ask": price})
+    assert (decision["recommend"], decision["edge_pts"]) == ("PASS", 4)
+
+
+def test_exact_threshold_and_real_zero_remain_supported():
+    assert _gate(candidate={"no_ask": 0.93})["recommend"] == "BUY_NO"
+    assert _gate(skeptic={"adjusted_true_yes_pct": 0})["edge_pts"] == 10

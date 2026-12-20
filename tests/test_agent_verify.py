@@ -8,7 +8,7 @@ orchestration against a MOCK ``llm_call`` (research-then-skeptic ordering and th
 PASS pass-through).
 
 Every ``edge_pts`` is hand-verified in a comment with the formula
-``edge_pts = round((100 - adjusted_true_yes_pct) - no_ask*100)``.
+``edge_pts = floor((100 - adjusted_true_yes_pct) - no_ask*100)``.
 """
 import asyncio
 
@@ -57,7 +57,7 @@ def _skeptic(adjusted_true_yes_pct=2.0, survives=True, recommend="BUY_NO", size_
 
 def test_buy_no_when_survives_edge_and_adverse_or_none():
     # no_ask=0.90 (implied NO=90), adjusted_true_yes=2, direction none, survives.
-    # edge_pts = round((100 - 2) - 0.90*100) = round(98 - 90) = 8  (>=5) -> BUY_NO
+    # edge_pts = floor((100 - 2) - 0.90*100) = floor(98 - 90) = 8  (>=5) -> BUY_NO
     v = aggregate_verdict(_candidate(no_ask=0.90), _research(direction="none"),
                           _skeptic(adjusted_true_yes_pct=2.0, survives=True, recommend="BUY_NO"))
     assert v["edge_pts"] == 8
@@ -66,7 +66,7 @@ def test_buy_no_when_survives_edge_and_adverse_or_none():
 
 def test_pass_when_does_not_survive():
     # survives=False but edge>=5 and direction none.
-    # edge_pts = round((100 - 2) - 0.90*100) = round(98 - 90) = 8 -> still PASS (no survive)
+    # edge_pts = floor((100 - 2) - 0.90*100) = floor(98 - 90) = 8 -> still PASS (no survive)
     v = aggregate_verdict(_candidate(no_ask=0.90), _research(direction="none"),
                           _skeptic(adjusted_true_yes_pct=2.0, survives=False, recommend="BUY_NO"))
     assert v["edge_pts"] == 8
@@ -75,7 +75,7 @@ def test_pass_when_does_not_survive():
 
 def test_pass_when_edge_below_5():
     # no_ask=0.95 (implied NO=95), adjusted_true_yes=2, survives, direction adverse.
-    # edge_pts = round((100 - 2) - 0.95*100) = round(98 - 95) = 3  (<5) -> PASS
+    # edge_pts = floor((100 - 2) - 0.95*100) = floor(98 - 95) = 3  (<5) -> PASS
     v = aggregate_verdict(_candidate(no_ask=0.95), _research(direction="adverse"),
                           _skeptic(adjusted_true_yes_pct=2.0, survives=True, recommend="BUY_NO"))
     assert v["edge_pts"] == 3
@@ -84,7 +84,7 @@ def test_pass_when_edge_below_5():
 
 def test_pass_when_positive_catalyst():
     # direction positive blocks the fade even with a big edge.
-    # edge_pts = round((100 - 2) - 0.90*100) = round(98 - 90) = 8 -> PASS (positive)
+    # edge_pts = floor((100 - 2) - 0.90*100) = floor(98 - 90) = 8 -> PASS (positive)
     v = aggregate_verdict(_candidate(no_ask=0.90), _research(direction="positive"),
                           _skeptic(adjusted_true_yes_pct=2.0, survives=True, recommend="BUY_NO"))
     assert v["edge_pts"] == 8
@@ -93,7 +93,7 @@ def test_pass_when_positive_catalyst():
 
 def test_pass_when_live_catalyst():
     # direction live blocks the fade.
-    # edge_pts = round((100 - 2) - 0.90*100) = round(98 - 90) = 8 -> PASS (live)
+    # edge_pts = floor((100 - 2) - 0.90*100) = floor(98 - 90) = 8 -> PASS (live)
     v = aggregate_verdict(_candidate(no_ask=0.90), _research(direction="live"),
                           _skeptic(adjusted_true_yes_pct=2.0, survives=True, recommend="BUY_NO"))
     assert v["edge_pts"] == 8
@@ -102,7 +102,7 @@ def test_pass_when_live_catalyst():
 
 def test_pass_when_frontrunner():
     # adverse + big edge + survives, but an election frontrunner is never a fade.
-    # edge_pts = round((100 - 2) - 0.90*100) = round(98 - 90) = 8 -> PASS (frontrunner)
+    # edge_pts = floor((100 - 2) - 0.90*100) = floor(98 - 90) = 8 -> PASS (frontrunner)
     v = aggregate_verdict(_candidate(no_ask=0.90),
                           _research(direction="adverse", is_frontrunner=True),
                           _skeptic(adjusted_true_yes_pct=2.0, survives=True, recommend="BUY_NO"))
@@ -112,7 +112,7 @@ def test_pass_when_frontrunner():
 
 def test_pass_when_skeptic_recommends_pass():
     # survives, edge>=5, direction none — but the skeptic said PASS: never override.
-    # edge_pts = round((100 - 2) - 0.90*100) = round(98 - 90) = 8 -> PASS (skeptic PASS)
+    # edge_pts = floor((100 - 2) - 0.90*100) = floor(98 - 90) = 8 -> PASS (skeptic PASS)
     v = aggregate_verdict(_candidate(no_ask=0.90), _research(direction="none"),
                           _skeptic(adjusted_true_yes_pct=2.0, survives=True, recommend="PASS"))
     assert v["edge_pts"] == 8
@@ -125,7 +125,7 @@ def test_pass_when_skeptic_recommends_pass():
 
 def test_size_full_for_sub5_adverse():
     # no_ask=0.90, adjusted_true_yes=2.0 (<5), direction adverse, survives, BUY_NO.
-    # edge_pts = round((100 - 2) - 0.90*100) = round(98 - 90) = 8 (>=5) -> BUY_NO, full
+    # edge_pts = floor((100 - 2) - 0.90*100) = floor(98 - 90) = 8 (>=5) -> BUY_NO, full
     v = aggregate_verdict(_candidate(no_ask=0.90), _research(direction="adverse"),
                           _skeptic(adjusted_true_yes_pct=2.0, survives=True, recommend="BUY_NO"))
     assert v["edge_pts"] == 8
@@ -135,7 +135,7 @@ def test_size_full_for_sub5_adverse():
 
 def test_size_half_when_not_sub5_but_edge_ge_10():
     # no_ask=0.30 (implied NO=30), adjusted_true_yes=30 (>=5), direction none.
-    # edge_pts = round((100 - 30) - 0.30*100) = round(70 - 30) = 40 (>=10) -> half
+    # edge_pts = floor((100 - 30) - 0.30*100) = floor(70 - 30) = 40 (>=10) -> half
     v = aggregate_verdict(_candidate(no_ask=0.30), _research(direction="none"),
                           _skeptic(adjusted_true_yes_pct=30.0, survives=True, recommend="BUY_NO"))
     assert v["edge_pts"] == 40
@@ -145,7 +145,7 @@ def test_size_half_when_not_sub5_but_edge_ge_10():
 
 def test_size_quarter_when_not_sub5_and_edge_5_to_9():
     # no_ask=0.75 (implied NO=75), adjusted_true_yes=20 (>=5), direction none.
-    # edge_pts = round((100 - 20) - 0.75*100) = round(80 - 75) = 5 (>=5, <10) -> quarter
+    # edge_pts = floor((100 - 20) - 0.75*100) = floor(80 - 75) = 5 (>=5, <10) -> quarter
     v = aggregate_verdict(_candidate(no_ask=0.75), _research(direction="none"),
                           _skeptic(adjusted_true_yes_pct=20.0, survives=True, recommend="BUY_NO"))
     assert v["edge_pts"] == 5
@@ -155,7 +155,7 @@ def test_size_quarter_when_not_sub5_and_edge_5_to_9():
 
 def test_size_none_when_pass():
     # Any PASS case -> size_hint none. survives=False here.
-    # edge_pts = round((100 - 2) - 0.90*100) = round(98 - 90) = 8 -> PASS, none
+    # edge_pts = floor((100 - 2) - 0.90*100) = floor(98 - 90) = 8 -> PASS, none
     v = aggregate_verdict(_candidate(no_ask=0.90), _research(direction="none"),
                           _skeptic(adjusted_true_yes_pct=2.0, survives=False, recommend="BUY_NO"))
     assert v["recommend"] == "PASS"
@@ -168,7 +168,7 @@ def test_size_none_when_pass():
 
 def test_verdict_dict_shape():
     # no_ask=0.90, adjusted_true_yes=2.0, direction none, survives, BUY_NO.
-    # edge_pts = round((100 - 2) - 0.90*100) = round(98 - 90) = 8
+    # edge_pts = floor((100 - 2) - 0.90*100) = floor(98 - 90) = 8
     v = aggregate_verdict(_candidate(ticker="ZZZ", no_ask=0.90), _research(direction="none"),
                           _skeptic(adjusted_true_yes_pct=2.0, survives=True, recommend="BUY_NO"))
     assert set(v.keys()) == {
@@ -191,7 +191,7 @@ def test_research_prompt_includes_key_fields():
     assert "ABC" in p
     assert "Will Y?" in p
     assert "implied" in p.lower()
-    # implied YES = round((1 - 0.93) * 100) = 7
+    # implied YES = floor((1 - 0.93) * 100) = 7
     assert "7" in p
     # discipline tokens
     assert "sharp" in p.lower()
@@ -242,7 +242,7 @@ def test_run_verify_orchestrates_with_mock():
     assert calls[1][1] is SKEPTIC_SCHEMA
     # the skeptic prompt must reference the research output (direction echoed)
     assert "none" in calls[1][0].lower()
-    # edge_pts = round((100 - 2) - 0.90*100) = round(98 - 90) = 8, survives, none, sub-5
+    # edge_pts = floor((100 - 2) - 0.90*100) = floor(98 - 90) = 8, survives, none, sub-5
     assert verdict["recommend"] == "BUY_NO"
     assert verdict["edge_pts"] == 8
     assert verdict["size_hint"] == "full"
@@ -261,7 +261,7 @@ def test_run_verify_passes_through_skeptic_pass():
 
     cand = _candidate(no_ask=0.90)
     verdict = asyncio.run(run_verify(cand, fake_llm))
-    # edge_pts = round((100 - 2) - 0.90*100) = round(98 - 90) = 8, but survives=False -> PASS
+    # edge_pts = floor((100 - 2) - 0.90*100) = floor(98 - 90) = 8, but survives=False -> PASS
     assert verdict["recommend"] == "PASS"
     assert verdict["size_hint"] == "none"
 
@@ -276,7 +276,7 @@ def test_operator_llm_feeds_run_verify_end_to_end():
     payload = {"research": _research(), "skeptic": _skeptic()}
     llm = make_operator_llm(payload)
     verdict = asyncio.run(run_verify(_candidate(no_ask=0.90), llm))
-    # Same numbers as the mock-LLM BUY_NO case: edge = round(98 - 90) = 8 pts.
+    # Same numbers as the mock-LLM BUY_NO case: edge = floor(98 - 90) = 8 pts.
     assert verdict["recommend"] == "BUY_NO"
     assert verdict["edge_pts"] == 8
 
@@ -321,7 +321,7 @@ def test_operator_llm_unknown_schema_raises():
 
 
 def test_an_unknown_skeptic_recommend_is_a_pass_with_a_stated_reason():
-    # Every other gate clears (edge_pts = round(98 - 90) = 8), but BUY_NO needs the
+    # Every other gate clears (edge_pts = floor(98 - 90) = 8), but BUY_NO needs the
     # skeptic to say BUY_NO, so a missing or odd recommend never becomes a trade.
     for said in (None, "HOLD"):
         v = aggregate_verdict(_candidate(no_ask=0.90), _research(direction="none"),

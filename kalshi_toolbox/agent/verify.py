@@ -31,6 +31,7 @@ lives only in the CLI layer (``cli.py verify``).
 from __future__ import annotations
 
 import math
+from decimal import Decimal
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 
@@ -102,7 +103,8 @@ DISCIPLINE (this account paid to learn these — do not violate them):
 
 DELIVER
   - resolution_criteria: the PRECISE criteria under which this market resolves YES.
-  - true_yes_pct: your best estimate of the TRUE yes-probability, as a percent 0-100.
+  - true_yes_pct: your best estimate of the TRUE yes-probability, in percentage points.
+    Write 40 for 40%. Values above 0 through 1 require manual review.
   - catalyst: the catalyst/driver behind YES, or "none" if there is genuinely none.
   - direction: one of adverse | none | positive | live
         adverse  = the catalyst helps NO / hurts YES
@@ -156,7 +158,7 @@ SURVIVAL RULE
 DELIVER
   - strongest_yes_path: the single most plausible path by which YES resolves.
   - adjusted_true_yes_pct: your adjusted TRUE yes-probability (0-100) after the
-        stress test.
+        stress test. Write 40 for 40%. Values above 0 through 1 require manual review.
   - survives: true only if the fade survives your strongest YES path.
   - recommend: BUY_NO or PASS.
   - size_hint: full | half | quarter.
@@ -170,13 +172,18 @@ adjusted_true_yes_pct, survives, recommend, size_hint. No markdown, no prose."""
 # ---------------------------------------------------------------------------
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    return type(value) is int or (type(value) is float and math.isfinite(value))
 
 
 def check_probability(name: str, value: Any) -> None:
-    """Raise ValueError unless ``value`` is a real number from 0 to 100. PURE."""
+    """Refuse ambiguous units. Zero has the same meaning on both scales."""
     if not _is_number(value) or not 0 <= value <= 100:
-        raise ValueError(f"{name} must be a number from 0 to 100, got {value!r}")
+        raise ValueError(f"{name} must be a number from 0 to 100")
+    if 0 < value <= 1:
+        raise ValueError(
+            f"{name} has ambiguous units. Use percentage points (40 for 40%). "
+            "Estimates above 0 through 1 percent need manual review."
+        )
 
 
 def _check_gate_inputs(candidate: Any, research: Any, skeptic: Any) -> None:
@@ -211,7 +218,7 @@ def aggregate_verdict(
     recomputes the edge and re-derives both. The edge is the skeptic's implied
     TRUE-NO percent minus the price-implied NO percent, in points::
 
-        edge_pts = round((100 - adjusted_true_yes_pct) - no_ask*100)
+        edge_pts = floor((100 - adjusted_true_yes_pct) - no_ask*100)
 
     BUY_NO requires ALL of: the fade SURVIVES, edge_pts >= 5, the catalyst
     direction is not ``positive`` or ``live``, this is not an election
@@ -226,7 +233,8 @@ def aggregate_verdict(
     _check_gate_inputs(candidate, research, skeptic)
     no_ask = float(candidate["no_ask"])
     adjusted_true_yes_pct = float(skeptic["adjusted_true_yes_pct"])
-    edge_pts = round((100.0 - adjusted_true_yes_pct) - no_ask * 100.0)
+    # Rounding 4.6 up to 5 would admit a candidate below the threshold.
+    edge_pts = math.floor(100 - Decimal(str(adjusted_true_yes_pct)) - Decimal(str(no_ask)) * 100)
     survives = skeptic["survives"]
     direction = research["direction"]
     is_frontrunner = research["is_frontrunner"]
@@ -342,5 +350,8 @@ async def run_verify(
     testable: it imports no client. Returns the ``aggregate_verdict`` dict.
     """
     research = await llm_call(build_research_prompt(candidate), RESEARCH_SCHEMA)
+    if not isinstance(research, dict):
+        raise ValueError("research must be a JSON object")
+    check_probability("true_yes_pct", research.get("true_yes_pct"))
     skeptic = await llm_call(build_skeptic_prompt(candidate, research), SKEPTIC_SCHEMA)
     return aggregate_verdict(candidate, research, skeptic)
