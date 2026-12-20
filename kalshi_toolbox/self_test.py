@@ -28,20 +28,41 @@ DEPENDENCIES = {
 }
 
 
-def _reports() -> bool:
+_TEMPLATES = (
+    ("sim", "review", "__REVIEW_DATA__", "Replay"),
+    ("sim", "investigation", "__CASE__", "Attribution"),
+    ("data", "depth", "__LADDER__", "Order book"),
+    ("agent", "activity", "__LESSON__", "Account activity"),
+    ("data", "tour", "__TOUR__", "Tour"),
+)
+
+
+def _reports(failures: list[str] | None = None) -> bool:
+    """Exercise data insertion and script hashing without running scripts or writing files."""
+    from kalshi_toolbox.utils.local_html import lock_inline_script, render_lesson
+
     # Resolving sim by package name would import the simulated exchange.
     assets = files("kalshi_toolbox")
-    for package, name, token in (
-        ("sim", "review", "__REVIEW_DATA__"),
-        ("sim", "investigation", "__CASE__"),
-        ("data", "depth", "__LADDER__"),
-        ("agent", "activity", "__LESSON__"),
-        ("data", "tour", "__TOUR__"),
-    ):
-        template = assets.joinpath(package).joinpath(name + ".html").read_text(encoding="utf-8")
-        if template.count(token) != 1 or not template.rstrip().endswith("</html>"):
-            return False
-    return True
+    broken = []
+    for package, name, token, label in _TEMPLATES:
+        try:
+            path = assets.joinpath(package).joinpath(name + ".html")
+            template = path.read_text(encoding="utf-8")
+            if not template.rstrip().endswith("</html>") or template.count(token) != 1:
+                raise ValueError
+            if name == "review":
+                # The replay stores JSON outside the executable script.
+                block = f'<script id="data" type="application/json">{token}</script>'
+                if block not in template or template.count("__MODE__") != 1:
+                    raise ValueError
+                lock_inline_script(template.replace("__MODE__", "demo").replace(token, "{}"))
+            else:
+                render_lesson(template, token, {})
+        except Exception:
+            broken.append(label)
+    if failures is not None:
+        failures.extend(broken)
+    return not broken
 
 
 def _quote() -> bool:
@@ -109,11 +130,11 @@ def _package() -> str:
     return "unknown"
 
 
-def diagnose() -> dict:
+def diagnose(*, failed_reports: list[str] | None = None) -> dict:
     missing = sorted(name for name, module in DEPENDENCIES.items() if not _available(module))
     checks = {"python": sys.version_info >= (3, 12), "dependencies": not missing}
     for name, check in (
-        ("reports", _reports),
+        ("reports", lambda: _reports(failed_reports)),
         ("quote", _quote),
         ("receipt", _receipt),
         ("sqlite", _sqlite),
@@ -136,8 +157,46 @@ def diagnose() -> dict:
     }
 
 
+def _recovery(report: dict, failed_reports: list[str]) -> None:
+    checks = report["checks"]
+    print("\nRecovery steps")
+    if not checks["python"]:
+        print("  Start a fresh virtual environment with Python 3.12 or later.")
+    if not checks["dependencies"]:
+        if sys.flags.no_site:
+            print("  Python skipped site packages. Rerun self-test without -S in your environment.")
+        else:
+            print("  Missing modules from " + ", ".join(report["missing"]))
+            print("  Run python -m pip check or uv pip check in the same environment.")
+        if all(ok for name, ok in checks.items() if name != "dependencies"):
+            prefix = "py -" if report["system"] == "windows" else "python"
+            python = prefix + report["python"]
+            print("  For an offline tour from a fresh preview checkout, run")
+            print(f"    {python} -B -S cli.py tour")
+    if not checks["sqlite"]:
+        print("  Use a Python build with SQLite support. Leave existing databases untouched.")
+    if not checks["reports"]:
+        if failed_reports:
+            print("  Check templates for " + ", ".join(failed_reports) + ".")
+        print("  Reinstall the toolkit in a separate folder from a clean checkout.")
+    if not checks["quote"] or not checks["receipt"]:
+        issues = []
+        if not checks["quote"]:
+            issues.append("fee estimates")
+        if not checks["receipt"]:
+            issues.append("order receipts")
+        print(
+            "  Keep trading paused. Recheck fictional "
+            + " and ".join(issues)
+            + " in a fresh installation."
+        )
+    print("Rerun self-test with the same launcher. For help, review self-test --json first.")
+    print("Keep keys, account information, paths and logs private.")
+
+
 def run(*, as_json: bool) -> None:
-    report = diagnose()
+    failed_reports: list[str] = []
+    report = diagnose(failed_reports=failed_reports)
     if as_json:
         print(json.dumps(report, sort_keys=True))
     else:
@@ -147,7 +206,7 @@ def run(*, as_json: bool) -> None:
         labels = {
             "python": "Python 3.12 or later",
             "dependencies": "Required modules discoverable",
-            "reports": "Three offline report templates",
+            "reports": f"{len(_TEMPLATES)} offline report templates",
             "quote": "Fictional fee and payoff",
             "receipt": "Partial fill and conflicting receipt",
             "sqlite": "SQLite rollback in memory",
@@ -158,11 +217,6 @@ def run(*, as_json: bool) -> None:
         if report["ok"]:
             print("Next, use the same launcher with demo --quiet --html")
         else:
-            if report["missing"]:
-                print("Missing modules from " + ", ".join(report["missing"]))
-            print(
-                "Run python -m pip check in the same environment and reinstall from a clean checkout."
-            )
-            print("For help, inspect the output of self-test --json before sharing.")
+            _recovery(report, failed_reports)
     if not report["ok"]:
         raise SystemExit(1)
