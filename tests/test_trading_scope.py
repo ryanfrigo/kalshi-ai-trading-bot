@@ -27,7 +27,7 @@ async def manager(tmp_path):
 
 
 @pytest.fixture(autouse=True)
-def paper(monkeypatch):
+def _isolated_paper_mode(monkeypatch):
     monkeypatch.setattr(settings.trading, "live_trading_enabled", False)
     monkeypatch.setattr(settings.trading, "paper_trading_mode", True)
 
@@ -198,10 +198,11 @@ async def test_paper_scope_blocks_explicit_tracking_and_selling():
 @pytest.mark.parametrize(
     "live,paper", [(True, True), (False, False), (1, False), (True, 0), (True, None)]
 )
-async def test_market_maker_rejects_inconsistent_settings(live, paper):
+async def test_market_maker_rejects_inconsistent_settings(live, paper, monkeypatch):
     mm = _mm()
-    settings.trading.live_trading_enabled = live
-    settings.trading.paper_trading_mode = paper
+    # Keep the deliberately invalid pair local even if the autouse fixture changes.
+    monkeypatch.setattr(settings.trading, "live_trading_enabled", live)
+    monkeypatch.setattr(settings.trading, "paper_trading_mode", paper)
     proposal = LimitOrder("MM-1", "YES", 40.0, 7)
     await mm._place_limit_order(proposal)
     assert not mm.kalshi_client.orders
