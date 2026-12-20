@@ -636,14 +636,15 @@ def test_existing_position_counts_against_the_ten_percent_cap(tmp_path):
 
 def test_resting_order_counts_against_the_cap_too(tmp_path):
     # cap $80 = 88 x 90c; 50 already resting leaves room for 38
-    c = TClient(resting=[{"ticker": "KXT", "remaining_count_fp": "50.00",
+    c = TClient(resting=[{"ticker": "KXT", "order_id": "R-1", "remaining_count_fp": "50.00",
                           "outcome_side": "no", "no_price_dollars": "0.90"}])
     r = _guarded(tmp_path, c, count=88)
     assert r["count"] == 38 and c.placed[0]["count"] == 38
 
 
 def test_unpriced_resting_order_reserves_its_full_face_value(tmp_path):
-    c = TClient(resting=[{"ticker": "KXT", "remaining_count_fp": "50.00"}])
+    c = TClient(resting=[{"ticker": "KXT", "order_id": "R-1", "remaining_count_fp": "50.00",
+                          "outcome_side": "no"}])
     r = _guarded(tmp_path, c, count=88)
     assert r["count"] == 33 and c.placed[0]["count"] == 33
 

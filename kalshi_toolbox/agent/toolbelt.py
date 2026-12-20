@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import math
 import asyncio
+import json
 import re
 import uuid
 from contextlib import aclosing
@@ -37,7 +38,7 @@ from kalshi_toolbox.utils.market_quote import MarketQuote, fetch_active_quote
 from kalshi_toolbox.utils.exposure import (
     available_to_sell, holding_cost, matches_market, position_for, resting_cost, resting_terms,
 )
-from kalshi_toolbox.utils.order_evidence import position_size
+from kalshi_toolbox.utils.order_evidence import direction, identifier, position_size
 from kalshi_toolbox.utils.records import RecordError
 from kalshi_toolbox.utils.pagination import PageLimitReached, fetch_all_pages, iter_pages
 
@@ -122,7 +123,7 @@ def _acknowledged_order(resp: dict, request: dict) -> tuple[str, int | float | N
 
 async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
                             decision: dict, result: dict, *, quote: MarketQuote | None,
-                            policy_check=None) -> dict:
+                            policy_check=None, entry_check=None) -> dict:
     """Persist intent before one dispatch. Cancellation deliberately leaves it pending."""
     if quote is not None and run_blocks_write():
         return {"ok": False, "reason": "run_stopped", "journaled": False}
@@ -162,6 +163,8 @@ async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
             opts["guarded_quote"] = quote
             opts["guarded_intent"] = reserved
             opts["guarded_runtime"] = journal.runtime
+            if entry_check is not None:
+                opts["guarded_entry"] = entry_check
         response = await client.place_order(**request, **opts)
     except asyncio.CancelledError:
         stop_current_run()
@@ -180,7 +183,8 @@ async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
         if isinstance(exc, KalshiOrderBlocked):
             # Keep the typed risk veto without exposing a private halt note or balance.
             codes = ("RISK_HALT: MANUAL_HALT", "RISK_HALT", "RISK_GATE_UNAVAILABLE",
-                     "POSITION_CAP", "MARKET_STALE", "EXIT_QUANTITY_CHANGED", "RESERVATION_CHANGED")
+                     "POSITION_CAP", "MARKET_STALE", "EXIT_QUANTITY_CHANGED", "RESERVATION_CHANGED",
+                     "ENTRY_EXPOSURE_CHANGED")
             code = next((c for c in codes if str(exc).startswith(c)), "ORDER_BLOCKED")
             raise KalshiOrderBlocked(code) from None
         return dict(unknown, reason="order_rejected")
@@ -211,6 +215,13 @@ async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
 
 
 async def _committed_cents(kalshi_client, ticker: str, price_cents: int) -> int:
+    """Previews and historical simulations can still read legacy exports."""
+    total, _ = await _entry_commitments(kalshi_client, ticker, price_cents, snapshot=False)
+    return total
+
+
+async def _entry_commitments(kalshi_client, ticker: str, price_cents: int, *,
+                             snapshot: bool) -> tuple[int, str | None]:
     """A cheaper new order must never discount existing commitments.
 
     Use the larger of the proposed price and the actual basis or resting
@@ -223,15 +234,28 @@ async def _committed_cents(kalshi_client, ticker: str, price_cents: int) -> int:
     position = position_for(held, ticker)
     total = Decimal(0)
     context = money_math()
+    orders = {}
     if position is not None:
         size, cost = holding_cost(position, ticker)
+        if snapshot:
+            position_size(position, ticker)
         total = max(context.multiply(cost, 100), context.multiply(size, price_cents))
     for order in resting:
         if matches_market(order, ticker):
             size, cost = resting_cost(order)
+            if snapshot:
+                oid = identifier(order.get("order_id"))
+                if oid in orders:
+                    raise ValueError("Repeated resting order")
+                direction(order)
+                orders[oid] = order
             reserve = max(context.multiply(cost, 100), context.multiply(size, price_cents))
             total = context.add(total, reserve)
-    return math.ceil(total)
+    # A cost alone can hide a position flip, a replacement or a changed
+    # limit. Compare complete rows independent of page order. Keep private
+    # account evidence in memory only, outside the journal and order body.
+    evidence = json.dumps([position, orders], sort_keys=True, allow_nan=False) if snapshot else None
+    return math.ceil(total), evidence
 
 
 async def account_brief(kalshi_client, governor=None) -> Dict[str, Any]:
@@ -492,7 +516,9 @@ async def place_guarded_order(
     except ValueError:
         return {"ok": False, "reason": "cash_unreadable"}
     try:
-        committed = await _committed_cents(kalshi_client, ticker, price_cents)
+        committed, snapshot = await _entry_commitments(
+            kalshi_client, ticker, price_cents, snapshot=not dry and quote is not None
+        )
     except Exception:
         return {"ok": False, "reason": "exposure_unreadable"}
     if quote is not None and not quote.current():
@@ -535,8 +561,21 @@ async def place_guarded_order(
         edge=edge, rationale=rationale, category=category, submission_route=submission_route,
         method=method, policy_note=policy_note,
     )
+
+    async def unchanged(equity: int) -> bool:
+        # A journal reservation cannot lock the exchange. Re-read after
+        # the final governor check and refuse to resize a recorded order.
+        if equity != decision.current_equity_cents or snapshot is None:
+            return False
+        total, evidence = await _entry_commitments(kalshi_client, ticker, price_cents, snapshot=True)
+        now, marks = balance_cents(await kalshi_client.get_balance())
+        limit = settings.trading.max_position_size_pct
+        return (now == cash and now + marks == equity and evidence == snapshot
+                and total == committed and type(limit) is type(configured) and limit == configured)
+
     return await _submit_journaled(
-        kalshi_client, journal, kwargs, record, result, quote=quote, policy_check=policy_check
+        kalshi_client, journal, kwargs, record, result, quote=quote, policy_check=policy_check,
+        entry_check=unchanged,
     )
 
 

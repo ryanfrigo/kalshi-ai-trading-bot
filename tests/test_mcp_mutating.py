@@ -448,6 +448,144 @@ async def test_reservation_must_be_certain_and_may_wait_for_a_writer(ex, monkeyp
     assert json.loads(line)["status"] == "rejected" and "private" not in line
 
 
+def _resting_entry(oid="before"):
+    return {"order_id": oid, "ticker": "T-A", "book_side": "bid", "status": "resting",
+            "yes_price_dollars": "0.4200", "remaining_count_fp": "2.00"}
+
+
+@pytest.mark.parametrize("problem", ["duplicate", "missing", "invalid", "direction"])
+async def test_unidentified_entry_commitments_never_reserve(ex, problem):
+    order = _resting_entry()
+    ex.resting.append(order)
+    if problem == "duplicate":
+        ex.resting.append(_resting_entry())
+    elif problem == "missing":
+        del order["order_id"]
+    elif problem == "invalid":
+        order["order_id"] = " "
+    else:
+        del order["book_side"]
+    result = await server.trade(ticker="T-A", side="yes", count=1, confirm=True)
+    assert result["reason"] == "exposure_unreadable"
+    assert ex.gets_only() and not _journal_lines()
+
+
+@pytest.mark.parametrize("recheck", ["reordered", "changed", "ambiguous", "timeout"])
+async def test_final_entry_check_includes_later_pages(ex, monkeypatch, recheck):
+    original = KalshiClient.get_orders
+    seen = []
+
+    async def orders(self, **kwargs):
+        page = await original(self, **kwargs)
+        final, cursor = _IN_PLACE_ORDER.get(), kwargs.get("cursor")
+        seen.append((final, cursor))
+        assert kwargs["ticker"] == "T-A" and kwargs["status"] == "resting"
+        rows = [_resting_entry("first"), _resting_entry("second")]
+        if final:
+            if recheck == "reordered":
+                rows.reverse()
+            elif cursor and recheck == "ambiguous":
+                return {"orders": rows[1:]}
+            elif cursor and recheck == "timeout":
+                raise TimeoutError("private response")
+            elif cursor:
+                rows[1]["order_id"] = "replacement"
+        return dict(page, orders=rows[1:] if cursor else rows[:1], cursor="" if cursor else "next")
+
+    monkeypatch.setattr(KalshiClient, "get_orders", orders)
+    if recheck == "reordered":
+        await server.trade(ticker="T-A", side="yes", count=1, confirm=True)
+        assert len(ex.posts) == 1
+    else:
+        with pytest.raises(KalshiAPIError, match="^ENTRY_EXPOSURE_CHANGED$"):
+            await server.trade(ticker="T-A", side="yes", count=1, confirm=True)
+        assert ex.gets_only() and json.loads(_journal_lines()[0])["status"] == "rejected"
+    assert seen == [(False, None), (False, "next"), (True, None), (True, "next")]
+    assert not any(word in _journal_lines()[0] for word in ("private response", "second", "replacement"))
+
+
+async def test_sizing_cap_cannot_change_while_reserving(ex, monkeypatch):
+    import kalshi_toolbox.config.settings as cfg
+
+    ex.positions["T-A"] = "15.00"
+    original = KalshiClient.place_order
+
+    async def changed_limit(self, *args, **kwargs):
+        # The new order alone fits the reduced cap. The combined position does not.
+        monkeypatch.setattr(cfg.settings.trading, "max_position_size_pct", 1.0)
+        return await original(self, *args, **kwargs)
+
+    with patch.object(KalshiClient, "place_order", changed_limit), pytest.raises(
+        KalshiAPIError, match="^ENTRY_EXPOSURE_CHANGED$"
+    ):
+        await server.trade(ticker="T-A", side="yes", count=1, confirm=True)
+    assert ex.gets_only() and json.loads(_journal_lines()[0])["status"] == "rejected"
+
+
+@pytest.mark.parametrize("stage", ["journal", "governor"])
+@pytest.mark.parametrize("change", [
+    "new holding", "opposite", "quantity", "new order", "replaced", "order side",
+    "order count", "order price", "disappeared", "cash", "equity"
+])
+async def test_trade_vetoes_changed_sizing_evidence(ex, monkeypatch, stage, change):
+    from kalshi_toolbox.risk.risk_governor import RiskGovernor
+
+    if change in ("opposite", "quantity"):
+        ex.positions["T-A"] = "2.00"
+    if change in ("replaced", "order side", "order count", "order price", "disappeared"):
+        ex.resting.append(_resting_entry())
+
+    def update():
+        assert json.loads(_journal_lines()[0])["status"] == "pending"
+        if change == "new holding":
+            ex.positions["T-A"] = "1.00"
+        elif change == "opposite":
+            ex.positions["T-A"] = "-2.00"
+        elif change == "quantity":
+            ex.positions["T-A"] = "1.99"
+        elif change == "new order":
+            ex.resting.append(_resting_entry())
+        elif change == "replaced":
+            ex.resting[0]["order_id"] = "different"
+        elif change == "order side":
+            ex.resting[0]["book_side"] = "ask"
+        elif change == "order count":
+            ex.resting[0]["remaining_count_fp"] = "1.99"
+        elif change == "order price":
+            ex.resting[0]["yes_price_dollars"] = "0.4201"
+        elif change == "disappeared":
+            ex.resting.clear()
+        elif change == "cash":
+            ex.balance -= 1
+            ex.portfolio_value += 1
+        else:
+            ex.portfolio_value += 1
+
+    original = KalshiClient.place_order
+    risk = RiskGovernor.check
+
+    async def place(self, *args, **kwargs):
+        if stage == "journal":
+            update()
+        return await original(self, *args, **kwargs)
+
+    async def check(self, *args, **kwargs):
+        result = await risk(self, *args, **kwargs)
+        if stage == "governor" and _IN_PLACE_ORDER.get():
+            update()
+        return result
+
+    monkeypatch.setattr(RiskGovernor, "check", check)
+    with patch.object(KalshiClient, "place_order", place), pytest.raises(
+        KalshiAPIError, match="^ENTRY_EXPOSURE_CHANGED$"
+    ):
+        await server.trade(ticker="T-A", side="yes", count=1, confirm=True)
+    assert not ex.posts and ex.gets_only()
+    [line] = _journal_lines()
+    assert json.loads(line)["status"] == "rejected" and "different" not in line
+    assert not any("historical" in path for _, path, _ in ex.log)
+
+
 async def test_trade_confirm_true_places_exactly_one_gated_order(ex):
     out = await server.trade(ticker="T-A", side="yes", count=10, confirm=True)
     assert out["ok"] is True and out["dry"] is False and out["order_id"] == "O-1"
@@ -462,6 +600,7 @@ async def test_trade_confirm_true_places_exactly_one_gated_order(ex):
     assert "reviewed_limits" not in p and "reviewed_limits" not in _journal_lines()[0]
     assert "guarded_intent" not in p and "guarded_intent" not in _journal_lines()[0]
     assert "guarded_runtime" not in p and "guarded_runtime" not in _journal_lines()[0]
+    assert "guarded_entry" not in p and "guarded_entry" not in _journal_lines()[0]
 
 
 async def test_competing_write_immediately_after_the_baseline_lock_is_not_a_new_approval(ex, monkeypatch):

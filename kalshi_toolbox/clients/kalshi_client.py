@@ -12,7 +12,7 @@ import time
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 from urllib.parse import urlencode
 
 import httpx
@@ -710,6 +710,7 @@ class KalshiClient(TradingLoggerMixin):
         guarded_quote: Optional[MarketQuote] = None,
         guarded_intent: Optional[Callable[[], bool]] = None,
         guarded_runtime: Optional[tuple[Path, Path]] = None,
+        guarded_entry: Optional[Callable[[int], Awaitable[bool]]] = None,
     ) -> Dict[str, Any]:
         """
         Place a trading order.
@@ -734,6 +735,7 @@ class KalshiClient(TradingLoggerMixin):
             guarded_quote: Local quote check for the guarded helpers. Never serialized.
             guarded_intent: Local reservation check after signing. Never serialized.
             guarded_runtime: State and stop locations from before the first account read.
+            guarded_entry: Recheck the account evidence used to size a guarded buy.
         
         Returns:
             Order response
@@ -833,6 +835,16 @@ class KalshiClient(TradingLoggerMixin):
                 pass
         if gate_error:
             raise KalshiOrderBlocked(gate_error)
+        if guarded_entry is not None:
+            try:
+                ready = (action.lower() == "buy"
+                         and await guarded_entry(decision.current_equity_cents) is True
+                         and DispatchState.locations() == locations)
+            except Exception:
+                ready = False
+            if not ready:
+                stop_current_run()
+                raise KalshiOrderBlocked("ENTRY_EXPOSURE_CHANGED")
         if reduce_only and not requested_reduction:
             payload = build_order_v2_payload(
                 ticker, client_order_id, side, action, count, type_,
