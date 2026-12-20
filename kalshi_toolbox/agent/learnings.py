@@ -33,10 +33,13 @@ from kalshi_toolbox.agent.journal import compatible_with_account, is_pending
 from kalshi_toolbox.agent.order_terms import verify_saved_terms
 from kalshi_toolbox.agent.settle import settlement_pnl, verify_settlement_scope
 from kalshi_toolbox.agent.settlement_math import estimated_cost, split_cash
+from kalshi_toolbox.agent.submissions import unresolved, validate_claims
 
 from kalshi_toolbox.risk.risk_governor import runtime_file
 from kalshi_toolbox.utils.balances import fixed_count
-from kalshi_toolbox.utils.order_evidence import identifier, require_primary
+from kalshi_toolbox.utils.order_evidence import (
+    direction, identifier, requested_direction, require_primary,
+)
 from kalshi_toolbox.utils.records import RecordError
 
 DEFAULT_LEARNINGS_PATH = "data/runtime/learnings.jsonl"
@@ -102,8 +105,48 @@ def _pnl_from_my_side(record: Dict[str, Any], settlement: Dict[str, Any], won: b
     return round(revenue - cost, 4)
 
 
-def _allocate_position(records: list[dict], settlement: dict, occurrences: Counter,
-                       requests: Counter) -> dict[str, float]:
+def _journal_groups(rows: list[dict]) -> tuple[dict[str, list[dict]], set[str]]:
+    """Set aside only proven zero fills. A conflicting claim blocks its market.
+
+    Count order and request IDs across the entire journal before filtering. A
+    duplicate can be on a different market or on a supposedly rejected order.
+    """
+    orders = Counter(r["order_id"] for r in rows if isinstance(r.get("order_id"), str))
+    requests = Counter(r["client_order_id"] for r in rows
+                       if isinstance(r.get("client_order_id"), str))
+    groups = defaultdict(list)
+    blocked = set()
+    for row in rows:
+        try:
+            ticker = identifier(row.get("ticker"))
+        except ValueError:
+            raise RecordError("Cannot determine the journal market. Check the original record.") from None
+        alias = row.get("market_ticker", ticker)
+        if alias != ticker:
+            blocked.add(ticker)
+            if isinstance(alias, str):
+                blocked.add(alias)
+            continue
+        try:
+            require_primary(row)
+            if (unresolved(row) or not compatible_with_account(row)
+                    or direction(row) != requested_direction(row)
+                    or ("client_order_id" in row and requests[identifier(row["client_order_id"])] != 1)
+                    or (row.get("order_id") is not None and orders[identifier(row["order_id"])] != 1)):
+                blocked.add(ticker)
+                continue
+            if row.get("voided") is True:
+                # Reuse the journal receipt and definitive rejection checks.
+                validate_claims([row], allow_open=False)
+                continue
+        except (KeyError, TypeError, ArithmeticError, ValueError, OSError):
+            blocked.add(ticker)
+            continue
+        groups[ticker].append(row)
+    return groups, blocked
+
+
+def _allocate_position(records: list[dict], settlement: dict) -> dict[str, float]:
     """Split one settlement only when journal buys explain its size and cost.
 
     The exchange reports position-level dollars. Attribute entry cost to each
@@ -113,13 +156,9 @@ def _allocate_position(records: list[dict], settlement: dict, occurrences: Count
     try:
         lots = {}
         for row in records:
-            require_primary(row)
             oid = identifier(row["order_id"])
-            if "client_order_id" in row and requests[identifier(row["client_order_id"])] != 1:
-                return {}
-            if (occurrences[oid] != 1
-                    or row.get("outcome") or is_pending(row) or row.get("action") != "buy"
-                    or not compatible_with_account(row) or row["side"] != settlement["held_side"]):
+            if (row.get("outcome") is not None or row.get("action") != "buy"
+                    or row["side"] != settlement["held_side"]):
                 return {}
             cost = verify_saved_terms(row)
             qty = Fraction(fixed_count(str(row["count"])))
@@ -147,29 +186,25 @@ def reconcile_outcomes(
     parallel to the input (same order, same length).
     """
     index = _index_settlements(settlements)
-    occurrences = Counter(r["order_id"] for r in journal_records if isinstance(r.get("order_id"), str))
-    requests = Counter(r["client_order_id"] for r in journal_records
-                       if isinstance(r.get("client_order_id"), str))
-    groups = defaultdict(list)
-    for rec in journal_records:
-        if not rec.get("voided"):
-            groups[rec.get("ticker")].append(rec)
+    groups, blocked = _journal_groups(journal_records)
     allocations = {
-        ticker: _allocate_position(records, index[ticker], occurrences, requests)
+        ticker: _allocate_position(records, index[ticker])
         for ticker, records in groups.items()
-        if ticker in index
+        if ticker in index and ticker not in blocked
     }
     out: List[Dict[str, Any]] = []
     newly = 0
     for rec in journal_records:
-        if rec.get("outcome"):
+        if rec.get("outcome") is not None:
+            if not isinstance(rec["outcome"], dict) or not rec["outcome"]:
+                raise RecordError("Invalid saved journal outcome. Check the original record.")
             # Idempotent skip — except for one add-only enrichment: older
             # outcomes were persisted before settled_time existed. Attach the
             # authoritative resolution timing (missing field only) so
             # forward_only can classify legacy trades. won/pnl are immutable
             # and are never rewritten here.
             outcome = rec["outcome"]
-            if not outcome.get("settled_time"):
+            if rec["ticker"] not in blocked and not outcome.get("settled_time"):
                 settlement = index.get(rec.get("ticker"))
                 st = settlement.get("settled_time") if settlement else None
                 if st:
@@ -204,15 +239,19 @@ def reconcile_outcomes(
 
 
 def unassigned_settlements(reconciled: list[dict], settlements: list[dict]) -> int:
-    """Count binary markets with a journal buy still awaiting attribution.
+    """Count binary markets with conflicting claims or an unmatched journal buy.
 
     Settlement-only markets without an attempted journal entry are normal on
     a shared account. These are excluded from this diagnostic.
     """
-    settled = {s["ticker"] for s in settlements if s.get("result") in ("yes", "no")}
-    return len({r.get("ticker") for r in reconciled
-                if r.get("ticker") in settled and r.get("action") != "sell"
-                and not r.get("voided") and not r.get("outcome")})
+    groups, blocked = _journal_groups(reconciled)
+    return sum(
+        1 for ticker, settlement in _index_settlements(settlements).items()
+        if settlement.get("result") in ("yes", "no")
+        and (ticker in blocked or any(
+            r.get("action") != "sell" and not r.get("outcome") for r in groups.get(ticker, ())
+        ))
+    )
 
 
 # ---------------------------------------------------------------------------

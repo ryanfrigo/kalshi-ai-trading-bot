@@ -116,7 +116,8 @@ def test_pending_same_ticker_and_reused_id_do_not_authorize_attribution():
         rows = [BUY, extra]
         assert reconcile_outcomes(rows, [SETTLED]) == (rows, 0)
         assert unassigned_settlements(rows, [SETTLED, SETTLED]) == 1
-    assert unassigned_settlements([dict(BUY, voided=True)], [SETTLED]) == 0
+    # A void marker without the zero-fill receipt no longer exempts a claim.
+    assert unassigned_settlements([dict(BUY, voided=True)], [SETTLED]) == 1
     assert unassigned_settlements([], [SETTLED]) == 0
 
 
