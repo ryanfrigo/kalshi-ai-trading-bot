@@ -236,6 +236,48 @@ async def test_a_malformed_decision_is_an_error_not_a_silent_skip(bad):
         await replay([(T0, [row()])], lambda m: bad, {})
 
 
+@pytest.mark.parametrize("count", [0, False, True, -1, 1.5, "3", float("nan")])
+async def test_replay_never_substitutes_a_size_for_an_invalid_decision(count):
+    with pytest.raises(ValueError, match="decide.*count"):
+        await replay([(T0, [row()])], lambda m: {**buy_yes(m), "count": count})
+
+
+@pytest.mark.parametrize("count", [0, False, None, -1, 2.1, "1"])
+async def test_invalid_default_count_has_no_side_effects(count, tmp_path):
+    work = tmp_path / "invalid"
+    with pytest.raises(ValueError, match="count"):
+        await replay([], buy_yes, count=count, workdir=str(work))
+    assert not work.exists()
+
+
+async def test_replay_distinguishes_skip_default_and_explicit_size():
+    def decide(market):
+        match market["ticker"]:
+            case "M-1":
+                return None
+            case "M-2":
+                return buy_yes(market)
+            case "M-3":
+                return {**buy_yes(market), "count": None}
+            case _:
+                return {**buy_yes(market), "count": 2}
+
+    result = await replay([(T0, [row(f"M-{i}") for i in range(1, 5)])], decide, count=7)
+    assert [(e["ticker"], e["count"]) for e in result.entries] == [
+        ("M-2", 7), ("M-3", 7), ("M-4", 2)
+    ]
+
+
+@pytest.mark.parametrize("change", [
+    {"est_prob": True}, {"est_prob": False}, {"est_prob": 10**400},
+    {"price": 0.399}, {"price": 0.0}, {"price": True}, {"price": 45},
+    {"price": "0.45"}, {"price": float("nan")}, {"price": float("inf")},
+])
+async def test_replay_does_not_silently_round_a_limit_or_guess_a_probability(change):
+    with pytest.raises(ValueError, match="decide"):
+        await replay([(T0, [row()])], lambda m: {**buy_yes(m), **change})
+
+
 async def test_a_limit_below_the_ask_is_counted_as_no_fill():
     def lowball(market):
         return {"side": "yes", "est_prob": 0.6, "price": 0.30}

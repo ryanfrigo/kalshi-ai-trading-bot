@@ -11,7 +11,8 @@ A strategy is one function::
 ``no_ask``, ``no_bid``, ``last``, ``vol24``, ``vol``, ``oi``, ``close``, ``ts``.
 Return ``None`` to pass, or an order: ``{"side": "yes" | "no", "est_prob": p}``
 with ``p`` your probability that the side wins. Optional keys: ``price``
-(a limit in dollars; default is the ask), ``count`` and ``rationale``.
+(a whole-cent dollar limit such as 0.45, defaulting to the ask), ``count``
+(a positive integer) and ``rationale``. To skip a trade, return ``None``.
 
 ``decide`` must depend only on the row it is given. A function that keeps
 state between calls (a price history in a global, say) is called out of order
@@ -47,6 +48,11 @@ class ReplayResult:
     equity_curve: List[Tuple[str, float]] = field(default_factory=list)
 
 
+def _validate_count(count: Any, source: str) -> None:
+    if type(count) is not int or count < 1:
+        raise ValueError(f"{source} count must be a positive integer")
+
+
 def _order_from(decision: Any, ticker: str) -> Dict[str, Any]:
     if not isinstance(decision, dict):
         raise ValueError(f"decide() returned {type(decision).__name__} for {ticker}; return a dict or None")
@@ -55,12 +61,20 @@ def _order_from(decision: Any, ticker: str) -> Dict[str, Any]:
         raise ValueError(f"decide() returned side={decision.get('side')!r} for {ticker}; use 'yes' or 'no'")
     try:
         est = float(decision["est_prob"])
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         raise ValueError(f"decide() must return a numeric est_prob for {ticker}") from None
-    if not 0.0 <= est <= 1.0:
+    if isinstance(decision["est_prob"], bool) or not 0.0 <= est <= 1.0:
         raise ValueError(f"decide() returned est_prob={est} for {ticker}; it must be between 0 and 1")
-    return {"side": side, "est_prob": est, "price": decision.get("price"),
-            "count": decision.get("count"), "rationale": str(decision.get("rationale", ""))}
+    count = decision.get("count")
+    if count is not None:
+        _validate_count(count, "decide()")
+    price = decision.get("price")
+    if price is not None and (
+        type(price) not in (int, float) or not 0.01 <= price <= 0.99 or round(price, 2) != price
+    ):
+        raise ValueError("decide() price must be a whole-cent dollar limit from 0.01 to 0.99")
+    return {"side": side, "est_prob": est, "price": price,
+            "count": count, "rationale": str(decision.get("rationale", ""))}
 
 
 def _closed(row: Dict[str, Any], now) -> bool:
@@ -90,6 +104,7 @@ async def replay(
     Governor state and the decision journal are written under ``workdir``
     (a temporary folder by default), never under ``data/runtime``.
     """
+    _validate_count(count, "replay()")
     outcomes = outcomes or {}
     if workdir is None:
         tmp = tempfile.TemporaryDirectory(prefix="kalshi-replay-")
@@ -140,7 +155,8 @@ async def replay(
                     continue
                 order = _order_from(decision, ticker)
                 res = await place_guarded_order(
-                    ex, ticker=ticker, side=order["side"], count=int(order["count"] or count),
+                    ex, ticker=ticker, side=order["side"],
+                    count=count if order["count"] is None else order["count"],
                     price=order["price"], est_prob=order["est_prob"], rationale=order["rationale"],
                     category=row.get("cat", ""), governor=gov, max_position_pct=max_position_pct,
                     dry=False, journal_path=journal, policy_path=policy,
