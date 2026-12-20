@@ -82,6 +82,12 @@ These checks cover the directional entry helper. Market making, manual orders, e
 
 ## When an exit times out
 
+Automatic exit jobs that share a SQLite database now reserve a sale before contacting the exchange. Each worker checks the original position, ownership fields and prior fill count under a write lock. Only the winning worker can write its `coid:` request identifier and proceed. A process interruption, even between saving the request and sending it, leaves the position on hold. A hold can mean nothing was sent.
+
+The direct response needs the matching request ID, an exchange order ID, the quantity filled and the quantity remaining. A resting remainder stays tracked. A partial immediate-or-cancel fill leaves only the unsold contracts open. A verified zero-fill cancellation releases the reservation. A fill log and the position change commit together. Replaying the same callback or reading the same cumulative fill from two workers should produce one log entry. A reported average uses the YES book, so a NO sale uses the complementary price. Without an average the direct log uses the submitted limit as an estimate. These logs are before fees.
+
+This check covers the automatic exit jobs in [execute.py](../kalshi_toolbox/jobs/execute.py). Independent databases, maker orders, bulk sales, manual orders and external tools can still conflict. A local reservation cannot establish who owns the contracts, enforce an allocation or control exchange inventory. Use isolated paper data when testing changes. Run `python -m pytest -q tests/test_exit_claim.py` for the crash and competing-worker cases.
+
 An uncertain exit can leave a pending request identifier on the local position. The reconciler searches [current orders](https://docs.kalshi.com/api-reference/orders/get-orders) and [archived orders](https://docs.kalshi.com/api-reference/historical/get-historical-orders). A missing result, duplicate match, incomplete response, conflicting direction or repeated cursor keeps the hold in place. Keep workers stopped during independent reconciliation. An empty search alone cannot justify a second sell.
 
 A match leads to a [single order check](https://docs.kalshi.com/api-reference/orders/get-order). A definitive 404 permits an archive lookup. The bot checks the stored order identity, market, readable price and cumulative quantity before updating the local position. It refuses a replacement on contradictory evidence. The order price is a limit. A fill-level record with actual prices and fees is still needed to measure returns.

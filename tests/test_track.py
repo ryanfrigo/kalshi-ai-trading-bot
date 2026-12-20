@@ -1,4 +1,3 @@
-import asyncio
 import os
 import pytest
 from unittest.mock import patch, AsyncMock
@@ -166,20 +165,15 @@ async def test_non_resolution_exit_requires_successful_sell(
             os.remove(db_path)
 
 
-@patch('kalshi_toolbox.jobs.execute.place_sell_limit_order', new_callable=AsyncMock)
 @patch('kalshi_toolbox.jobs.track.KalshiClient')
 async def test_non_resolution_exit_closes_after_successful_sell(
-    mock_kalshi_client, mock_place_sell
+    mock_kalshi_client, tmp_path
 ):
     """
     Companion to the above: when the sell order *does* succeed, the
     position is marked closed and a trade log is written.
     """
-    db_path = "track_test_no_resolution_ok.db"
-    if os.path.exists(db_path):
-        os.remove(db_path)
-
-    db_manager = DatabaseManager(db_path=db_path)
+    db_manager = DatabaseManager(db_path=str(tmp_path / "tracking.db"))
     await db_manager.initialize()
 
     test_position = Position(
@@ -209,26 +203,21 @@ async def test_non_resolution_exit_closes_after_successful_sell(
     })
     mock_api.close = AsyncMock()
 
-    # A close needs the fill count, not mere acceptance: report a full fill.
-    async def filled_sell(position, order_out=None, **kw):
-        order_out.update({"order": {"order_id": "o1",
-                                    "fill_count_fp": f"{position.quantity:.2f}"}})
-        return True
-    mock_place_sell.side_effect = filled_sell
+    # Exercise the actual sale reservation and receipt checks with a fake exchange.
+    mock_api._held_on_side = AsyncMock(return_value=5.0)
+    mock_api.get_orders = AsyncMock(return_value={"orders": [], "cursor": ""})
+    mock_api.place_order = AsyncMock(side_effect=lambda **kw: {"order": {
+        "order_id": "o1", "client_order_id": kw["client_order_id"],
+        "fill_count": f"{kw['count']:.2f}", "remaining_count": "0.00",
+    }})
 
-    try:
-        await run_tracking(db_manager=db_manager, live=True)
-
-        position_after = await get_position_by_market_id_any_status(db_manager, "TRACK-NO-RES-2")
-        assert position_after is not None
-        assert position_after.status == "closed"
-
-        trade_logs = await db_manager.get_all_trade_logs()
-        assert len(trade_logs) == 1
-        assert trade_logs[0].market_id == "TRACK-NO-RES-2"
-    finally:
-        if os.path.exists(db_path):
-            os.remove(db_path)
+    await run_tracking(db_manager=db_manager, live=True)
+    mock_api.place_order.assert_awaited_once()
+    position_after = await get_position_by_market_id_any_status(db_manager, "TRACK-NO-RES-2")
+    assert position_after.status == "closed" and position_after.exit_order_id is None
+    trade_logs = await db_manager.get_all_trade_logs()
+    assert len(trade_logs) == 1
+    assert trade_logs[0].market_id == "TRACK-NO-RES-2" and trade_logs[0].quantity == 5
 
 
 def _resolved_position(side: str) -> Position:

@@ -108,6 +108,8 @@ class ReadOnlyClient:
             "remaining_count_fp": f"{float(params.get('count', 0)):.2f}",
         })
         return {"order": {"order_id": NOT_SENT_ID, "fill_count_fp": "0.00",
+                          "client_order_id": params.get("client_order_id"),
+                          "remaining_count_fp": f"{float(params.get('count', 0)):.2f}",
                           "status": "resting"}}
 
     async def list_all_orders(self) -> List[Dict]:
@@ -167,7 +169,8 @@ class ReadOnlyDB:
     def __getattr__(self, name: str):
         async def _dropped(*args, **kwargs):
             self.writes.append((name, args, kwargs))
-            return None
+            # Simulate conditional writes in the preview without touching the database.
+            return True if name in {"set_exit_order", "record_partial_exit"} else None
         return _dropped
 
 
@@ -228,7 +231,10 @@ def _table(headers: List[str], rows: List[List[Any]]) -> str:
     cells = [[_fmt(c) for c in r] for r in rows]
     widths = [max(len(h), *(len(r[i]) for r in cells)) if cells else len(h)
               for i, h in enumerate(headers)]
-    line = lambda r: "  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip()
+
+    def line(row):
+        return "  ".join(c.ljust(w) for c, w in zip(row, widths)).rstrip()
+
     return "\n".join([line(headers), line(["-" * w for w in widths])] + [line(r) for r in cells])
 
 
@@ -277,7 +283,10 @@ def _phase_steps(ticker, phase, client, result) -> List[str]:
     """One line per sell attempt run_tracking made for ``ticker`` in ``phase``."""
     out = []
     name = phase.split(":", 1)[-1]
-    pick = lambda xs: [x for x in xs if x.get("ticker") == ticker and x["phase"] == phase]
+
+    def pick(rows):
+        return [row for row in rows if row.get("ticker") == ticker and row["phase"] == phase]
+
     sold, guard = pick(client.sells), pick(result["sellable"])
     for a in pick(result["attempts"]):
         if sold:

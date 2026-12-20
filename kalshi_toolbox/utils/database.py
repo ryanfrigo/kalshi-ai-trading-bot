@@ -454,17 +454,48 @@ class DatabaseManager(TradingLoggerMixin):
             await db.commit()
             self.logger.info(f"Updated position {position_id} status to {status}.")
 
+    @staticmethod
+    async def _matches_exit(db, position_id: int, expected: Position) -> bool:
+        """Compare ownership, position and the cumulative fill inside the write lock."""
+        if (expected.id != position_id or expected.status != "open"
+                or expected.live != 1 or owner_managed(expected)):
+            return False
+        cursor = await db.execute("""
+            SELECT 1 FROM positions
+            WHERE id = ? AND status = 'open' AND live = 1
+              AND market_id = ? AND side = ? AND quantity = ? AND entry_price = ?
+              AND timestamp = ? AND strategy IS ? AND rationale IS ?
+              AND exit_order_id IS ? AND exit_order_filled IS ?
+              AND exit_order_read_failures IS ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM positions p WHERE p.market_id = positions.market_id
+                    AND p.id != positions.id
+                    AND (p.status NOT IN ('closed', 'voided') OR p.exit_order_id IS NOT NULL)
+              )
+        """, (position_id, expected.market_id, expected.side, expected.quantity,
+              expected.entry_price, expected.timestamp.isoformat(), expected.strategy,
+              expected.rationale, expected.exit_order_id, expected.exit_order_filled,
+              expected.exit_order_read_failures))
+        return bool(await cursor.fetchone())
+
     async def set_exit_order(self, position_id: int, order_id: Optional[str],
-                             filled: Optional[float], read_failures: int = 0):
+                             filled: Optional[float], read_failures: int = 0, *,
+                             expected: Optional[Position] = None) -> bool:
         """Store (or clear, with None) the exit sell resting for a position."""
         async with aiosqlite.connect(self.db_path) as db:
-            await db.execute("UPDATE positions SET exit_order_id = ?, exit_order_filled = ?, "
-                             "exit_order_read_failures = ? WHERE id = ?",
-                             (order_id, filled, read_failures, position_id))
+            await db.execute("BEGIN IMMEDIATE")
+            if expected is not None and not await self._matches_exit(db, position_id, expected):
+                return False
+            cursor = await db.execute(
+                "UPDATE positions SET exit_order_id = ?, exit_order_filled = ?, "
+                "exit_order_read_failures = ? WHERE id = ?",
+                (order_id, filled, read_failures, position_id),
+            )
             await db.commit()
+            return cursor.rowcount == 1
 
     async def record_partial_exit(self, position_id: int, trade_log: TradeLog, remaining: float,
-                                  **columns):
+                                  *, expected: Optional[Position] = None, **columns) -> bool:
         """Log the sold part of a position and shrink it to what remains, in one transaction.
 
         ``columns`` (status, exit_order_id, exit_order_filled, exit_order_read_failures)
@@ -477,15 +508,22 @@ class DatabaseManager(TradingLoggerMixin):
         trade_dict['entry_timestamp'] = trade_log.entry_timestamp.isoformat()
         trade_dict['exit_timestamp'] = trade_log.exit_timestamp.isoformat()
         async with aiosqlite.connect(self.db_path) as db:
-            await db.execute("""
+            await db.execute("BEGIN IMMEDIATE")
+            if expected is not None and not await self._matches_exit(db, position_id, expected):
+                return False
+            inserted = await db.execute("""
                 INSERT INTO trade_logs (market_id, side, entry_price, exit_price, quantity, pnl, entry_timestamp, exit_timestamp, rationale, strategy)
                 VALUES (:market_id, :side, :entry_price, :exit_price, :quantity, :pnl, :entry_timestamp, :exit_timestamp, :rationale, :strategy)
             """, trade_dict)
+            if inserted.rowcount != 1:
+                return False
             sets = "".join(f", {c} = ?" for c in columns)
-            await db.execute(f"UPDATE positions SET quantity = ?{sets} WHERE id = ?",
-                             (remaining, *columns.values(), position_id))
+            cursor = await db.execute(f"UPDATE positions SET quantity = ?{sets} WHERE id = ?",
+                                      (remaining, *columns.values(), position_id))
+            if cursor.rowcount != 1:
+                return False
             await db.commit()
-            self.logger.info(f"Partial exit for position {position_id}: {remaining} left open.")
+            return True
 
     async def get_position_by_market_id(self, market_id: str) -> Optional[Position]:
         """

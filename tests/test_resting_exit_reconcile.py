@@ -369,8 +369,8 @@ def test_resolution_is_not_booked_while_an_exit_order_is_unreconciled(tmp_path):
     (b_row, b_logs), row, logs = asyncio.run(go())
     assert b_row == ("open", 10, "o1", 0.0) and b_logs == []
     assert row[0] == "closed" and row[2] is None
-    assert sorted(l.quantity for l in logs) == [4, 6]  # the sale (6) + settlement of the rest
-    sale = next(l for l in logs if l.quantity == 6)
+    assert sorted(trade.quantity for trade in logs) == [4, 6]  # the sale (6) + settlement of the rest
+    sale = next(trade for trade in logs if trade.quantity == 6)
     assert sale.exit_price == pytest.approx(0.60)
 
 
@@ -389,24 +389,21 @@ def _reconcile_fill(tmp_path, order):
 
 def test_a_resting_exit_without_an_order_id_stores_nothing(tmp_path):
     result, row, logs = _reconcile_fill(tmp_path, {"status": "resting", "fill_count_fp": "0.00"})
-    assert result == "resting"
+    assert result == "none"
     assert row == ("open", 10, None, None) and logs == []
 
 
-def test_a_partial_fill_without_an_order_id_still_books_the_sold_part(tmp_path):
+def test_a_partial_fill_without_an_order_id_cannot_book_a_sale(tmp_path):
     result, row, logs = _reconcile_fill(tmp_path, {"status": "resting", "fill_count_fp": "4.00"})
-    assert result == "partial"
-    assert row == ("open", 6, None, None)
-    assert [l.quantity for l in logs] == [4]
+    assert result == "none"
+    assert row == ("open", 10, None, None) and logs == []
 
 
-def test_a_sub_cent_fill_still_tracks_the_resting_exit(tmp_path):
-    # 0.004 rounds to 0 sold, but the order rests: its id must be kept so a later
-    # fill is booked instead of being settled a second time.
+def test_an_unclaimed_sub_cent_fill_cannot_set_a_resting_id(tmp_path):
     result, row, logs = _reconcile_fill(
         tmp_path, {"order_id": "o7", "status": "resting", "fill_count_fp": "0.004"})
-    assert result == "partial"
-    assert row == ("open", 10, "o7", 0.004) and logs == []
+    assert result == "none"
+    assert row == ("open", 10, None, None) and logs == []
 
 
 def test_a_partly_filled_exit_starts_with_zero_read_failures(tmp_path):
@@ -433,7 +430,7 @@ def test_a_partial_ioc_exit_under_a_halt_stores_no_resting_id(tmp_path):
         return await _row(db), await db.get_all_trade_logs()
     row, logs = asyncio.run(go())
     assert row == ("open", 6, None, None)
-    assert [l.quantity for l in logs] == [4]
+    assert [trade.quantity for trade in logs] == [4]
 
 
 def test_one_crashing_reconcile_does_not_stop_the_others_or_the_exit_pass(tmp_path):

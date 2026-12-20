@@ -31,8 +31,14 @@ _DEFAULT = object()
 
 def _client(order_resp=_DEFAULT, market=None, balance=1_000_000):
     c = MagicMock()
-    c.place_order = AsyncMock(return_value={"order": {"order_id": "o1"}}
-                              if order_resp is _DEFAULT else order_resp)
+
+    def acknowledge(**req):
+        if order_resp is not _DEFAULT:
+            return order_resp
+        return {"order": {"order_id": "o1", "client_order_id": req["client_order_id"],
+                          "fill_count": "0.00", "remaining_count": f"{req['count']:.2f}"}}
+
+    c.place_order = AsyncMock(side_effect=acknowledge)
     c.get_market = AsyncMock(return_value={"market": market if market is not None else {}})
     c.get_balance = AsyncMock(return_value={"balance": balance})
     # Exit sells first check what the exchange says is sellable: hold plenty, nothing resting.
@@ -52,7 +58,8 @@ def _db(positions=()):
     d = MagicMock()
     d.get_open_live_positions = AsyncMock(return_value=list(positions))
     d.update_position_to_live = AsyncMock()
-    d.set_exit_order = AsyncMock()  # a resting exit sell stores its order id
+    d.set_exit_order = AsyncMock(return_value=True)
+    d.record_partial_exit = AsyncMock(return_value=True)
     return d
 
 

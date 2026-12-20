@@ -67,7 +67,9 @@ class FakeKalshi:
         self.held -= filled
         if not self.ioc and count > filled:
             self.resting.append(_rest_sell(kw["ticker"], kw["side"], count - filled))
-        resp = {"order": {"order_id": "o1", "fill_count_fp": f"{filled:.2f}"}}
+        resp = {"order": {"order_id": "o1", "client_order_id": kw["client_order_id"],
+                          "fill_count_fp": f"{filled:.2f}",
+                          "remaining_count_fp": f"{0 if self.ioc else count - filled:.2f}"}}
         if self.ioc:
             resp["reduce_only_ioc"] = True
         return resp

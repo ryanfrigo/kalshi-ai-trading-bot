@@ -68,6 +68,7 @@ class FakeKalshi:
         self.sent.append(kw)
         self.held -= kw["count"]
         return {"order": {"order_id": "o2", "fill_count_fp": f"{kw['count']:.2f}",
+                          "client_order_id": kw["client_order_id"], "remaining_count_fp": "0.00",
                           "status": "executed"}}
 
 
@@ -96,7 +97,7 @@ def test_stop_loss_sells_at_the_bid_not_above_it(tmp_path):
     c.o1["status"] = "canceled"  # no live resting exit in this case
     _, pos, logs = _stop(tmp_path, c, exit_order=None)
     assert [kw["no_price"] for kw in c.sent] == [40]
-    assert pos is None and [(l.quantity, l.exit_price) for l in logs] == [(10, 0.40)]
+    assert pos is None and [(trade.quantity, trade.exit_price) for trade in logs] == [(10, 0.40)]
 
 
 def test_stop_cancels_a_stored_exit_resting_above_the_bid_and_sells(tmp_path):
@@ -107,7 +108,7 @@ def test_stop_cancels_a_stored_exit_resting_above_the_bid_and_sells(tmp_path):
     assert c.calls.index(("cancel_order", "o1")) < c.calls.index(("place_order", 30))
     assert [(kw["no_price"], kw["count"]) for kw in c.sent] == [(30, 10)]
     assert res["orders_placed"] == 1
-    assert pos is None and [(l.quantity, l.exit_price) for l in logs] == [(10, 0.30)]
+    assert pos is None and [(trade.quantity, trade.exit_price) for trade in logs] == [(10, 0.30)]
 
 
 def test_fills_are_booked_before_the_cancel_and_a_racing_fill_after(tmp_path):
@@ -130,11 +131,11 @@ def test_fills_are_booked_before_the_cancel_and_a_racing_fill_after(tmp_path):
     pos, logs = asyncio.run(go())
     # At cancel time the 4 earlier fills were already booked.
     assert seen["pos"].quantity == 6 and seen["pos"].exit_order_id == "o1"
-    assert [(l.quantity, l.exit_price) for l in seen["logs"]] == [(4, 0.50)]
+    assert [(trade.quantity, trade.exit_price) for trade in seen["logs"]] == [(4, 0.50)]
     # The racing 2 are booked from the canceled order; the new sell is only the rest.
     assert [(kw["no_price"], kw["count"]) for kw in c.sent] == [(30, 4)]
     assert pos is None
-    assert sorted((l.quantity, l.exit_price) for l in logs) == [(2, 0.50), (4, 0.30), (4, 0.50)]
+    assert sorted((trade.quantity, trade.exit_price) for trade in logs) == [(2, 0.50), (4, 0.30), (4, 0.50)]
 
 
 def test_cancel_failure_keeps_the_exit_id_and_sends_no_sell(tmp_path):
@@ -201,7 +202,7 @@ def test_exit_that_filled_in_full_before_the_cancel_closes_and_sells_nothing(tmp
     res, pos, logs = _stop(tmp_path, c)
     assert ("cancel_order", "o1") not in c.calls and c.sent == []
     assert res["orders_placed"] == 0
-    assert [(l.quantity, l.exit_price) for l in logs] == [(10, 0.50)]
+    assert [(trade.quantity, trade.exit_price) for trade in logs] == [(10, 0.50)]
     assert pos is None or pos.status == "closed"
 
 

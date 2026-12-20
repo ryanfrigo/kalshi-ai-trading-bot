@@ -23,9 +23,8 @@ import asyncio
 import json
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import parse_qs
 
@@ -64,6 +63,8 @@ class Exchange:
             if method == "POST" and path == ORDERS:
                 body = json.loads(request.content)
                 return httpx.Response(201, json={"order_id": "O-1", "fill_count": "0.00",
+                                                 "client_order_id": body["client_order_id"],
+                                                 "remaining_count": body["count"],
                                                  "status": "resting", "ticker": body["ticker"]})
             return httpx.Response(405, json={"error": "fake exchange: mutation refused"})
         if path.endswith("/portfolio/balance"):
@@ -531,16 +532,20 @@ async def test_run_tracking_live_true_control_sells(wire, tmp_path):
 async def test_place_sell_limit_order_refuses_without_live(wire, tmp_path):
     """Lowest layer: a future caller that forgets the flag cannot send."""
     from kalshi_toolbox.jobs.execute import place_sell_limit_order
-    from kalshi_toolbox.utils.database import Position
+    from kalshi_toolbox.utils.database import DatabaseManager, Position
     wire.held["T-A"] = "4.00"
     c = KalshiClient()
-    pos = Position("T-A", "YES", 0.40, 4, datetime.now(), live=True, id=1)
+    db = DatabaseManager(db_path=str(tmp_path / "wire.db"))
+    await db.initialize()
+    pos = Position("T-A", "YES", 0.40, 4, datetime.now(), live=True)
+    pos.id = await db.add_position(pos)
     order = {}
     ok = await place_sell_limit_order(pos, 0.55, MagicMock(), c, order_out=order)
     assert ok is False and order == {}
     assert wire.log == [] and wire.mutations == []
-    ok = await place_sell_limit_order(pos, 0.55, MagicMock(), c, live=True)
+    ok = await place_sell_limit_order(pos, 0.55, db, c, live=True)
     assert ok is True and [m for m, _ in wire.mutations] == ["POST"]
+    assert (await db.get_position_by_market_id("T-A")).exit_order_id == "O-1"
     await c.close()
 
 
