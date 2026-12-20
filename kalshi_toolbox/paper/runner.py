@@ -14,6 +14,7 @@ from kalshi_toolbox.paper.dashboard import dashboard_path, generate_html
 from kalshi_toolbox.paper.public import PublicMarkets, book, check_ticker
 from kalshi_toolbox.paper.signals import ScanError, analyze, read_decision
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
+from kalshi_toolbox.utils.market_quote import market_row
 from kalshi_toolbox.utils.settlement import final_settlement
 
 logger = get_trading_logger("paper_trader")
@@ -72,7 +73,7 @@ async def check_settlements(*, strict=False):
             try:
                 ticker = sig["market_id"]
                 response = await kalshi.get_market(ticker)
-                market = response["market"]
+                market = market_row(response, ticker)
                 opened = datetime.fromisoformat(sig["timestamp"])
                 if opened.utcoffset() is None:
                     failed = True

@@ -9,7 +9,7 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from email.utils import parsedate_to_datetime
+from email.utils import format_datetime, parsedate_to_datetime
 
 import httpx
 
@@ -41,16 +41,22 @@ class PublicMarkets:
         response = await self._http.send(req, stream=True)
         try:
             response.raise_for_status()
+            if response.status_code != 200 or "content-range" in response.headers:
+                raise ValueError("Incomplete market response")
             payload = bytearray()
             async with aclosing(response.aiter_bytes()) as blocks:
                 async for chunk in blocks:
                     if len(payload) + len(chunk) > 1_048_576:
                         raise ValueError("Oversize market response")
                     payload.extend(chunk)
-            date = parsedate_to_datetime(response.headers.get("date", ""))
-            if (date.utcoffset() is None or abs(time.time() - date.timestamp()) > FRESH_SECONDS
-                    or time.monotonic() - start > FRESH_SECONDS
-                    or not 0 <= int(response.headers.get("age", "0")) <= FRESH_SECONDS):
+            # Reject repeated clocks, trailing data and non-HTTP forms of a cache age.
+            stamp = response.headers.get("date", "")
+            date = parsedate_to_datetime(stamp)
+            age = response.headers.get("age", "0")
+            if (date.utcoffset() is None or format_datetime(date, usegmt=True) != stamp
+                    or not abs(time.time() - date.timestamp()) <= FRESH_SECONDS
+                    or not 0 <= time.monotonic() - start <= FRESH_SECONDS
+                    or not re.fullmatch(r"[0-9]+", age) or int(age) > FRESH_SECONDS):
                 raise ValueError("Unverified market response time")
             data = loads(payload)
             market_row(data, ticker)

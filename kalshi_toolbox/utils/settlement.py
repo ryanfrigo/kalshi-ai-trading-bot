@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import NamedTuple
 
 from kalshi_toolbox.utils.balances import fixed_amount, require_whole_alias
+from kalshi_toolbox.utils.pagination import successful_read
 
 
 class Settlement(NamedTuple):
@@ -62,6 +63,7 @@ def final_settlement(market: object, ticker: str, opened: datetime) -> Settlemen
     """
     if (
         not isinstance(market, dict)
+        or not successful_read(market)
         or not isinstance(ticker, str)
         or not ticker
         or market.get("ticker") != ticker
