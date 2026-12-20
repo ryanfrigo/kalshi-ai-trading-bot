@@ -255,12 +255,14 @@ def test_build_settled_records_unions_journal_and_settlements():
 # ---------------------------------------------------------------------------
 
 def test_demo_fixture_shows_all_three_mechanisms():
+    from kalshi_toolbox.agent.policy_demo import sample_records
     from kalshi_toolbox.agent.settle import load_settlements
     from kalshi_toolbox.agent.journal import load_journal
     from kalshi_toolbox.agent.learnings import edge_breakdown, calibration_table
 
     settlements = load_settlements("tests/fixtures/demo_settlements.jsonl")
     journal = load_journal("tests/fixtures/demo_journal.jsonl")
+    assert sample_records() == (journal, settlements)
     records = build_settled_records(journal, settlements)
     policy = derive_policy(edge_breakdown(records), calibration_table(records),
                            date="2026-06-30")

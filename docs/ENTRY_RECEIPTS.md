@@ -10,6 +10,14 @@ Spell out long options on `run`, `daily`, `trade`, `close` and `close-all`. The 
 
 The Python helpers `place_guarded_order` and `close_position` default to `dry=True`. The MCP tools `trade` and `close` default to `confirm=false`. Use literal booleans for confirmation, preview and policy flags. Strings such as `"false"`, numbers and null are invalid. Use JSON integers for contract counts and numbers for limit prices in dollars. A malformed request can raise an MCP validation error or return `ok=false`. Stop on either result.
 
+### See what a policy changes
+
+With Python 3.12 or 3.13, run `python3 -SB -m kalshi_toolbox.cli policy --demo` from the checkout. With the current source installed, run `kalshi-bot policy --demo`. No keys or saved records are needed. Add `--json` to inspect the inputs and reasons under `examples`.
+
+The demo generates 26 fictional records. All three decisions have a YES warning. Only the category block stops the first. For the second, six forecasts averaged 92% and three won. The calibration rule lowers 92% to 50%. The third estimate falls outside that band and clears this one check. None of the three decisions sends an order.
+
+Keep the example separate from account files. Its JSON includes `meta.fictional`. Guarded buys refuse a saved demo with `fictional_policy`, even with a policy override, and `improve` stops before fetching settlements. This marker cannot authenticate the origin or completeness of any other file.
+
 ### Find existing records before upgrading
 
 The default decision journal, saved policy, settlements, learnings and private report now share the governor's runtime directory. Changing the terminal folder no longer starts a fresh journal. From a source checkout, the default directory is `data/runtime` at the package's project root. A wheel can resolve this under the Python installation. Set the same absolute `KALSHI_RUNTIME_DIR` for the CLI, Python and MCP. Keep that directory private and outside shared or tracked folders.

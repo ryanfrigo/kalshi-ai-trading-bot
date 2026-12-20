@@ -214,7 +214,7 @@ def test_render_empty_policy_says_none_for_each_section(capsys):
     out = capsys.readouterr().out
     assert "EDGE POLICY — 2026-11-05" in out and "derived from 12 settled trades" in out
     assert "(none — no n>=5 category/method is net-negative)" in out
-    assert "(none — every n>=5 band is well-calibrated)" in out
+    assert "(none — no band met the sample and gap thresholds)" in out
     assert out.count("(none") == 3
 
 
@@ -244,7 +244,7 @@ def test_render_cuts_a_long_label(capsys):
 def test_render_shows_a_haircut(capsys):
     cli._render_policy(_policy(haircuts=[{"band": "0.90-1.00", "n": 8, "gap": 0.25, "shrink_to": 0.7}]))
     out = capsys.readouterr().out
-    assert "0.90-1.00" in out and "overconfident by 25%" in out and "shrink est_prob to 0.70" in out
+    assert "0.90-1.00" in out and "gap 25 percentage points" in out and "shrink est_prob to 0.70" in out
 
 
 # --- cmd_policy
@@ -263,7 +263,27 @@ def _policy_out(capsys, **ns):
 def test_policy_demo_shows_all_three_mechanisms(capsys, no_network):
     policy = json.loads(_policy_out(capsys, demo=True, json=True))
     assert policy["blocks"] and policy["warnings"] and policy["haircuts"]
-    assert policy["meta"]["settled_n"] > 0
+    assert policy["meta"]["settled_n"] == 26
+    assert policy["meta"]["fictional"] is True
+    assert [item["verdict"] for item in policy["examples"]] == ["BLOCK", "HAIRCUT", "ALLOW"]
+    assert policy["examples"][1]["adjusted_est_prob"] == 0.5
+    assert all(item["reasons"][0].startswith("warning: side=yes") for item in policy["examples"])
+
+
+def test_demo_needs_no_fixture_directory_or_account_state(tmp_path, monkeypatch, capsys, no_network):
+    import kalshi_toolbox.agent.journal as journal
+    import kalshi_toolbox.agent.settle as settle
+
+    def unavailable(*args, **kw):
+        pytest.fail("installed demo tried to read a file")
+
+    monkeypatch.setattr(journal, "load_journal", unavailable)
+    monkeypatch.setattr(settle, "load_settlements", unavailable)
+    monkeypatch.chdir(tmp_path)
+    out = _policy_out(capsys, demo=True)
+    assert "Fictional" in out and "26 settled trades" in out
+    assert "92% → 50%" in out
+    assert not list(tmp_path.iterdir())
 
 
 def test_policy_demo_works_from_any_directory(tmp_path, monkeypatch, capsys, no_network):

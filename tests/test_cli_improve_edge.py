@@ -96,6 +96,15 @@ def _wipe_records():
     Path(DEFAULT_JOURNAL_PATH).unlink()
 
 
+def test_example_policy_cannot_replace_real_policy_history(improve):
+    _save_gate({"meta": {"fictional": True}, "blocks": []})
+    client = FakeKalshi()
+    with pytest.raises(SystemExit) as error:
+        improve(client)
+    assert error.value.code == 1 and client.closed == 0
+    assert load_policy()["meta"]["fictional"] is True
+
+
 # ---------------------------------------------------------------- improve: normal run
 
 def test_improve_writes_settlements_journal_and_gate_and_closes_client(improve):

@@ -170,6 +170,12 @@ def _haircut_is_well_formed(rule: Dict[str, Any]) -> bool:
     return _is_number(lo) and _is_number(hi) and lo <= hi
 
 
+def fictional_policy(policy: Any) -> bool:
+    """A demo export can illustrate decisions but cannot act as account history."""
+    meta = policy.get("meta") if isinstance(policy, dict) else None
+    return isinstance(meta, dict) and meta.get("fictional") is True
+
+
 def policy_is_well_formed(policy: Any) -> bool:
     """True if ``apply_policy`` can read every rule in ``policy``. PURE.
 

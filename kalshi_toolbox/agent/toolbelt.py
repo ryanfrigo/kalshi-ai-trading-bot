@@ -389,8 +389,9 @@ async def place_guarded_order(
     ``override_policy=True`` forces it through anyway.
     """
     from kalshi_toolbox.risk.risk_governor import RiskGovernor
-    from kalshi_toolbox.agent.policy import (load_policy, apply_policy, policy_is_well_formed,
-                                  DEFAULT_POLICY_PATH)
+    from kalshi_toolbox.agent.policy import (
+        DEFAULT_POLICY_PATH, apply_policy, fictional_policy, load_policy, policy_is_well_formed,
+    )
     from kalshi_toolbox.agent.settle import series_category
 
     from kalshi_toolbox.config.settings import settings
@@ -446,6 +447,8 @@ async def place_guarded_order(
     policy_note: Optional[Dict[str, Any]] = None
     haircut_applied = False
     policy = load_policy(resolved_policy_path)
+    if fictional_policy(policy):
+        return _not_sent("fictional_policy")
     if (not policy_is_well_formed(policy) if policy is not None
             else Path(resolved_policy_path).exists()):
         if not override_policy:

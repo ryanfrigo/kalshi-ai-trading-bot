@@ -494,10 +494,6 @@ def cmd_learnings(args: argparse.Namespace) -> None:
     asyncio.run(_l())
 
 
-# Next to this file, so --demo works from any directory.
-_DEMO_FIXTURES = Path(__file__).resolve().parent.parent / "tests" / "fixtures"
-
-
 def _render_policy(policy: dict) -> None:
     """Human-readable view of an Edge Policy. Shared by `policy` and `improve`."""
     meta = policy.get("meta", {})
@@ -505,11 +501,12 @@ def _render_policy(policy: dict) -> None:
     print(f"  EDGE POLICY — {meta.get('generated_date', '?')}"
           f"   (derived from {meta.get('settled_n', 0)} settled trades)")
     print("=" * 64)
-    print("  The pre-trade gate your OWN settled record earns.")
-    print("  Honest gating: a group with n<5 settled trades gets no opinion.")
+    if meta.get("fictional"):
+        print("  Fictional example. No account data or saved policy used.")
+    print("  Groups with fewer than 5 settled trades get no rule.")
     print()
 
-    print("  BLOCKS — category/method your record proves lose money (hard stop)")
+    print("  BLOCKS — categories or methods with losses in this sample")
     blocks = sorted(policy.get("blocks", []), key=lambda b: b.get("pnl", 0))
     if blocks:
         for b in blocks:
@@ -519,7 +516,7 @@ def _render_policy(policy: dict) -> None:
         print("    (none — no n>=5 category/method is net-negative)")
     print()
 
-    print("  SIDE WARNINGS — advisory only, never disables a side wholesale")
+    print("  SIDE WARNINGS — advisory only")
     warnings = sorted(policy.get("warnings", []), key=lambda w: w.get("pnl", 0))
     if warnings:
         for w in warnings:
@@ -529,14 +526,14 @@ def _render_policy(policy: dict) -> None:
         print("    (none)")
     print()
 
-    print("  HAIRCUTS — est_prob bands you're overconfident in (shrink estimate)")
+    print("  HAIRCUTS — lower estimates to reflect observed outcomes")
     haircuts = policy.get("haircuts", [])
     if haircuts:
         for h in haircuts:
             print(f"    {h['band']:<14} n={h['n']:>3}   "
-                  f"overconfident by {h['gap']:.0%} → shrink est_prob to {h['shrink_to']:.2f}")
+                  f"gap {100 * h['gap']:.0f} percentage points → shrink est_prob to {h['shrink_to']:.2f}")
     else:
-        print("    (none — every n>=5 band is well-calibrated)")
+        print("    (none — no band met the sample and gap thresholds)")
     print("=" * 64)
 
 
@@ -567,10 +564,8 @@ def cmd_policy(args: argparse.Namespace) -> None:
     groups to BLOCK, which sides to warn on, which est_prob bands to haircut. This
     is the honest gate — it never asserts a rule a thin (n<5) sample can't support.
 
-    Needs no network and no keys — it reads local files. Pass --demo to run
-    against the shipped fixture (great on a fresh clone), --json for machine
-    output. `cli improve` is what pulls fresh settlements and persists the policy
-    as the active pre-trade gate.
+    Pass --demo to compare three fictional decisions offline. Pass --json for
+    machine output. Only `cli improve` pulls settlements and saves the policy.
     """
     import json
     from datetime import date as _date
@@ -581,14 +576,17 @@ def cmd_policy(args: argparse.Namespace) -> None:
 
     today = _date.today().isoformat()
     if getattr(args, "demo", False):
-        settlements = load_settlements(str(_DEMO_FIXTURES / "demo_settlements.jsonl"))
-        journal = load_journal(str(_DEMO_FIXTURES / "demo_journal.jsonl"))
+        from kalshi_toolbox.agent.policy_demo import example_decisions, sample_records
+        journal, settlements = sample_records()
     else:
         settlements = load_settlements(DEFAULT_SETTLEMENTS_PATH)
         journal = load_journal(DEFAULT_JOURNAL_PATH)
 
     records = build_settled_records(journal, settlements)
     policy = derive_policy(edge_breakdown(records), calibration_table(records), date=today)
+    if getattr(args, "demo", False):
+        policy["meta"]["fictional"] = True
+        policy["examples"] = example_decisions(policy)
 
     if getattr(args, "json", False):
         print(json.dumps(policy, indent=2))
@@ -596,6 +594,13 @@ def cmd_policy(args: argparse.Namespace) -> None:
 
     _render_policy(policy)
     if getattr(args, "demo", False):
+        print("  Each YES decision carries the same advisory warning.")
+        for row in policy["examples"]:
+            estimate = f"{row['est_prob']:.0%}"
+            if "adjusted_est_prob" in row:
+                estimate += f" → {row['adjusted_est_prob']:.0%}"
+            print(f"    {row['category']:<10} {estimate:<12} {row['verdict']}")
+        print("  ALLOW clears this check only. No orders are sent.")
         return
     active = load_policy()
     if active is None:
@@ -646,13 +651,17 @@ def cmd_improve(args: argparse.Namespace) -> None:
         from kalshi_toolbox.agent.learnings import reconcile_outcomes, edge_breakdown, calibration_table
         from kalshi_toolbox.agent.policy import (
             merge_settlement_records, derive_policy, diff_policy,
-            load_policy, policy_is_well_formed, save_policy, DEFAULT_POLICY_PATH,
+            fictional_policy, load_policy, policy_is_well_formed, save_policy, DEFAULT_POLICY_PATH,
         )
 
         from kalshi_toolbox.agent.runtime import record_path
 
         gate_path = record_path(DEFAULT_POLICY_PATH)
         loaded = load_policy(gate_path)
+        if fictional_policy(loaded):
+            print("  Fictional policy found. Restore the verified account history before "
+                  "rebuilding the gate. Nothing was written.", file=sys.stderr)
+            sys.exit(1)
         if gate_path.exists() and not (loaded is not None and policy_is_well_formed(loaded)):
             print(f"  Saved gate at {gate_path} is unreadable, so trading stays refused and "
                   f"nothing was written. Preserve and verify the original before rebuilding.", file=sys.stderr)
@@ -1947,7 +1956,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_policy.add_argument("--demo", action="store_true",
-                          help="Run against the shipped demo fixture (works on a fresh clone)")
+                          help="Compare three fictional decisions without account data or files")
     p_policy.add_argument("--json", action="store_true",
                           help="Emit machine-readable JSON instead of the human view")
     p_policy.set_defaults(func=cmd_policy)

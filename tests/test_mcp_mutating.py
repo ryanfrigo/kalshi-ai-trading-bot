@@ -649,6 +649,14 @@ def _policy(**kw):
     p.write_text(json.dumps({"blocks": [], "warnings": [], "haircuts": [], **kw}))
 
 
+@pytest.mark.parametrize("override", [False, True])
+async def test_demo_cannot_be_installed_as_an_active_gate(ex, override):
+    _policy(meta={"fictional": True})
+    result = await server.trade("T-A", "yes", 1, override_policy=override, confirm=True)
+    assert ex.posts == []
+    assert not result["ok"] and result["reason"] == "fictional_policy"
+
+
 @pytest.mark.parametrize("confirm", [False, True])
 async def test_policy_block_refuses_trade(ex, confirm):
     _policy(blocks=[{"dimension": "category", "label": "sports", "reason": "loses"}])
