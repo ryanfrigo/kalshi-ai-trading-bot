@@ -4,10 +4,15 @@ from contextlib import aclosing
 from decimal import Decimal
 
 from kalshi_toolbox.utils.balances import fixed_amount
-from kalshi_toolbox.utils.exposure import holding_cost
-from kalshi_toolbox.utils.order_evidence import position_size
+from kalshi_toolbox.utils.exposure import (
+    holding_cost,
+    matches_market,
+    resting_prices,
+    resting_terms,
+)
+from kalshi_toolbox.utils.order_evidence import order_path_id, position_size
 from kalshi_toolbox.utils.pagination import PageLimitReached, iter_pages
-from kalshi_toolbox.utils.position_book import check_event_coverage, unique_ticker
+from kalshi_toolbox.utils.position_book import check_event_coverage, checked_ticker, unique_ticker
 
 
 def _number(amount: Decimal) -> float:
@@ -107,3 +112,65 @@ async def read_positions(client, errors: list[str], *, marked: bool) -> list[dic
     if marked and not positions and not any(e.startswith("position") for e in errors):
         errors.append("positions: unexplained portfolio value")
     return positions
+
+
+def _resting(row: object, ids: set[str], errors: list[str]) -> dict | None:
+    if not isinstance(row, dict):
+        errors.append("resting_orders: bad row")
+        return None
+    try:
+        identity = order_path_id(row.get("order_id"))
+        if identity in ids:
+            raise ValueError("Repeated order ID")
+    except ValueError:
+        errors.append("resting_orders: missing or duplicate ID")
+        return None
+    ids.add(identity)
+    try:
+        ticker = checked_ticker(row.get("ticker"))
+        matches_market(row, ticker)
+    except ValueError:
+        errors.append("resting_orders: unverified market or scope")
+        return None
+
+    remaining = row.get("remaining_count_fp")
+    try:
+        if remaining is None:
+            raise ValueError("Missing remaining quantity")
+        outcome, _ = resting_terms(row)
+    except (TypeError, ValueError):
+        errors.append("resting_orders: unverified terms")
+        outcome = remaining = None
+
+    price = None
+    if remaining is not None:
+        try:
+            _, no = resting_prices(row)
+            if no is not None:
+                price = format(no, "f")
+        except ValueError:
+            errors.append("resting_orders: unverified price")
+
+    return {
+        "ticker": ticker,
+        "outcome_side": outcome,
+        "no_price": price,
+        "remaining": remaining,
+        "order_id": identity,
+    }
+
+
+async def read_resting(client, errors: list[str]) -> list[dict]:
+    """Keep readable orders across pages even if a field on another order is malformed."""
+    orders, seen = [], set()
+    try:
+        pages = iter_pages(client.get_orders, "orders", status="resting")
+        async with aclosing(pages):
+            async for rows in pages:
+                for row in rows:
+                    value = _resting(row, seen, errors)
+                    if value is not None:
+                        orders.append(value)
+    except Exception:
+        errors.append("resting_orders")
+    return orders

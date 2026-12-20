@@ -109,15 +109,20 @@ def reported_limit(row: dict, side: str) -> Decimal | None:
     return price
 
 
+def resting_prices(row: dict) -> tuple[Decimal | None, Decimal | None]:
+    """Check every reported price without inventing an absent leg."""
+    yes, no = reported_limit(row, "yes"), reported_limit(row, "no")
+    if yes is not None and no is not None and money_math().add(yes, no) != 1:
+        raise ValueError("conflicting price legs")
+    return yes, no
+
+
 def resting_cost(row: dict) -> tuple[Decimal, Decimal]:
     """Never infer a discounted commitment from incomplete order evidence."""
     outcome, size = resting_terms(row)
-    yes, no = reported_limit(row, "yes"), reported_limit(row, "no")
-    context = money_math()
-    if yes is not None and no is not None and context.add(yes, no) != 1:
-        raise ValueError("conflicting price legs")
+    yes, no = resting_prices(row)
     limit = {"yes": yes, "no": no}.get(outcome)
-    return size, context.multiply(size, limit if limit is not None else Decimal(1))
+    return size, money_math().multiply(size, limit if limit is not None else Decimal(1))
 
 
 def evidence_key(rows: object) -> bytes:

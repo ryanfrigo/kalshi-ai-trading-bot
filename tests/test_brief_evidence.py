@@ -208,3 +208,135 @@ async def test_do_not_display_the_risk_fallback_as_the_holding_cost(observe):
     result = await observe(page(item))
     incomplete(result)
     assert result["positions"][0]["exposure"] is None
+
+
+def order(**changes):
+    return {
+        "ticker": "EXAMPLE-1",
+        "order_id": "sample-1",
+        "status": "resting",
+        "outcome_side": "no",
+        "book_side": "ask",
+        "no_price_dollars": "0.5315",
+        "yes_price_dollars": "0.4685",
+        "remaining_count_fp": "0.55",
+        "initial_count_fp": "1.00",
+        "fill_count_fp": "0.45",
+        **changes,
+    }
+
+
+async def test_only_an_allowlisted_view_of_valid_resting_terms_is_returned(observe):
+    row = order(memo="PRIVATE TEXT", action="buy", side="yes", client_order_id="PRIVATE TEXT")
+    result = await observe(page(), orders=[row])
+    assert not result["read_errors"]
+    assert result["resting_orders"] == [
+        {
+            "ticker": "EXAMPLE-1",
+            "order_id": "sample-1",
+            "outcome_side": "no",
+            "no_price": "0.5315",
+            "remaining": "0.55",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "partial",
+    [
+        {"book_side": "ask"},
+        {"outcome_side": "no"},
+        {"action": "sell", "side": "yes"},
+    ],
+)
+async def test_canonical_and_legacy_order_directions_can_be_displayed(observe, partial):
+    row = order()
+    del row["outcome_side"], row["book_side"]
+    result = await observe(page(), orders=[row | partial])
+    assert not result["read_errors"] and result["resting_orders"][0]["outcome_side"] == "no"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"no_price_dollars": "PRIVATE TEXT"},
+        {"yes_price_dollars": "0.11"},
+        {"no_price_dollars": None},
+        {"no_price_dollars": True},
+        {"no_price_dollars": 0.5315},
+        {"no_price_dollars": "1.00"},
+        {"no_price_dollars": "0.00"},
+        {"no_price_dollars": "0.5315001"},
+        {"no_price": 53},
+        {"yes_price": 47},
+        {"no_price": False},
+        {"yes_price_dollars": []},
+    ],
+)
+async def test_bad_quote_cannot_be_forwarded_as_a_real_limit(observe, changes):
+    result = await observe(page(), orders=[order(**changes)])
+    incomplete(result)
+    row = result["resting_orders"][0]
+    assert row["no_price"] is None and row["remaining"] == "0.55"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"order_id": "../PRIVATE"},
+        {"order_id": "a b"},
+        {"order_id": "x" * 129},
+        {"order_id": "a\n"},
+        {"order_id": "coid:bogus"},
+        {"order_id": "PRIVATE TEXT"},
+        {"ticker": "PRIVATE TEXT"},
+        {"ticker": "A\u202e"},
+        {"ticker": "B/.."},
+        {"ticker": "X" * 129},
+        {"market_ticker": "OTHER"},
+        {"subaccount": 2},
+        {"subaccount_number": 1},
+        {"exchange_index": 2},
+    ],
+)
+async def test_unverified_identity_or_scope_does_not_mask_a_later_valid_order(observe, bad):
+    result = await observe(page(), orders=[order(**bad), order(order_id="sample-2")])
+    incomplete(result)
+    assert [row["order_id"] for row in result["resting_orders"]] == ["sample-2"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"outcome_side": "PRIVATE TEXT"},
+        {"book_side": []},
+        {"book_side": "bid"},
+        {"status": "canceled"},
+        {"remaining_count_fp": 0.55},
+        {"remaining_count_fp": "0.0001"},
+        {"remaining_count_fp": "0"},
+        {"remaining_count_fp": "-1"},
+        {"remaining_count": 1},
+        {"fill_count_fp": "0.46"},
+        {"initial_count_fp": "0.50"},
+        {"initial_count": False},
+    ],
+)
+async def test_unverified_terms_cannot_reach_a_client_or_break_the_rest_of_the_page(observe, bad):
+    result = await observe(page(), orders=[order(**bad), order(order_id="sample-2")])
+    incomplete(result)
+    first, second = result["resting_orders"]
+    assert first["order_id"] == "sample-1" and first["ticker"] == "EXAMPLE-1"
+    assert first["remaining"] is first["no_price"] is first["outcome_side"] is None
+    assert second["remaining"] == "0.55" and second["outcome_side"] == "no"
+
+
+@pytest.mark.parametrize("changes,seen", [({}, None), ({"no_price": 53}, "0.53")])
+async def test_a_missing_price_stays_unknown_and_exact_legacy_cents_can_be_read(
+    observe, changes, seen
+):
+    row = order(yes_price_dollars="0.4700", **changes)
+    del row["no_price_dollars"]
+    result = await observe(page(), orders=[row])
+    assert not result["read_errors"]
+    assert result["resting_orders"][0]["no_price"] == seen

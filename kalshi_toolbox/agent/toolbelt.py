@@ -14,7 +14,6 @@ import math
 import asyncio
 import re
 import uuid
-from contextlib import aclosing
 from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
@@ -30,7 +29,7 @@ from kalshi_toolbox.config.trading_mode import run_blocks_write, stop_current_ru
 from kalshi_toolbox.utils.direct_receipts import verify_acknowledgement
 from kalshi_toolbox.risk.risk_governor import runtime_file
 from kalshi_toolbox.utils.balances import (
-    amount_cents, balance_cents, fixed_count, has_position_mark, money_math, signed_count,
+    amount_cents, balance_cents, has_position_mark, money_math, signed_count,
     whole_cent_limit as _limit_cents,
 )
 from kalshi_toolbox.utils.fees import affordable_contracts
@@ -41,7 +40,7 @@ from kalshi_toolbox.utils.exposure import (
 )
 from kalshi_toolbox.utils.order_evidence import direction, identifier, position_size
 from kalshi_toolbox.utils.records import RecordError
-from kalshi_toolbox.utils.pagination import fetch_all_pages, iter_pages
+from kalshi_toolbox.utils.pagination import fetch_all_pages
 
 logger = logging.getLogger(__name__)
 
@@ -279,7 +278,7 @@ async def account_brief(kalshi_client, governor=None) -> Dict[str, Any]:
     saved risk state. Third-party check adapters must provide their own read-only
     implementation. Account values and identifiers in this result stay private.
     """
-    from kalshi_toolbox.agent.brief import read_positions
+    from kalshi_toolbox.agent.brief import read_positions, read_resting
     from kalshi_toolbox.risk.preview import Preview, governor_preview
     from kalshi_toolbox.risk.risk_governor import RiskGovernor
 
@@ -298,41 +297,7 @@ async def account_brief(kalshi_client, governor=None) -> Dict[str, Any]:
         read_errors.append("balance")
 
     positions = await read_positions(kalshi_client, read_errors, marked=marked)
-    resting, order_ids = [], set()
-    try:
-        page_stream = iter_pages(kalshi_client.get_orders, "orders", status="resting")
-        async with aclosing(page_stream):
-            async for rows in page_stream:
-                for order in rows:
-                    if not isinstance(order, dict):
-                        read_errors.append("resting_orders: bad row")
-                        continue
-                    identity = order.get("order_id")
-                    if not isinstance(identity, str) or not identity.strip() or identity in order_ids:
-                        read_errors.append("resting_orders: missing or duplicate ID")
-                        continue
-                    order_ids.add(identity)
-                    remaining = order.get("remaining_count_fp")
-                    try:
-                        if not fixed_count(remaining):
-                            raise ValueError
-                        resting_terms(order)
-                    except ValueError:
-                        remaining = None
-                        read_errors.append("resting_orders: unreadable count")
-                    ticker = order.get("ticker")
-                    if not isinstance(ticker, str) or not ticker.strip():
-                        ticker = None
-                        read_errors.append("resting_orders: missing ticker")
-                    resting.append({
-                        "ticker": ticker,
-                        "outcome_side": order.get("outcome_side"),
-                        "no_price": order.get("no_price_dollars"),
-                        "remaining": remaining,
-                        "order_id": identity,
-                    })
-    except Exception:
-        read_errors.append("resting_orders")
+    resting = await read_resting(kalshi_client, read_errors)
 
     if builtin:
         current = None if "balance" in read_errors else cash + pv
