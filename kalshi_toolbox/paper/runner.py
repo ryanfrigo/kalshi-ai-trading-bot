@@ -9,7 +9,7 @@ import asyncio
 import sys
 
 from kalshi_toolbox.paper import tracker
-from kalshi_toolbox.paper.dashboard import dashboard_path, generate_html
+from kalshi_toolbox.paper.dashboard import dashboard_path, generate_example, generate_html
 from kalshi_toolbox.paper.public import PublicMarkets, book, check_ticker
 from kalshi_toolbox.paper.review import PaperReportError, dollars, read_report
 from kalshi_toolbox.paper.signals import ScanError, analyze, read_decision
@@ -135,6 +135,8 @@ async def main(argv=None) -> int:
                                      allow_abbrev=False)
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--settle", action="store_true", help="Check pending tickers using public market reads")
+    actions.add_argument("--example", metavar="FILE.html",
+                         help="Write a fictional dashboard without opening a ledger or using the network")
     actions.add_argument("--dashboard", action="store_true", help="Refresh the private local HTML dashboard")
     actions.add_argument("--stats", action="store_true", help="Print local paper statistics")
     actions.add_argument("--scan", metavar="TICKER", help="Check one market with public reads")
@@ -153,7 +155,10 @@ async def main(argv=None) -> int:
         parser.error("--interval requires --loop and a positive number of seconds")
 
     try:
-        if args.stats:
+        if args.example is not None:
+            generate_example(args.example)
+            print("Fictional paper example saved. No ledger or network required.")
+        elif args.stats:
             print_stats()
         elif args.dashboard:
             _dashboard()

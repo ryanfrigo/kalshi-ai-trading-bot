@@ -78,9 +78,13 @@ def _check_row(row: dict, now: datetime) -> None:
 
 def read_report() -> tuple[list[dict], dict]:
     """Read once. Withhold partial totals and normalize event order to UTC."""
+    rows = tracker.get_all_signals()
+    return review_rows(rows, datetime.now(timezone.utc))
+
+
+def review_rows(rows: list[dict], now: datetime) -> tuple[list[dict], dict]:
+    """Apply the same checks to actual local records and the fictional example."""
     try:
-        rows = tracker.get_all_signals()
-        now = datetime.now(timezone.utc)
         seen = set()
         for row in rows:
             _check_row(row, now)
@@ -101,6 +105,20 @@ def read_report() -> tuple[list[dict], dict]:
         stats["estimated_net_pnl"] = float(total - fees)
         if amounts:
             stats["avg_return"] = float(round(total / len(amounts), 4))
+        stats["voids"] = sum(row["outcome"] == "void" for row in settled)
+        stats["pushes"] = sum(row["outcome"] == "push" for row in settled)
+        stats["profitable"] = sum(row["estimated_net_pnl"] > 0 for row in settled)
+
+        # Two hypothetical binary endpoints. Round each entry just as the
+        # ledger would at settlement. Neither case books a pending return.
+        low = high = total - fees
+        for row in rows:
+            if row["outcome"] == "pending":
+                price = _amount(row["entry_price"])
+                fee = _amount(taker_fee(1, row["entry_price"]))
+                low += round(-price, 4) - fee
+                high += round(1 - price, 4) - fee
+        stats.update(if_pending_lose=float(low), if_pending_win=float(high))
         return rows, stats
     except (KeyError, ValueError, TypeError, ArithmeticError, OSError):
         raise PaperReportError(

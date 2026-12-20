@@ -282,7 +282,7 @@ def get_pending_signals() -> List[Dict]:
         return [dict(r) for r in rows]
 
 
-def _with_estimate(row: sqlite3.Row) -> Dict:
+def _with_estimate(row: sqlite3.Row | dict) -> Dict:
     """Preserve historical gross fields and derive one-contract costs on read."""
     signal = dict(row)
     fee = net = None
