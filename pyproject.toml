@@ -35,11 +35,11 @@ classifiers = [
 dependencies = [
     "httpx>=0.27.1,<0.28",
     "aiosqlite==0.19.0",
-    "cryptography==42.0.0",
+    "cryptography==51.0.1",
     "openai==1.51.2",
     "numpy>=1.24.0",
     "scipy>=1.12.0",
-    "python-dotenv==1.0.0",
+    "python-dotenv==1.2.4",
     "structlog==23.2.0",
     "feedparser==6.0.14",
     "json-repair",
@@ -48,9 +48,9 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "pytest==7.4.3",
-    "pytest-asyncio==0.21.1",
-    "black==23.12.1",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "black==26.12.0",
     "isort==5.13.2",
     "mypy",
 ]
@@ -94,6 +94,7 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 markers = [
     "live: real exchange orders or model charges possible. Requires both explicit opt-ins (see tests/conftest.py).",
