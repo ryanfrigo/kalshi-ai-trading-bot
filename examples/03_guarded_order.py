@@ -1,7 +1,6 @@
 """Size and gate one limit order. Dry run unless you pass --live.
 
     python examples/03_guarded_order.py TICKER no 5 0.42          # dry run
-    python examples/03_guarded_order.py TICKER no 5 0.42 --live   # real order
 
 Arguments: ticker, side (yes/no), contract count, limit price in dollars.
 
@@ -17,7 +16,7 @@ from kalshi_toolbox import KalshiClient, place_guarded_order
 
 
 async def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     ap.add_argument("ticker")
     ap.add_argument("side", choices=["yes", "no"])
     ap.add_argument("count", type=int)

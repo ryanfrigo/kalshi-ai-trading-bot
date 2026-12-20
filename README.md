@@ -17,7 +17,7 @@ Build a [Kalshi](https://kalshi.com/r/2305673f-4084-4dfe-b20a-c24d8979d4f6?utm_c
 
 **Start without an account.** From a checkout with Python 3.12 or newer, run `python3 -SB -m kalshi_toolbox.paper --demo`. It uses fictional prices and the standard library. No account, model or package install is needed.
 
-For a custom Python strategy, [run the daily backtest](#backtest-a-strategy). The examples illustrate the mechanics. None establishes a profitable strategy.
+To edit a rule in Python, [run the custom bot offline](#build-your-own-bot). The offline examples use invented data and cannot establish profitability.
 
 [![Kalshi strategy builder showing fictional trades before and after fees](docs/assets/strategy-builder.png)](https://kalshi-community.vercel.app/)
 
@@ -61,7 +61,7 @@ Seed 6 is the default because it shows both halves. Across seeds 1 to 40 the goo
 | Agent skill | A written trading process for Claude Code | `.claude/skills/kalshi-trade/` |
 | Shipped bot | LLM directional, NO-side "safe compounder", market making | `kalshi_toolbox/strategies/`, `kalshi_toolbox/bot.py` |
 
-The test suite has about 3,700 tests and runs in under a minute with no credentials.
+The [offline test suite](#development) runs without credentials.
 
 ## Connect your Kalshi account
 
@@ -100,27 +100,26 @@ The rest of this page writes commands as `python cli.py ...`; with the installer
 
 ## Build your own bot
 
-Start from [`examples/06_custom_bot.py`](examples/06_custom_bot.py). It is a whole bot: a loop, a governor check each cycle, one `decide` function, and guarded orders.
+**Try one rule.** Run these from a checkout with Python 3.12 or 3.13. Both commands work offline without credentials or installed packages.
 
 ```bash
-python examples/06_custom_bot.py SOME-TICKER=0.10 --once    # one cycle, dry run
-python examples/06_custom_bot.py SOME-TICKER=0.10 --live    # real orders, every 300 seconds
+python3 -SB -m examples.06_custom_bot --demo 1
+python3 -SB -m examples.08_compare_strategies
 ```
 
-`decide` gets a ticker, the live book and your probability, and returns an order or `None`:
+1. Edit `decide` in [the custom bot](examples/06_custom_bot.py). It receives a ticker, both asks and their available sizes, and a YES probability. Return a proposal at an ask or `None`. The example estimates the fee for one contract because an order can fill only in part.
+2. Run the first command again. The original rule loses 146¢ on sample 1 after 110¢ in estimated trading fees and 48¢ in forecast costs. Try `--demo 6` as well. The original loses $12.55 there. All six samples are fictional.
+3. The second command compares [two decision functions](examples/08_compare_strategies.py) on the last quarter of events. Change the price-only control or the forecast rule. Check how much of the difference depends on one winner. [Use the same function in the daily backtest](docs/STRATEGY_TESTING.md#use-one-function-in-two-replays).
 
-```python
-def decide(ticker, book, my_prob_yes):
-    edge = (1 - my_prob_yes) - book["no_ask"] - taker_fee(COUNT, book["no_ask"]) / COUNT
-    if edge >= MIN_EDGE:
-        return {"side": "no", "price": book["no_ask"], "est_prob": 1 - my_prob_yes,
-                "rationale": f"net edge {edge:+.3f}"}
-    return None
+**Preview a current book.** After [setup](#connect-your-kalshi-account), replace the placeholder with a market ticker and your own YES probability.
+
+```bash
+python -m examples.06_custom_bot SOME-TICKER=0.52 --once
 ```
 
-The loop checks the governor, skips busy tickers and passes proposals through the order guard. The daily backtester uses a different function signature. Keep your calculation separate from either interface. [Test on fictional data](#backtest-a-strategy) before connecting an account.
+This calls the same custom rule on a current book and checks the configured account. The example skips busy tickers, reported read failures and unsupported quotes. The guard can reduce the size again. Repeated previews reuse the probability you typed.
 
-A dry run cannot verify actual fills or ownership. Review exposure across manual and automated positions, resting orders and fees before considering live use. In a mixed account, `close-all` can include manual holdings.
+Real orders can lose money. This example accepts `--live` only with `--once`, one market and no interval. It allows one immediate-or-cancel attempt with a price limit. [Check the receipt](docs/ENTRY_RECEIPTS.md#read-a-python-or-mcp-receipt) before any further action. A preview cannot establish actual fills or ownership. Keep automated execution off on a shared account. In particular, `close-all` can include manual holdings.
 
 ## Use it from Python
 
@@ -146,7 +145,7 @@ async def main():
 asyncio.run(main())
 ```
 
-Seven runnable scripts live in [`examples/`](examples/):
+Eight runnable scripts live in [`examples/`](examples/):
 
 | Script | Shows |
 |---|---|
@@ -155,8 +154,9 @@ Seven runnable scripts live in [`examples/`](examples/):
 | `03_guarded_order.py` | One gated limit order; dry run unless `--live` |
 | `04_stream_ticker.py` | Live ticker and trade messages over WebSocket |
 | `05_paper_strategy.py` | A strategy skeleton: your probability against the book, net of fees, logged on paper |
-| `06_custom_bot.py` | A complete custom bot: loop, governor check, your `decide` rule, guarded orders |
+| `06_custom_bot.py` | Replay a rule offline, then preview it against a current order book |
 | `07_backtest_strategy.py` | A strategy file for `cli.py backtest`: the follow-the-book baseline |
+| `08_compare_strategies.py` | Test two rules on later events and at worse prices, offline |
 
 ## Use it from the command line
 
