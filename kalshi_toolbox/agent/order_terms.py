@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from fractions import Fraction
 
-from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_count
+from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_count, whole_cent_limit
 from kalshi_toolbox.utils.execution_time import execution_time
 from kalshi_toolbox.utils.order_evidence import (
     identifier,
@@ -27,17 +27,36 @@ def _position_size(raw: Decimal) -> int | float:
     return count
 
 
-def _check_terms(rec: dict, order: dict, maximum: Decimal, intended: Decimal) -> None:
-    """Match a saved guarded request, allowing price improvement only on execution."""
-    tif = {"limit": "good_till_canceled", "market": "immediate_or_cancel"}[rec["order_type"]]
+def _request_price(rec: dict) -> Decimal:
+    """Apply the guarded cent grid to the request, never to an execution average."""
+    price = fixed_amount(str(rec.get("requested_price", rec["price"])))
+    if not 0 < price < 1 or ("order_type" in rec and whole_cent_limit(price) is None):
+        raise ValueError("Invalid request price")
+    return price
+
+
+def _time_in_force(rec: dict) -> str:
+    """Check the saved request flags even before a terminal receipt is available."""
+    if rec["order_type"] not in ("market", "limit"):
+        raise ValueError("Invalid order type")
     reduced = rec.get("reduce_only_ioc", False)
     if type(reduced) is not bool:
         raise ValueError("Invalid reduction flag")
-    if reduced:
-        if rec["action"] != "sell" or "expiration_ts" in rec:
-            raise ValueError("Unexpected reduced order")
-        tif = "immediate_or_cancel"
-    if order.get("type", "limit") != "limit" or intended * 100 != int(intended * 100):
+    if reduced and (rec["action"] != "sell" or "expiration_ts" in rec):
+        raise ValueError("Unexpected reduced order")
+    if "expiration_ts" in rec:
+        stamp = rec["expiration_ts"]
+        if type(stamp) is not int or stamp <= 0:
+            raise ValueError("Invalid expiration")
+    if reduced or rec["order_type"] == "market":
+        return "immediate_or_cancel"
+    return "good_till_canceled"
+
+
+def _check_terms(rec: dict, order: dict, maximum: Decimal, intended: Decimal) -> None:
+    """Match a saved guarded request, allowing price improvement only on execution."""
+    tif = _time_in_force(rec)
+    if order.get("type", "limit") != "limit":
         raise ValueError("Unexpected limit order")
     verify_submission(
         order,
@@ -48,13 +67,11 @@ def _check_terms(rec: dict, order: dict, maximum: Decimal, intended: Decimal) ->
             "count": format(maximum, "f"),
             "price": format(intended if rec["side"] == "yes" else 1 - intended, "f"),
             "time_in_force": tif,
-            "reduce_only": reduced,
+            "reduce_only": rec.get("reduce_only_ioc", False),
         },
     )
     if "expiration_ts" in rec and tif == "good_till_canceled":
         stamp = rec["expiration_ts"]
-        if type(stamp) is not int or stamp <= 0:
-            raise ValueError("Invalid expiration")
         value = order["expiration_time"]
         if type(value) is int and value == stamp:
             return
@@ -77,9 +94,7 @@ def _price(
         return None  # Legacy quantity-only evidence. Do not invent execution prices.
 
     limit = side_limit(order, rec["side"])
-    intended = fixed_amount(str(rec.get("requested_price", rec["price"])))
-    if not 0 < intended < 1:
-        raise ValueError("Invalid request price")
+    intended = _request_price(rec)
     buy = rec["action"] == "buy"
     if typed:
         _check_terms(rec, order, maximum, intended)
@@ -217,9 +232,10 @@ def verify_saved_terms(rec: dict, *, allow_open: bool = False) -> Fraction | Non
             raise ValueError("Inconsistent saved quantity")
         return None
     if allow_open and "terminal_receipt" not in rec:
-        if (rec["order_type"] not in ("market", "limit") or "client_order_id" not in rec
-                or "requested_price" in rec or "original_count" in rec):
+        if "client_order_id" not in rec or "requested_price" in rec or "original_count" in rec:
             raise ValueError("Incomplete guarded request")
+        _request_price(rec)
+        _time_in_force(rec)
         return None
     if not isinstance(receipt, dict) or not receipt or "requested_price" not in rec:
         raise ValueError("Guarded order has no verified execution")
