@@ -50,6 +50,25 @@ def _paths(tmp_path):
     return tmp_path / "j.jsonl", tmp_path / "j.jsonl.requests.jsonl"
 
 
+@pytest.mark.parametrize("bad", ["coid:local", "other/page", "order#part", "..", "a" * 129])
+async def test_acknowledgement_needs_an_id_the_detail_reader_accepts(tmp_path, bad):
+    file, index = _paths(tmp_path)
+    original = SubmissionJournal.snapshot(str(file))
+    await _submit("buy", _UnknownClient({}), tmp_path)
+    [pending] = read_submission_rows(file)
+    before = file.read_bytes(), index.read_bytes()
+    with pytest.raises(ValueError):
+        original.finish(pending, bad)
+    assert (file.read_bytes(), index.read_bytes()) == before
+    with pytest.raises(submissions.SubmissionHold, match="pending_order"):
+        SubmissionJournal.snapshot(str(file))
+
+    # The same intact request can still be resolved with a traceable receipt.
+    original.finish(pending, "verified-order")
+    [row] = SubmissionJournal.snapshot(str(file)).before
+    assert row["order_id"] == "verified-order"
+
+
 async def test_no_migration_or_new_files_on_read_legacy_records_stay_intact(tmp_path):
     file, index = _paths(tmp_path)
     assert SubmissionJournal.snapshot(str(file)).before == []

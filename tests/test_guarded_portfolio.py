@@ -162,6 +162,14 @@ async def test_unusable_evidence_elsewhere_blocks_before_journaling(ex, bad):
     assert ex.gets_only() and not fixtures._journal_lines()
 
 
+@pytest.mark.parametrize("order_id", ["coid:local", "other/page", "..", "x" * 129])
+async def test_a_working_order_in_another_market_must_be_traceable(ex, order_id):
+    populate(ex)
+    ex.resting[0]["order_id"] = order_id
+    assert (await ask())["reason"] == "exposure_unreadable"
+    assert ex.gets_only() and not fixtures._journal_lines()
+
+
 async def test_reordering_unrelated_rows_does_not_resize_the_selected_market(ex):
     populate(ex)
     ex.resting.append(resting(ticker="COMPANION", order_id="next", client_order_id="second"))

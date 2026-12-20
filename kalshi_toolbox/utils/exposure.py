@@ -11,6 +11,7 @@ from kalshi_toolbox.utils.balances import fixed_amount, fixed_count, money_math,
 from kalshi_toolbox.utils.order_evidence import (
     direction,
     identifier,
+    order_path_id,
     position_size,
     require_primary,
 )
@@ -80,6 +81,10 @@ def holding_cost(row: dict, ticker: str) -> tuple[Decimal, Decimal]:
 def resting_terms(row: dict) -> tuple[str | None, Decimal]:
     """Both canonical directions must agree. Legacy rows may have no direction."""
     require_primary(row)
+    # Legacy snapshots can omit the ID. A supplied ID must work for
+    # independent order detail reads, even on another market.
+    if "order_id" in row:
+        order_path_id(row["order_id"])
     if row.get("status", "resting") != "resting":
         raise ValueError("unexpected order state")
     left = reported_contracts(row, "remaining_count")

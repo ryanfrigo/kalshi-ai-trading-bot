@@ -13,9 +13,10 @@ from kalshi_toolbox.agent import request_index
 from kalshi_toolbox.agent.journal import (
     DEFAULT_JOURNAL_PATH, compatible_with_account, is_pending, is_rejection,
 )
+from kalshi_toolbox.agent.order_links import OrderReferences
 from kalshi_toolbox.agent.order_terms import verify_saved_terms, verify_voided_terms
 from kalshi_toolbox.risk.risk_governor import DispatchState, runtime_file
-from kalshi_toolbox.utils.order_evidence import identifier, require_primary
+from kalshi_toolbox.utils.order_evidence import identifier, order_path_id, require_primary
 from kalshi_toolbox.utils.position_book import checked_ticker
 from kalshi_toolbox.utils.records import (
     RecordError, append_locked, read_records, replace_records, same_records, writer_lock,
@@ -31,11 +32,11 @@ def _check_permissions(path: Path) -> None:
         raise SubmissionHold("journal_not_private")
 
 
-def _ids(rows: list[dict], key: str) -> set[str]:
-    values = [identifier(row[key]) for row in rows if row.get(key) is not None]
-    if len(set(values)) != len(values):
-        raise SubmissionHold("journal_conflict")
-    return set(values)
+def _references(rows: list[dict]) -> OrderReferences:
+    try:
+        return OrderReferences.collect(rows)
+    except ValueError:
+        raise SubmissionHold("journal_conflict") from None
 
 
 def read_submission_rows(path: Path, *, stop_if_pending: bool = False) -> list[dict]:
@@ -65,15 +66,12 @@ def validate_claims(rows: list[dict], *, allow_open: bool) -> None:
     Callers must handle unresolved requests separately. An acknowledgement alone
     can establish an outstanding request but cannot explain a held position.
     """
-    _ids(rows, "order_id")
-    _ids(rows, "client_order_id")
+    _references(rows)
     for row in rows:
         require_primary(row)
         identifier(row.get("ticker"))
         if not compatible_with_account(row):
             raise SubmissionHold("journal_conflict")
-        if "client_order_id" in row:
-            identifier(row["client_order_id"])
         if unresolved(row):
             continue
         if is_rejection(row):
@@ -110,7 +108,7 @@ class SubmissionJournal:
     def reserve(self, pending: dict, *, policy_check: Callable[[], bool] | None = None) -> None:
         """Sync the exact intent before allowing one attempt. A crash leaves a hold."""
         coid = identifier(pending["client_order_id"])
-        if not is_pending(pending) or coid in _ids(self.before, "client_order_id"):
+        if not is_pending(pending) or coid in _references(self.before).requests:
             raise SubmissionHold("journal_conflict")
         with writer_lock(self.path):
             if self.runtime != DispatchState.locations():
@@ -160,8 +158,9 @@ class SubmissionJournal:
         # rewritten history or use a new claim to clear the original request.
         extra = rows[index + 1:]
         try:
-            _ids(rows, "client_order_id")
-            orders = _ids(rows, "order_id")
+            orders = _references(rows).orders
+            if order_id is not None and order_path_id(order_id) in orders:
+                raise SubmissionHold("journal_conflict")
             if extra:
                 validate_claims(extra, allow_open=True)
                 market = checked_ticker(pending["ticker"]).upper()
@@ -178,8 +177,6 @@ class SubmissionJournal:
             updated = dict(pending, status="rejected", order_outcome="rejected", voided=True,
                            voided_reason="order rejected")
         else:
-            if identifier(order_id) in orders:
-                raise SubmissionHold("journal_conflict")
             if reduce_only_ioc is not pending.get("reduce_only_ioc", False):
                 raise SubmissionHold("journal_conflict")
             updated = {k: v for k, v in pending.items() if k not in ("status", "order_outcome")}

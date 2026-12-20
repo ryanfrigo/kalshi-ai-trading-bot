@@ -211,6 +211,8 @@ async def test_matches_signed_size_on_a_partial_close_without_changing_the_book(
         {"orders": [], "cursor": "loop"},
         {"orders": [], "cursor": 0},
         {"cursor": "", "orders": [None]},
+        {"cursor": "", "orders": [{"ticker": "A", "order_id": "coid:local", "remaining_count_fp": "1"}]},
+        {"cursor": "", "orders": [{"ticker": "A", "order_id": "x/y", "remaining_count_fp": "1"}]},
         {"cursor": "", "orders": [{"ticker": "A", "order_id": "o", "remaining_count_fp": "NaN"}]},
         {
             "cursor": "",
@@ -474,6 +476,8 @@ def _assert_submission_hold():
 
 @pytest.mark.parametrize("change", [
     {"order_id": None}, {"order_id": ""}, {"order_id": "id with spaces"},
+    {"order_id": "coid:local"}, {"order_id": "part/other"}, {"order_id": ".."},
+    {"order_id": "x" * 129}, {"order_id": "order?other"},
     {"submission_route": "simulation"}, {"submission_route": "unknown"},
     {"status": "rejected"}, {"order_outcome": "rejected"},
     {"market_ticker": "OTHER"}, {"subaccount": 1},

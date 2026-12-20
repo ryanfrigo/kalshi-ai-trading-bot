@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from kalshi_toolbox.utils.order_evidence import identifier
+from kalshi_toolbox.utils.order_evidence import identifier, order_path_id
 
 
 @dataclass(frozen=True, repr=False)
@@ -27,7 +27,7 @@ class OrderReferences:
         for row in rows:
             # Rejected and pending requests can lack an exchange order ID.
             if row.get("order_id") is not None:
-                order = identifier(row["order_id"])
+                order = order_path_id(row["order_id"])
                 if order in orders:
                     raise ValueError("Duplicate order")
                 orders.add(order)
