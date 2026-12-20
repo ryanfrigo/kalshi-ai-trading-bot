@@ -18,7 +18,6 @@ playing orders, including signals that the risk governor might later refuse.
 """
 from __future__ import annotations
 
-import math
 import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
@@ -31,7 +30,7 @@ from kalshi_toolbox.risk.risk_governor import RiskGovernor
 from kalshi_toolbox.sim.evidence import (
     MIN_BINARY, MIN_GROUPS, assess_coverage, concentration, paired_scores,
 )
-from kalshi_toolbox.sim.exchange import SimExchange, parse_ts
+from kalshi_toolbox.sim.exchange import SimExchange, parse_ts, starting_cash_cents
 from kalshi_toolbox.sim.journal import ReplayJournal
 
 
@@ -67,18 +66,19 @@ class ReplayResult:
         return curve
 
 
-def _order_from(decision: Any, ticker: str) -> Dict[str, Any]:
+def _order_from(decision: Any) -> Dict[str, Any]:
     if not isinstance(decision, dict):
-        raise ValueError(f"decide() returned {type(decision).__name__} for {ticker}; return a dict or None")
-    side = str(decision.get("side", "")).lower()
-    if side not in ("yes", "no"):
-        raise ValueError(f"decide() returned side={decision.get('side')!r} for {ticker}; use 'yes' or 'no'")
+        raise ValueError("decide() must return a dict or None")
+    raw_side = decision.get("side")
+    if not isinstance(raw_side, str) or raw_side.lower() not in ("yes", "no"):
+        raise ValueError("decide() side must be 'yes' or 'no'")
+    side = raw_side.lower()
     try:
         est = float(decision["est_prob"])
-    except (KeyError, TypeError, ValueError):
-        raise ValueError(f"decide() must return a numeric est_prob for {ticker}") from None
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise ValueError("decide() must return a numeric est_prob") from None
     if isinstance(decision["est_prob"], bool) or not 0.0 <= est <= 1.0:
-        raise ValueError(f"decide() returned est_prob={est} for {ticker}; it must be between 0 and 1")
+        raise ValueError("decide() est_prob must be between 0 and 1")
     n = decision.get("count")
     if n is not None and (type(n) is not int or n < 1):
         raise ValueError("decide() count must be a positive whole number")
@@ -92,6 +92,15 @@ def _closed(row: Dict[str, Any], now) -> bool:
         return parse_ts(row["close"]) <= now
     except (KeyError, TypeError, ValueError):
         return True
+
+
+def validate_settings(cash, count, max_orders_per_day, require_depth) -> float:
+    """Validate before any callbacks and use the exchange's exact starting amount."""
+    if any(type(n) is not int or n < 1 for n in (count, max_orders_per_day)):
+        raise ValueError("Counts and daily order limits must be positive whole numbers")
+    if type(require_depth) is not bool:
+        raise ValueError("require_depth must be a boolean")
+    return starting_cash_cents(cash) / 100
 
 
 async def replay(
@@ -116,10 +125,9 @@ async def replay(
     Governor state and the decision journal use a fresh ``workdir`` (temporary
     by default). Only a simulation halt or policy may already exist there.
     """
-    if isinstance(cash, bool) or not math.isfinite(cash) or cash < 0.01:
-        raise ValueError("Initial cash must be finite and at least one cent")
-    if any(type(n) is not int or n < 1 for n in (count, max_orders_per_day)):
-        raise ValueError("Counts and daily order limits must be positive whole numbers")
+    cash = validate_settings(cash, count, max_orders_per_day, require_depth)
+    if type(max_position_pct) not in (int, float) or not 0 < max_position_pct <= 1:
+        raise ValueError("max_position_pct must be positive and at most 1")
     if outcomes is not None and not isinstance(outcomes, dict):
         raise ValueError("Expected outcomes keyed by ticker")
     if workdir is None:
@@ -178,7 +186,7 @@ async def replay(
                 decision = decide(dict(row))
                 if decision is None:
                     continue
-                order = _order_from(decision, ticker)
+                order = _order_from(decision)
                 # Only this private, sequential SimExchange uses a one-request
                 # staging journal. The guarded path still syncs before the
                 # simulated fill. Archive each receipt in one run history.

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from kalshi_toolbox.data.snapshot import SnapshotError, date_bound as _date_bound
-from kalshi_toolbox.sim.replay import format_report, replay, summarize
+from kalshi_toolbox.sim.replay import format_report, replay, summarize, validate_settings
 from kalshi_toolbox.sim.evidence import assess_coverage
 from kalshi_toolbox.sim.synthetic import demo_days, demo_decide
 
@@ -142,6 +142,11 @@ def run_backtest(strategy: str, corpus_dir: str = "data/corpus", outcomes_path: 
             raise ValueError
     except ValueError:
         out("Use valid inclusive YYYYMMDD dates with start on or before end.")
+        return 1
+    try:
+        cash = validate_settings(cash, count, max_orders_per_day, require_depth)
+    except ValueError as error:
+        out(str(error))
         return 1
     decide = load_decide(strategy)
     files = corpus_files(corpus_dir, start, end)

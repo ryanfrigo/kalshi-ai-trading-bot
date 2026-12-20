@@ -56,7 +56,7 @@ def _decisions(seed: int, strategy: str | None) -> tuple[list, dict]:
                 row["yes_ask_size_fp"] = rng.choice(sizes)
                 decision = decide(dict(row))
                 if decision is not None:
-                    decision = _order_from(decision, row["ticker"])
+                    decision = _order_from(decision)
                     # A rationale is unnecessary for a generated exercise.
                     decision.pop("rationale")
                 row["_replay_decision"] = decision

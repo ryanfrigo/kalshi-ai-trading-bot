@@ -10,6 +10,7 @@ Model, stated plainly:
 """
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from fractions import Fraction
@@ -20,8 +21,21 @@ from kalshi_toolbox.data.outcomes import checked_outcome
 from kalshi_toolbox.data.snapshot import OUTCOME_FIELDS
 from kalshi_toolbox.utils.balances import fixed_amount, fixed_count, money_math
 from kalshi_toolbox.utils.fees import affordable_contracts, taker_fee_cents
+from kalshi_toolbox.utils.order_evidence import identifier
 
 POSITIONS_PATH = "/trade-api/v2/portfolio/positions"
+
+
+def starting_cash_cents(cash: object) -> int:
+    """Require positive whole cents that stay distinguishable in a dollar report."""
+    if type(cash) in (int, float, Decimal):
+        amount = Decimal(str(cash)) if type(cash) is float else Decimal(cash)
+        if amount.is_finite() and amount >= Decimal("0.01") and math.ulp(float(amount)) <= 0.01:
+            units, scale = amount.as_integer_ratio()
+            cents, remainder = divmod(units * 100, scale)
+            if remainder == 0:
+                return cents
+    raise ValueError("Initial cash must be positive and reportable in whole cents")
 
 
 def parse_ts(value) -> datetime:
@@ -82,7 +96,7 @@ class SimExchange:
         self.require_depth = require_depth
         self._remaining: dict[tuple[str, str], int | None] = {}
         self.depth_checked = self.depth_limited = self.depth_missing = 0
-        self.cash_cents = int(round(cash * 100))
+        self.cash_cents = starting_cash_cents(cash)
         self.now: Optional[datetime] = None
         self.markets: Dict[str, Dict[str, Any]] = {}
         self.positions: Dict[str, Dict[str, Any]] = {}
@@ -200,9 +214,9 @@ class SimExchange:
         return ask
 
     async def get_market(self, ticker: str) -> Dict[str, Any]:
-        row = self.markets.get(ticker)
+        row = self.markets.get(identifier(ticker))
         if row is None:
-            raise KalshiAPIError(f"sim: market {ticker} is not in the current snapshot", status_code=404)
+            raise KalshiAPIError("sim: market is not in the current snapshot", status_code=404)
         return {"market": {
             "ticker": ticker, "status": "active", "category": row.get("cat", ""),
             "close_time": row.get("close", ""),
@@ -240,13 +254,24 @@ class SimExchange:
 
     async def place_order(self, ticker: str, side: str, action: str, count: int,
                           type_: str = "limit", yes_price: Optional[int] = None,
-                          no_price: Optional[int] = None, **_) -> Dict[str, Any]:
-        row = self.markets.get(ticker)
+                          no_price: Optional[int] = None, client_order_id: str | None = None,
+                          **unsupported) -> Dict[str, Any]:
+        """Validate the entire simulated instruction before consuming cash or depth."""
+        if unsupported or side not in ("yes", "no") or action not in ("buy", "sell"):
+            raise ValueError("Unsupported simulated order")
+        if type(count) is not int or count < 1:
+            raise ValueError("Simulated count must be a positive whole number")
+        limit, opposite = (yes_price, no_price) if side == "yes" else (no_price, yes_price)
+        if opposite is not None or type_ not in ("limit", "market"):
+            raise ValueError("Unexpected simulated order type or price")
+        # A market order may carry a protective cap. Honor it on either side.
+        if (type_ == "limit" or limit is not None) and (type(limit) is not int or not 1 <= limit <= 99):
+            raise ValueError("Simulated limit must be 1 to 99 whole cents on the selected side")
+        row = self.markets.get(identifier(ticker))
         if row is None:
-            raise KalshiAPIError(f"sim: market {ticker} is not in the current snapshot", status_code=404)
-        limit = yes_price if side == "yes" else no_price
-        filled = self._buy(ticker, row, side, int(count), type_, limit) if action == "buy" \
-            else self._sell(ticker, row, side, int(count), type_, limit)
+            raise KalshiAPIError("sim: market is not in the current snapshot", status_code=404)
+        fill = self._buy if action == "buy" else self._sell
+        filled = fill(ticker, row, side, count, limit)
         self._orders += 1
         # Replay consumes visible depth once and never maintains a resting
         # order. A partial fill cancels the remainder on this snapshot.
@@ -274,12 +299,12 @@ class SimExchange:
         self._remaining[ticker, bid_side] = available - filled
         return filled
 
-    def _buy(self, ticker, row, side, count, type_, limit) -> int:
+    def _buy(self, ticker, row, side, count, limit) -> int:
         ask = _cents(row.get(f"{side}_ask"), ask=True)
         held = self.positions.get(ticker)
         if ask is None or count < 1 or (held and held["side"] != side):
             return 0
-        if (limit is None and type_ != "market") or (limit is not None and limit < ask):
+        if limit is not None and limit < ask:
             return 0
 
         count = min(count, affordable_contracts(self.cash_cents, ask))
@@ -302,12 +327,12 @@ class SimExchange:
             }
         return count
 
-    def _sell(self, ticker, row, side, count, type_, limit) -> int:
+    def _sell(self, ticker, row, side, count, limit) -> int:
         held = self.positions.get(ticker)
         bid = _cents(row.get(f"{side}_bid"))
         if not held or held["side"] != side or bid is None:
             return 0
-        if (limit is None and type_ != "market") or (limit is not None and limit > bid):
+        if limit is not None and limit > bid:
             return 0
         count = self._consume(ticker, side, min(count, held["count"]))
         if count < 1:
