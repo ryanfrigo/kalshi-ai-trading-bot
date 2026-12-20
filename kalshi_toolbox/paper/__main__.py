@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 
 from kalshi_toolbox.paper import records
+from kalshi_toolbox.paper.attribution import explain_gap
 from kalshi_toolbox.paper.forecasts import RequestLog
 from kalshi_toolbox.paper.holdout import check_holdout
 from kalshi_toolbox.paper.study import Limits, compare_forecasts, differences, evaluate, synthetic
@@ -73,6 +74,10 @@ def _parser():
     parser.add_argument(
         "--decisions", action="store_true", help="include private decision details in JSON"
     )
+    parser.add_argument(
+        "--explain", action="store_true",
+        help="attribute a comparison or holdout price stress to fills, prices and costs",
+    )
     return parser
 
 
@@ -85,6 +90,8 @@ def _source(forecasts, requests):
 def run(args) -> dict:
     a = args.forecasts or args.requests
     b = args.compare_forecasts or args.compare_requests
+    if args.explain and not (b or args.compare or args.holdout_pct is not None or args.holdout_from):
+        raise ValueError("Use --explain with a comparison or holdout window")
     if args.demo and (a or b or args.outcomes):
         raise ValueError("Local records require --books")
     if args.books and args.sample:
@@ -134,6 +141,7 @@ def run(args) -> dict:
                 percent=args.holdout_pct,
                 cutoff=cutoff,
                 limits=limits,
+                explain=args.explain,
             ),
         }
     result = evaluate(*inputs, rule=rule, limits=limits)
@@ -158,6 +166,8 @@ def run(args) -> dict:
         report["comparison_rule"] = asdict(second)
         report["comparison"] = other.summary
         report.update(differences(result, other))
+        if args.explain:
+            report["gap_breakdown"] = explain_gap(result, other, inputs[2])
         if args.decisions:
             report["comparison_rows"] = other.rows
     return report
@@ -216,7 +226,7 @@ def _print_pair(report: dict):
         return
     scores = report["paired_forecasts"]
     print(
-        f"  Matched {scores['matched_markets']} · A only {scores['a_only']} · "
+        f"  Forecast coverage · Matched {scores['matched_markets']} · A only {scores['a_only']} · "
         f"B only {scores['b_only']} · different times {scores['different_times']} · "
         f"neither {scores['neither']}"
     )
@@ -228,6 +238,25 @@ def _print_pair(report: dict):
         f"{_count(scores['scored_events'], 'event')} (lower is better) · "
         f"A {scores['a_brier']} · B {scores['b_brier']} · midpoint {scores['midpoint_brier']}"
     )
+
+
+def _print_breakdown(label: str, gap: dict | None):
+    if gap is None:
+        print(f"  {label} breakdown withheld until both runs settle")
+        return
+    print(
+        f"  {label} {gap['net_cents']:+d}¢ · {gap['common_contracts']} shared contracts "
+        f"({gap['retimed_contracts']} filled at different times) · price {gap['price_cents']:+d}¢"
+    )
+    print(
+        f"    {gap['added_contracts']} added {gap['added_gross_cents']:+d}¢ · "
+        f"{gap['removed_contracts']} removed {gap['removed_gross_cents']:+d}¢ · "
+        f"fees {gap['fee_effect_cents']:+d}¢ · forecasts {gap['forecast_effect_cents']:+d}¢"
+    )
+    if gap["switched_markets"]:
+        print(f"    Opposite sides on {_count(gap['switched_markets'], 'market')} count as removed and added")
+    if gap["forecast_effect_microusd"] != gap["forecast_effect_cents"] * 10000:
+        print(f"    Before cent rounding {_dollars(gap['net_microusd'])} difference")
 
 
 def _print_holdout(report: dict):
@@ -257,6 +286,10 @@ def _print_holdout(report: dict):
                 f"  A minus B {_amount(item['net_difference_cents'])} · "
                 f"without best event for A minus B {_amount(item['difference_without_best_event_cents'])}"
             )
+        if "gap_breakdown" in item:
+            _print_breakdown("A vs B", item["gap_breakdown"])
+        for label, gap in item.get("change_from_holdout", {}).items():
+            _print_breakdown(label + " vs holdout", gap)
         _print_pair(item)
     for extra in report["skipped_extra_moves_cents"]:
         print(f"Holdout +{extra}¢ skipped because a total move would exceed 10¢")
@@ -281,6 +314,8 @@ def main():
     if "comparison" in report:
         _print_summary("B", report["comparison"])
         print(f"A minus B {_amount(report['net_difference_cents'])}")
+        if "gap_breakdown" in report:
+            _print_breakdown("A vs B", report["gap_breakdown"])
         _print_pair(report)
 
 

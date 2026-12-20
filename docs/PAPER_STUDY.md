@@ -122,6 +122,30 @@ python3 -SB -m kalshi_toolbox.paper --books ../paper-inputs/books.jsonl \
 
 Changing rules after seeing these outcomes turns this slice into development data. Reserve new observations before drawing another conclusion. A positive comparison can still be a loss. Inspect absolute net, traded events, costs, missing observations and unresolved positions before interpreting it.
 
+## Explain a change in profit
+
+Try a case where worse prices produce a higher simulated profit.
+
+```sh
+python3 -SB -m kalshi_toolbox.paper --demo --sample 5 --rule examples/forecast.json --holdout-pct 25 --explain
+```
+
+In the last 12 fictional events, net rises from $1.86 to $3.46 after a 2¢ adverse move. The difference breaks down as follows.
+
+| Change from the original holdout | Effect on net |
+| --- | ---: |
+| 15 contracts still fill at 2¢ more each | −30¢ |
+| Four losing contracts at 46¢ no longer fill | +184¢ |
+| Trading fees fall from 33¢ to 27¢ | +6¢ |
+| Forecast charges stay at 12¢ | 0¢ |
+| Total change | **+160¢** |
+
+With two rules, `--explain` shows A minus B. With a holdout, it also compares each stressed rule to its own original holdout. The runner pairs the smaller quantity on the same market and side across the two runs. Entry prices account for the difference on this shared quantity. A later fill can still match an earlier one. This count is separate from scoring forecasts at identical timestamps.
+
+An added contract contributes its settlement payout less entry price. A removed contract has the opposite sign. Changing sides counts as removing the old contracts and adding the new ones. Positive fee and forecast effects mean lower charges. The components describe the difference between the two runs. They cannot establish why a market moved or what liquidity would have been available between observations.
+
+With `--json`, look for `gap_breakdown` and `change_from_holdout`. Values ending in `_cents` use each ledger's rounded forecast charges. The fields ending in `_microusd` retain exact request costs. Open risk on either side withholds the affected breakdown. The default output stays aggregate. Keep any experiments using your own data private.
+
 ## Capture a public order book
 
 From the repository root, use one public market ticker you choose. This optional command is the only step here that needs network access. It makes anonymous HTTPS GET requests to Kalshi's [market](https://docs.kalshi.com/api-reference/market/get-market) and [order book](https://docs.kalshi.com/getting_started/orderbook_responses) endpoints. There is no API key, account lookup, order route, scheduled polling or model call. Kalshi receives the requested ticker and your connection metadata.

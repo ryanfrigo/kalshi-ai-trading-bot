@@ -6,12 +6,14 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Iterable
 
+from kalshi_toolbox.paper.attribution import explain_gap
 from kalshi_toolbox.paper.forecasts import RequestLog, collect
 from kalshi_toolbox.paper.strategy import Plan, Strategy
 from kalshi_toolbox.paper.study import (
     Forecast,
     Limits,
     Outcome,
+    Report,
     Snapshot,
     _evaluate,
     _freeze,
@@ -38,21 +40,31 @@ def _boundary(first: dict[str, datetime], percent: int | None, cutoff: datetime 
         raise ValueError("Invalid holdout timestamp") from None
 
 
-def _pair(inputs, rule: Rule | Plan, other: Rule | Plan | None, limits: Limits, *, score=True) -> dict:
-    """Each rule starts fresh. Only one common event is removed for paired stress."""
+def _pair(
+    inputs, rule: Rule | Plan, other: Rule | Plan | None, limits: Limits,
+    *, explain: bool, baseline: dict[str, Report] | None = None,
+) -> tuple[dict, dict[str, Report]]:
+    """Keep per-market rows local while comparing the same inputs."""
     books, forecasts, outcomes, alternate = inputs
     left = _evaluate(books, forecasts, outcomes, rule, limits)
+    reports = {"A": left}
     result = {"summary": left.summary}
-    if other is None:
-        return result
-    if alternate is not None and score:
-        result["paired_forecasts"] = compare_forecasts(
-            books, forecasts, alternate, outcomes, limits=limits
-        )
-    right = _evaluate(books, forecasts if alternate is None else alternate, outcomes, other, limits)
-    result["comparison"] = right.summary
-    result.update(differences(left, right, stress=True))
-    return result
+    if other is not None:
+        if alternate is not None and baseline is None:
+            result["paired_forecasts"] = compare_forecasts(
+                books, forecasts, alternate, outcomes, limits=limits
+            )
+        right = _evaluate(books, forecasts if alternate is None else alternate, outcomes, other, limits)
+        reports["B"] = right
+        result["comparison"] = right.summary
+        result.update(differences(left, right, stress=True))
+        if explain:
+            result["gap_breakdown"] = explain_gap(left, right, outcomes)
+    if explain and baseline is not None:
+        result["change_from_holdout"] = {
+            name: explain_gap(run, baseline[name], outcomes) for name, run in reports.items()
+        }
+    return result, reports if explain and baseline is None else {}
 
 
 def check_holdout(
@@ -66,6 +78,7 @@ def check_holdout(
     percent: int | None = None,
     cutoff: datetime | None = None,
     limits: Limits = Limits(),
+    explain: bool = False,
 ) -> dict:
     """Freeze earlier evidence at the boundary. Score only later event debuts.
 
@@ -126,9 +139,10 @@ def check_holdout(
     # Capture proposals once, in chronological order. A stress pass can
     # change eligibility on a later quote but never gets a new signal.
     prior = evidence(earlier, before=True)
-    first_pair = _pair(prior, *freeze(prior), limits)
+    first_pair = _pair(prior, *freeze(prior), limits, explain=explain)[0]
     held = evidence(later, before=False)
     rule, other = freeze(held)
+    holdout, baseline = _pair(held, rule, other, limits, explain=explain)
     results = {
         "split": {
             "cutoff": cut.isoformat(),
@@ -136,7 +150,7 @@ def check_holdout(
             "omitted_later_snapshots": len(books) - len(earlier) - len(later),
         },
         "earlier": first_pair,
-        "holdout": _pair(held, rule, other, limits),
+        "holdout": holdout,
         "stress": [],
         "skipped_extra_moves_cents": [],
     }
@@ -146,7 +160,6 @@ def check_holdout(
             continue
         left = replace(rule, move=rule.move + extra)
         right = replace(other, move=other.move + extra) if other else None
-        results["stress"].append(
-            {"extra_move_cents": extra, **_pair(held, left, right, limits, score=False)}
-        )
+        stress, _ = _pair(held, left, right, limits, explain=explain, baseline=baseline)
+        results["stress"].append({"extra_move_cents": extra, **stress})
     return results
