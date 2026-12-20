@@ -11,7 +11,8 @@ from typing import Callable, TypeVar
 T = TypeVar("T")
 
 
-def _identity(path: Path):
+def snapshot_version(path: Path) -> tuple | None:
+    """Check for unfinished writes and distinguish a changed copy from absence."""
     for suffix in ("-wal", "-shm", "-journal"):
         try:
             Path(str(path) + suffix).lstat()
@@ -35,7 +36,7 @@ def read_snapshot(path: Path, read: Callable[[sqlite3.Connection], T]) -> T | No
     whole callback, including its last query. The callback must materialize data.
     """
     path = path.absolute()
-    before = _identity(path)
+    before = snapshot_version(path)
     if before is None:
         return None
     uri = path.as_uri() + "?mode=ro&immutable=1"
@@ -45,6 +46,6 @@ def read_snapshot(path: Path, read: Callable[[sqlite3.Connection], T]) -> T | No
         db.execute("PRAGMA temp_store=MEMORY")
         db.row_factory = sqlite3.Row
         data = read(db)
-    if _identity(path) != before:
+    if snapshot_version(path) != before:
         raise ValueError("Database changed during review")
     return data

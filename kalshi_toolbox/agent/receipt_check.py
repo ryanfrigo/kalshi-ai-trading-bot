@@ -22,6 +22,8 @@ from kalshi_toolbox.utils.exit_receipts import (
 from kalshi_toolbox.utils.order_evidence import identifier
 from kalshi_toolbox.utils.sqlite_snapshot import read_snapshot
 
+DEFAULT_DATABASE = Path("trading_system.db")
+
 REVIEW = {
     "database": "Check the database copy, schema, links and unfinished writes.",
     "entries": "Review the local database and entry requests, prices and fees.",
@@ -389,7 +391,7 @@ def _read_findings(
 ) -> dict[str, str]:
     implicit = path is None
     try:
-        data = read_snapshot(Path("trading_system.db") if implicit else path, review)
+        data = read_snapshot(DEFAULT_DATABASE if implicit else path, review)
     except _INVALID:
         # Preserve the existing account-review code for unreadable default files.
         return {"entries" if implicit else "database": "copy_unavailable"}

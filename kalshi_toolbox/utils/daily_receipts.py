@@ -14,19 +14,15 @@ from kalshi_toolbox.risk.risk_governor import runtime_file
 from kalshi_toolbox.utils.balances import exact_amounts, fixed_count
 from kalshi_toolbox.utils.exposure import reported_contracts, reported_limit, resting_terms
 from kalshi_toolbox.utils.order_evidence import identifier
-from kalshi_toolbox.utils.records import RecordError, append_locked, read_records, writer_lock
+from kalshi_toolbox.utils.records import (
+    RecordError, append_locked, read_records, record_version, writer_lock,
+)
+
+DEFAULT_DAILY_PATH = "daily_orders.jsonl"
 
 
 def _version(path: Path) -> tuple | None:
-    if path.is_symlink():
-        raise RecordError("Unexpected daily receipts link")
-    try:
-        source = path.stat()
-    except FileNotFoundError:
-        return None
-    if not path.is_file() or not source.st_size:
-        raise RecordError("Empty or invalid daily receipts")
-    return source.st_dev, source.st_ino, source.st_size, source.st_mtime_ns
+    return record_version(path, require_content=True)
 
 
 def _identifier(value: object) -> bool:
@@ -86,7 +82,7 @@ class DailyReceipts:
     """
 
     def __init__(self):
-        self.path = runtime_file("daily_orders.jsonl")
+        self.path = runtime_file(DEFAULT_DAILY_PATH)
         self.version = _version(self.path)
         self.pending = None
         self.requests: set[str] = set()

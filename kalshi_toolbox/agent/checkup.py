@@ -9,20 +9,28 @@ from decimal import Decimal
 from kalshi_toolbox.agent.journal import DEFAULT_JOURNAL_PATH
 from kalshi_toolbox.agent.order_links import OrderReferences
 from kalshi_toolbox.agent.outcome_review import history_matches
-from kalshi_toolbox.agent.policy import load_policy, policy_is_well_formed
-from kalshi_toolbox.agent.receipt_check import REVIEW as RECEIPT_REVIEW, check_database
-from kalshi_toolbox.agent.settle import load_settlements
+from kalshi_toolbox.agent.policy import DEFAULT_POLICY_PATH, load_policy, policy_is_well_formed
+from kalshi_toolbox.agent.receipt_check import (
+    DEFAULT_DATABASE, REVIEW as RECEIPT_REVIEW, check_database,
+)
+from kalshi_toolbox.agent.settle import DEFAULT_SETTLEMENTS_PATH, load_settlements
 from kalshi_toolbox.agent.submissions import read_submission_rows, unresolved, validate_claims
-from kalshi_toolbox.risk.risk_governor import RiskGovernor, evaluate_risk, roll_state, runtime_file
+from kalshi_toolbox.risk.risk_governor import (
+    RiskGovernor, RiskStateCorrupt, configured_limits, evaluate_risk, resolve_halt_flag_path,
+    resolve_state_path, roll_state, runtime_file,
+)
 from kalshi_toolbox.utils.balances import (
     balance_cents, exact_amounts, fixed_count, signed_count,
 )
-from kalshi_toolbox.utils.exposure import holding_cost, matches_market, resting_cost
+from kalshi_toolbox.utils.daily_receipts import DEFAULT_DAILY_PATH, DailyReceipts
+from kalshi_toolbox.utils.exposure import evidence_key, holding_cost, matches_market, resting_cost
 from kalshi_toolbox.utils.order_evidence import position_size
-from kalshi_toolbox.utils.daily_receipts import DailyReceipts
 from kalshi_toolbox.utils.pagination import fetch_all_pages
+from kalshi_toolbox.utils.records import record_version
+from kalshi_toolbox.utils.sqlite_snapshot import snapshot_version
 
 REVIEW = {
+    "snapshot_changed": "Account or local records could not be confirmed. Check recent activity and repeat when stable.",
     "account_read": "Could not verify the account. Check credentials, environment and connection.",
     "balance": "Balance fields are incomplete or equity is unusable.",
     "positions": "Holdings could not be read completely. Check all pages in the exchange.",
@@ -165,15 +173,70 @@ def _baseline_checks(governor: RiskGovernor, today: date, equity: int) -> list[s
     return issues
 
 
-async def checkup(client, *, today: date | None = None) -> list[str]:
-    """Only balance, position and resting-order GETs. Never return exchange values or errors."""
+def _local_versions() -> tuple | None:
+    """Recheck paths and revisions without opening files or locking across network I/O."""
     from kalshi_toolbox.config.settings import settings
 
-    today = today or datetime.now(timezone.utc).date()
+    try:
+        paths = (
+            resolve_state_path(),
+            resolve_halt_flag_path(),
+            runtime_file(DEFAULT_JOURNAL_PATH),
+            runtime_file(DEFAULT_POLICY_PATH),
+            runtime_file(DEFAULT_SETTLEMENTS_PATH),
+            runtime_file(DEFAULT_DAILY_PATH),
+        )
+        return (
+            tuple((path.absolute(), record_version(path)) for path in paths),
+            DEFAULT_DATABASE.absolute(),
+            snapshot_version(DEFAULT_DATABASE),
+            str(settings.trading.max_position_size_pct),
+            configured_limits(),
+        )
+    except (OSError, ValueError, RiskStateCorrupt):
+        return None
+
+
+async def checkup(client, *, today: date | None = None) -> list[str]:
+    """Confirm a clean screen once using balance, position and resting-order GETs.
+
+    Two matching observations cannot prove an atomic snapshot, detect a
+    round trip between reads or establish complete history or ownership.
+    Never persist account fingerprints or include them in a report.
+    """
+    day = today or datetime.now(timezone.utc).date()
+    before = _local_versions()
+
+    def changed() -> bool:
+        return before != _local_versions() or (
+            today is None and datetime.now(timezone.utc).date() != day
+        )
+
+    issues, first = await _screen(client, day)
+    if issues:
+        return issues
+    if before is None:
+        return ["runtime"]
+    if changed():
+        return ["snapshot_changed"]
+    issues, second = await _screen(client, day)
+    if issues or first != second or changed():
+        return [*issues, "snapshot_changed"]
+    return []
+
+
+async def _screen(client, today: date) -> tuple[list[str], list[bytes]]:
+    from kalshi_toolbox.config.settings import settings
+
+    marks = []
     issues = []
     cash = equity = 0
     try:
-        available, value = balance_cents(await client.get_balance())
+        balance = await client.get_balance()
+        if not isinstance(balance, dict) or "error" in balance:
+            raise ValueError
+        available, value = balance_cents(balance)
+        marks.append(evidence_key(balance))
         if available + value <= 0:
             raise ValueError
         cash, equity = available, available + value
@@ -185,6 +248,7 @@ async def checkup(client, *, today: date | None = None) -> list[str]:
     try:
         position_rows = await fetch_all_pages(client.get_positions, "market_positions")
         positions = _face(position_rows, resting=False)
+        marks.append(evidence_key(sorted(position_rows, key=lambda row: row["ticker"])))
         signed = {
             r["ticker"]: signed_count(r["position_fp"])
             for r in position_rows
@@ -197,6 +261,7 @@ async def checkup(client, *, today: date | None = None) -> list[str]:
         order_rows = await fetch_all_pages(client.get_orders, "orders", status="resting")
         orders = _face(order_rows, resting=True)
         resting = OrderReferences.collect(order_rows)
+        marks.append(evidence_key(sorted(order_rows, key=lambda row: row["order_id"])))
     except Exception:
         order_rows = []
         issues.append("orders")
@@ -241,7 +306,7 @@ async def checkup(client, *, today: date | None = None) -> list[str]:
         issues.extend(check_database(resting=resting, recorded=recorded))
     except Exception:
         issues.append("runtime")
-    return list(dict.fromkeys(issues))
+    return list(dict.fromkeys(issues)), marks
 
 
 async def run_checkup() -> list[str]:

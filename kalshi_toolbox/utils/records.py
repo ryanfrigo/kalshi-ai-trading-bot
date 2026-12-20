@@ -72,20 +72,22 @@ def _version(info: os.stat_result) -> tuple:
     )
 
 
-def _path_version(path: Path) -> tuple | None:
+def record_version(path: Path, *, require_content: bool = False) -> tuple | None:
     """Distinguish a missing file from a replacement with identical contents."""
     try:
         info = path.lstat()
     except FileNotFoundError:
         return None
     _check_file(info)
+    if require_content and not info.st_size:
+        raise RecordError("Empty record file")
     return _version(info)
 
 
 @contextmanager
 def _record_stream(path: Path, *, strict: bool):
     """Only a file absent at the start of the read counts as missing."""
-    before = _path_version(path) if strict else None
+    before = record_version(path) if strict else None
     if strict and before is None:
         yield None
         return
@@ -101,7 +103,7 @@ def _record_stream(path: Path, *, strict: bool):
             raise RecordError("Records changed while opening. Rerun the review.")
         yield stream
         if strict and (
-            _version(os.fstat(stream.fileno())) != before or _path_version(path) != before
+            _version(os.fstat(stream.fileno())) != before or record_version(path) != before
         ):
             raise RecordError("Records changed while reading. Rerun the review.")
 
@@ -190,7 +192,7 @@ def append_locked(path: Path, rows: list[dict]) -> None:
 def _install(path: Path, tmp: Path, before: tuple | None) -> None:
     # A writer outside the lock may have edited the original while the
     # replacement was being serialized. This check cannot replace the lock.
-    if _path_version(path) != before:
+    if record_version(path) != before:
         raise RecordError("Records changed during reconciliation. Rerun the review.")
     tmp.replace(path)
     sync_directory(path.parent)
@@ -204,7 +206,7 @@ def replace_bytes_locked(
     Optionally confirm the caller's earlier read after taking our own version.
     _install checks that version again just before the rename.
     """
-    before = _path_version(path)
+    before = record_version(path)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
         tmp = Path(out.name)
         try:
@@ -223,7 +225,7 @@ def replace_bytes_locked(
 def replace_records(path: Path, rows: list[dict], *, expected: list[dict] | None) -> None:
     """Abort if a new decision arrived during an API read or another writer won."""
     with writer_lock(path):
-        before = _path_version(path)
+        before = record_version(path)
         if expected is not None and not same_records(read_records(path), expected):
             raise RecordError("Records changed during reconciliation. Rerun the review.")
         with tempfile.NamedTemporaryFile(
