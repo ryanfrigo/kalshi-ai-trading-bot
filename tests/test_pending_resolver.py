@@ -88,7 +88,8 @@ def test_page_cap_stays_pending():
 
 
 def test_unreadable_fill_stays_pending():
-    bad = _order("0.00", "canceled"); del bad["fill_count_fp"]
+    bad = _order("0.00", "canceled")
+    del bad["fill_count_fp"]
     (r,), ch = _run([_rec()], FakeClient(live=[bad]))
     assert is_pending(r) and ch == []
 
@@ -270,3 +271,59 @@ def test_an_order_id_shared_by_two_requests_cannot_be_awarded_to_the_first_row()
     rows = [_order("5.00", "executed", coid=x) for x in ("c-1", "c-2")]
     for records in (recs, recs[::-1]):
         assert _run(records, FakeClient(live=rows)) == (records, [])
+
+
+def _resting_record():
+    return dict(_rec(), order_outcome="partial_resting", acknowledged_order_id="oid-9",
+                acknowledged_fill_count="2.00", acknowledged_remaining_count="8.00",
+                limit_price=0.90, acknowledged_average_price="0.8900")
+
+
+def _terminal_match():
+    return dict(_order("4.00", "canceled", price="0.9000"),
+                book_side="ask", remaining_count_fp="0.00", initial_count_fp="10.00",
+                yes_price_dollars="0.1000", maker_fill_cost_dollars="1.8000",
+                taker_fill_cost_dollars="1.7800")
+
+
+@pytest.mark.parametrize("change", [
+    {"order_id": "another"}, {"book_side": "bid"}, {"book_side": None},
+    {"fill_count_fp": "0.00"}, {"fill_count_fp": "1.99"},
+    {"initial_count_fp": "9.00"}, {"initial_count": 11}, {"initial_count_fp": None},
+    {"no_price_dollars": "0.8900"}, {"yes_price_dollars": "0.2000"},
+    {"no_price_dollars": True}, {"maker_fill_cost_dollars": "2.2000"},
+    {"remaining_count_fp": None}, {"remaining_count_fp": "0.01"},
+    {"maker_fill_cost_dollars": "0.0000", "taker_fill_cost_dollars": "1.5000"},
+    {"maker_fill_cost_dollars": "1.8100"},
+])
+def test_held_receipt_does_not_resolve_on_conflicting_terminal_evidence(change):
+    rec = _resting_record()
+    found = {**_terminal_match(), **change}
+    assert _run([rec], FakeClient(live=[found])) == ([rec], [])
+
+
+def test_held_receipt_resolves_only_after_more_evidence_for_that_order():
+    rec = _resting_record()
+    (out,), changes = _run([rec], FakeClient(archived=[_terminal_match()]))
+    assert changes and out["order_id"] == rec["acknowledged_order_id"]
+    assert out["count"] == 4 and out["original_count"] == 10
+    assert out["price"] == pytest.approx(0.895)
+    assert not is_pending(out)
+
+
+def test_a_resting_order_claim_blocks_another_journal_owner_even_when_absent():
+    rec = _resting_record()
+    other = _rec("another-request")
+    shared = dict(_terminal_match(), client_order_id="another-request")
+    for rows in [[rec, other], [other, rec]]:
+        assert _run(rows, FakeClient(live=[shared])) == (rows, [])
+
+
+@pytest.mark.parametrize("updates", [
+    {"acknowledged_order_id": None}, {"acknowledged_fill_count": "0.00"},
+    {"acknowledged_remaining_count": "9.00"}, {"limit_price": 0.5},
+    {"acknowledged_average_price": None}, {"acknowledged_average_price": "0.93"},
+])
+def test_inconsistent_local_receipt_preserves_the_hold(updates):
+    rec = {**_resting_record(), **updates}
+    assert _run([rec], FakeClient(live=[_terminal_match()])) == ([rec], [])

@@ -1,4 +1,4 @@
-"""Check a direct Kalshi V2 IOC buy result against its durable request.
+"""Check a direct Kalshi V2 order receipt against the original request.
 
 https://docs.kalshi.com/api-reference/orders/create-order-v2
 """
@@ -15,8 +15,10 @@ class EntryReceipt:
     state: str
     order_id: str | None = None
     filled: str | None = None
-    price: str | None = None  # Dollars per contract on the purchased side
+    price: str | None = None  # Dollars per contract on the requested side
     fee: str | None = None  # Average fee per contract, absent means unknown
+    remaining: str | None = None
+    ts_ms: int | None = None
 
 
 # A recovered order lookup and a direct placement have different contracts.
@@ -37,10 +39,27 @@ def _amount(value: object, *, count: bool = False) -> Decimal:
 def entry_receipt(
     reply: object, *, client_order_id: str, side: str, requested: int, limit_cents: int
 ) -> EntryReceipt:
-    """Keep unverified responses on hold. Never use a quote as an execution price."""
+    """Directional buys always require an immediate-or-cancel result."""
+    return direct_receipt(
+        reply, client_order_id=client_order_id, side=side, requested=requested,
+        limit_cents=limit_cents, action="buy", allow_resting=False,
+    )
+
+
+def direct_receipt(
+    reply: object, *, client_order_id: str, side: str, requested: int,
+    limit_cents: int, action: str, allow_resting: bool,
+) -> EntryReceipt:
+    """Never infer execution from an order ID, a lookup or a requested limit."""
     hold = EntryReceipt("review")
-    if not isinstance(reply, dict):
+    if not isinstance(reply, dict) or type(allow_resting) is not bool or action not in ("buy", "sell"):
         return hold
+    # The client tags a halt-exempt sell after forcing reduce-only IOC.
+    if "reduce_only_ioc" in reply:
+        if action != "sell" or reply["reduce_only_ioc"] is not True:
+            return hold
+        allow_resting = False
+        reply = {k: v for k, v in reply.items() if k != "reduce_only_ioc"}
     row = reply.get("order", reply)
     if not isinstance(row, dict) or not row.keys() <= _FIELDS:
         return hold
@@ -62,24 +81,38 @@ def entry_receipt(
     try:
         filled = _amount(row.get("fill_count"), count=True)
         remaining = _amount(row.get("remaining_count"), count=True)
-        if remaining or filled > requested or Decimal(str(float(filled))) != filled:
-            return hold
+        with localcontext(Context(prec=36)):
+            if (
+                filled > requested or Decimal(str(float(filled))) != filled
+                or Decimal(str(float(remaining))) != remaining
+                or (allow_resting and filled + remaining != requested)
+                or (not allow_resting and remaining != 0)
+            ):
+                return hold
         if not filled:
             if "average_fill_price" in row or "average_fee_paid" in row:
                 return hold
-            return EntryReceipt("unfilled", oid, row["fill_count"])
+            return EntryReceipt(
+                "resting" if remaining else "unfilled", oid, row["fill_count"],
+                remaining=row["remaining_count"], ts_ms=stamp,
+            )
         # Both bid and ask use the YES book. Store the held leg's price.
         with localcontext(Context(prec=36)):
             average = _amount(row.get("average_fill_price"))
             price = average if side == "YES" else 1 - average
-            if not 0 < price * 100 <= limit_cents:
+            if not 0 < price < 1:
+                return hold
+            if (price * 100 > limit_cents if action == "buy" else price * 100 < limit_cents):
                 return hold
         if "average_fee_paid" in row and _amount(row["average_fee_paid"]) >= 1:
             return hold
     except ValueError:
         return hold
     state = "filled" if filled == requested else "partial"
-    return EntryReceipt(state, oid, row["fill_count"], format(price, "f"), row.get("average_fee_paid"))
+    return EntryReceipt(
+        "partial_resting" if remaining else state, oid, row["fill_count"],
+        format(price, "f"), row.get("average_fee_paid"), row["remaining_count"], stamp,
+    )
 
 
 def entry_ask(data: object, *, ticker: str, side: str, count: int) -> int:

@@ -521,7 +521,10 @@ class TClient:
 
     async def place_order(self, **kw):
         self.placed.append(kw)
-        return {"order": {"order_id": "oid", "fill_count": 0}}
+        return {"order": {
+            "order_id": "oid", "client_order_id": kw["client_order_id"], "ts_ms": 1000,
+            "fill_count": "0.00", "remaining_count": f"{kw['count']:.2f}",
+        }}
 
 
 def _guarded(tmp_path, client, gov=None, **kw):

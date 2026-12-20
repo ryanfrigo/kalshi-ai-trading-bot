@@ -145,7 +145,8 @@ class SimExchange:
 
     async def place_order(self, ticker: str, side: str, action: str, count: int,
                           type_: str = "limit", yes_price: Optional[int] = None,
-                          no_price: Optional[int] = None, **_) -> Dict[str, Any]:
+                          no_price: Optional[int] = None,
+                          client_order_id: Optional[str] = None, **_) -> Dict[str, Any]:
         row = self.markets.get(ticker)
         if row is None:
             raise KalshiAPIError(f"sim: market {ticker} is not in the current snapshot", status_code=404)
@@ -153,16 +154,25 @@ class SimExchange:
         filled = self._buy(ticker, row, side, int(count), type_, limit) if action == "buy" \
             else self._sell(ticker, row, side, int(count), type_, limit)
         self._orders += 1
-        return {"order": {"order_id": f"SIM-{self._orders}",
-                          "status": "executed" if filled else "canceled",
-                          "fill_count_fp": f"{filled:.2f}"}}
+        order = {
+            "order_id": f"SIM-{self._orders}", "fill_count": f"{filled:.2f}",
+            "remaining_count": "0.00", "ts_ms": int(self.now.timestamp() * 1000),
+        }
+        if client_order_id is not None:
+            order["client_order_id"] = client_order_id
+        if filled:
+            leg = _cents(row[f"{side}_{'ask' if action == 'buy' else 'bid'}"])
+            yes_price = leg if side == "yes" else 100 - leg
+            order["average_fill_price"] = f"{yes_price / 100:.4f}"
+            order["average_fee_paid"] = f"{taker_fee(filled, leg / 100) / filled:.10f}"
+        return {"order": order, **order}
 
     def _buy(self, ticker, row, side, count, type_, limit) -> int:
         ask = _cents(row.get(f"{side}_ask"))
         held = self.positions.get(ticker)
         if ask is None or count < 1 or (held and held["side"] != side):
             return 0
-        if type_ != "market" and (limit is None or limit < ask):
+        if (limit is None and type_ != "market") or (limit is not None and limit < ask):
             return 0
 
         def fee_for(n: int) -> int:
@@ -192,7 +202,7 @@ class SimExchange:
         bid = _cents(row.get(f"{side}_bid"))
         if not held or held["side"] != side or bid is None:
             return 0
-        if type_ != "market" and (limit is None or limit > bid):
+        if (limit is None and type_ != "market") or (limit is not None and limit > bid):
             return 0
         count = min(count, held["count"])
         if count < 1:

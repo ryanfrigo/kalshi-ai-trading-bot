@@ -135,7 +135,12 @@ class _MarketClient:
         return {"orders": [], "cursor": ""}
     async def place_order(self, **kw):
         self.placed.append(kw)
-        return {"order": {"order_id": "oid", "fill_count": kw.get("count")}}
+        price = kw["yes_price"] if kw["side"] == "yes" else 100 - kw["no_price"]
+        return {"order": {
+            "order_id": "oid", "client_order_id": kw["client_order_id"], "ts_ms": 1000,
+            "fill_count": f"{kw['count']:.2f}", "remaining_count": "0.00",
+            "average_fill_price": f"{price / 100:.4f}",
+        }}
 
 
 def _write_policy_full(tmp_path, blocks=None, warnings=None, haircuts=None):
@@ -366,8 +371,7 @@ def test_position_fp_must_agree_with_legacy_position(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# fill_count: v2 fill_count_fp, legacy fill_count fallback, including an order
-# recovered by client_order_id after an ambiguous POST
+# Recovered, incomplete or conflicting acknowledgments cannot prove a fill.
 # ---------------------------------------------------------------------------
 from kalshi_toolbox.agent.toolbelt import close_position
 
@@ -388,14 +392,14 @@ class _FillClient(_MarketClient):
 _RECOVERED = {"order_id": "oid", "fill_count_fp": "3.00", "recovered_by_client_order_id": True}
 
 
-@pytest.mark.parametrize("order,expected", [
-    (_RECOVERED, 3.0),
-    ({"order_id": "oid", "fill_count_fp": "2.50", "fill_count": 9}, 2.5),
-    ({"order_id": "oid", "fill_count": 4}, 4.0),
-    ({"order_id": "oid"}, None),
-    ({"order_id": "oid", "fill_count_fp": "junk"}, None),
+@pytest.mark.parametrize("order", [
+    _RECOVERED,
+    {"order_id": "oid", "fill_count_fp": "2.50", "fill_count": 9},
+    {"order_id": "oid", "fill_count": 4},
+    {"order_id": "oid"},
+    {"order_id": "oid", "fill_count_fp": "junk"},
 ])
-def test_fill_count_reads_fp_then_legacy(tmp_path, order, expected):
+def test_an_unverified_acknowledgment_stays_pending(tmp_path, order):
     journal = str(tmp_path / "j.jsonl")
     buy = asyncio.run(place_guarded_order(
         _FillClient(order), ticker="KXX-1", side="no", count=5, price=0.60, est_prob=0.80,
@@ -403,8 +407,9 @@ def test_fill_count_reads_fp_then_legacy(tmp_path, order, expected):
         policy_path=str(tmp_path / "none.json")))
     sell = asyncio.run(close_position(_FillClient(order), ticker="KXX-1", dry=False,
                                       journal_path=journal))
-    assert buy["ok"] is True and buy["order_id"] == "oid" and buy["fill_count"] == expected
-    assert sell["ok"] is True and sell["order_id"] == "oid" and sell["fill_count"] == expected
+    for result in (buy, sell):
+        assert not result["ok"] and result["reason"] == "outcome_unknown"
+        assert result["order_id"] is None and "fill_count" not in result
 
 
 class _UnknownClient(_FillClient):
@@ -458,9 +463,9 @@ def test_outcome_unknown_buy_survives_journal_failure(tmp_path, monkeypatch, cap
             policy_path=str(tmp_path / "none.json")))
     assert res["ok"] is False and res["reason"] == "outcome_unknown"
     assert res["client_order_id"] == client.placed[0]["client_order_id"]
-    assert res["journal_error"] == "disk full"
+    assert res["journal_error"] == "write_failed" and "disk full" not in caplog.text
     assert res["journaled"] is False
-    assert res["client_order_id"] in caplog.text
+    assert res["client_order_id"] not in caplog.text
 
 
 def test_outcome_unknown_sell_survives_journal_failure(tmp_path, monkeypatch, caplog):
@@ -471,9 +476,9 @@ def test_outcome_unknown_sell_survives_journal_failure(tmp_path, monkeypatch, ca
                                          journal_path=str(tmp_path / "j.jsonl")))
     assert res["ok"] is False and res["reason"] == "outcome_unknown"
     assert res["client_order_id"] == client.placed[0]["client_order_id"]
-    assert res["journal_error"] == "disk full"
+    assert res["journal_error"] == "write_failed" and "disk full" not in caplog.text
     assert res["journaled"] is False
-    assert res["client_order_id"] in caplog.text
+    assert res["client_order_id"] not in caplog.text
 
 
 @pytest.mark.parametrize("content", ['{"blocks": [{"dimens', '[1, 2]', '"text"', ''])

@@ -66,11 +66,15 @@ class Exchange:
                 body = json.loads(request.content)
                 self.posts.append(body)
                 oid = f"O-{len(self.posts)}"
-                self.resting.append({"order_id": oid, "ticker": body["ticker"],
-                                     "book_side": body["side"], "status": "resting",
-                                     "remaining_count_fp": body["count"]})
-                return httpx.Response(201, json={"order_id": oid, "fill_count": "0.00",
-                                                 "status": "resting"})
+                ioc = body["time_in_force"] == "immediate_or_cancel"
+                if not ioc:
+                    self.resting.append({"order_id": oid, "ticker": body["ticker"],
+                                         "book_side": body["side"], "status": "resting",
+                                         "remaining_count_fp": body["count"]})
+                return httpx.Response(201, json={
+                    "order_id": oid, "client_order_id": body["client_order_id"], "ts_ms": 1000,
+                    "fill_count": "0.00", "remaining_count": "0.00" if ioc else body["count"],
+                })
             return httpx.Response(405, json={"error": "fake exchange: mutation refused"})
         if path == "/trade-api/v2/portfolio/balance":
             return httpx.Response(200, json={"balance": self.balance,

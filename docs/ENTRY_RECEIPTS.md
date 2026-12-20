@@ -18,6 +18,21 @@ Look for `estimated_fee_cents` and `estimated_debit_cents` on a successful previ
 
 These previews can read an authenticated account. Confirming a request can send an order. A boolean cannot establish user consent, prove who owns a position or enforce a dedicated allocation. Keep tools that can place orders disconnected from untrusted inputs. For experiments without credentials, use the [paper study](PAPER_STUDY.md).
 
+### Read a Python or MCP receipt
+
+A successful submission can leave an order resting. Check `order_state`, `fill_count` and `remaining_count` together. The returned `count` is the requested size after caps. The direct average price is on the strategy’s side in dollars. The fee field is the average per filled contract and can be missing.
+
+| `order_state` | Interpretation | Journal action |
+| --- | --- | --- |
+| `resting` or `partial_resting` | A remainder is still working | Keep pending with its exchange ID and any confirmed partial fill |
+| `filled` or `partial` | A final quantity is known | Record only that quantity at its acknowledged average |
+| `unfilled` | Immediate order ended with zero fills | Void the entry |
+| `review` | Missing or contradictory evidence, a recovered reply or an uncertain submission | Keep pending and reconcile the request ID |
+
+A resting limit requires the filled and remaining quantities to add up to the request. Immediate-or-cancel orders require zero remaining. For new records the [read-only lookup](https://docs.kalshi.com/api-reference/orders/get-orders) checks terminal order terms, quantities, directions and reported fill costs. It preserves a pending record on a conflict, including a mismatch with a previous partial fill. Aggregate order costs only give a price estimate. For accounting, reconcile the individual fills, fees and any corrections separately.
+
+Stop on a journal error even if the order was acknowledged. Preserve the returned identifiers privately and reconcile the account before considering any further order. Never retry an uncertain submission. The journal alone cannot recover every process interruption. New entries from these helpers use `unassigned` because the interface cannot identify the strategy or operator. Older entries retain their original labels.
+
 ## Which records count
 
 The immediate and allocated directional buy paths treat a proposed price as a ceiling. A paper run records a preview in `entry_previews`. An exchange attempt records its request ID and terms in `entry_receipts` before sending. The new tables are created on initialization. A row in either table is insufficient to claim a fill.

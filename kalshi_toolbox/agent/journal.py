@@ -164,6 +164,8 @@ def reconcile_fills(
         oid = rec.get("order_id")
         if (
             not oid
+            # A count-only legacy update cannot overturn a matched V2 receipt.
+            or rec.get("execution_evidence") in ("direct_v2", "terminal_v2")
             or rec.get("voided")
             or rec.get("outcome")
             or oid in resting_order_ids

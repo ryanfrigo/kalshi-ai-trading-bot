@@ -17,18 +17,18 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
+from kalshi_toolbox.agent import journal
 from kalshi_toolbox.clients.kalshi_client import KalshiOrderOutcomeUnknown
 from kalshi_toolbox.utils.account_pages import (
     filtered_page, hundredths, position_row_units, position_units, remaining_units,
 )
-from kalshi_toolbox.utils.entry_receipts import entry_ask
+from kalshi_toolbox.utils.entry_receipts import EntryReceipt, direct_receipt, entry_ask
 from kalshi_toolbox.utils.funding import affordable_count, estimate_entry_cents, funding_from_balance
 from kalshi_toolbox.utils.market_evidence import exit_bids, market_for_ticker
 from kalshi_toolbox.utils.order_lookup import order_outcome, valid_order_id
 
+
 logger = logging.getLogger(__name__)
-
-
 _TICKER_RE = re.compile(r"[A-Z0-9][A-Z0-9._-]{0,99}")
 
 
@@ -101,32 +101,6 @@ def cap_count(
 
 
 _EXPOSURE_MAX_PAGES = 20
-
-
-def _contracts(row: Dict[str, Any], fp_key: str, legacy_key: str) -> float:
-    """Contract count of ``row``: the v2 ``*_fp`` field, else the legacy int field.
-    Raises ValueError if neither is present and finite, so the caller fails closed."""
-    for key in (fp_key, legacy_key):
-        v = row.get(key)
-        if v is None or v == "" or isinstance(v, bool):
-            continue
-        try:
-            n = float(v)
-        except (TypeError, ValueError):
-            raise ValueError(f"unparseable {key}={v!r}")
-        if not math.isfinite(n):
-            raise ValueError(f"non-finite {key}={v!r}")
-        return abs(n)
-    raise ValueError(f"no {fp_key}/{legacy_key} on row for {row.get('ticker')}")
-
-
-def _fill_count(order: Dict[str, Any]) -> Optional[float]:
-    """fill_count_fp, else legacy fill_count; None if unreadable. Never raises:
-    the order is already placed, so the result must still carry its order_id."""
-    try:
-        return _contracts(order, "fill_count_fp", "fill_count")
-    except ValueError:
-        return None
 
 
 class _OppositeExposure(ValueError):
@@ -269,6 +243,77 @@ async def account_brief(kalshi_client, governor=None) -> Dict[str, Any]:
     }
 
 
+def _record_receipt(record: dict, receipt: EntryReceipt, request_id: str) -> dict:
+    record["limit_price"] = record["price"]
+    if receipt.state == "review":
+        return journal.mark_outcome_unknown(record, request_id)
+    record.update(
+        client_order_id=request_id,
+        execution_evidence="direct_v2", matched_at_ms=receipt.ts_ms,
+        acknowledged_fill_count=receipt.filled,
+        acknowledged_remaining_count=receipt.remaining,
+    )
+    if receipt.state in ("resting", "partial_resting"):
+        # The final quantity and price are still unknown. Keep the original
+        # terms until a terminal lookup also matches the acknowledged order.
+        record.update(
+            status="pending", order_outcome=receipt.state,
+            acknowledged_order_id=receipt.order_id,
+            acknowledged_average_price=receipt.price,
+            acknowledged_average_fee=receipt.fee,
+        )
+        return record
+    record["order_id"] = receipt.order_id
+    if receipt.state == "unfilled":
+        record.update(voided=True, voided_reason="zero fills and no remainder")
+        return record
+    if receipt.state == "partial":
+        record["original_count"] = record["count"]
+    record.update(
+        count=journal._count(receipt.filled), price=float(receipt.price),
+        price_source="average_fill_price", average_fee_paid=receipt.fee,
+    )
+    if record["est_prob"] is not None:
+        record["edge"] = round(record["est_prob"] - record["price"], 4)
+    return record
+
+
+async def _submit_once(client, request: dict, record: dict, journal_path: str | None) -> dict:
+    """Interpret only a direct response. Never replay an uncertain submission."""
+    request_id = request["client_order_id"]
+    side = request["side"]
+    try:
+        reply = await client.place_order(**request)
+    except KalshiOrderOutcomeUnknown:
+        reply = None
+    receipt = direct_receipt(
+        reply, client_order_id=request_id, side=side.upper(), requested=request["count"],
+        limit_cents=request[side + "_price"], action=request["action"],
+        allow_resting=request["type_"] == "limit",
+    )
+    result = {
+        "ok": receipt.state != "review", "order_state": receipt.state,
+        "client_order_id": request_id, "order_id": receipt.order_id, "journaled": True,
+    }
+    if receipt.state == "review":
+        result["reason"] = "outcome_unknown"
+    else:
+        result.update(
+            fill_count=journal._count(receipt.filled),
+            remaining_count=journal._count(receipt.remaining),
+            average_price=receipt.price, average_fee_paid=receipt.fee,
+        )
+    try:
+        journal.append_decision(
+            _record_receipt(record, receipt, request_id), journal_path or journal.DEFAULT_JOURNAL_PATH
+        )
+    except Exception:
+        logger.warning("Order record not saved. Stop and reconcile the returned request ID.")
+        result.update(ok=False, journaled=False, journal_error="write_failed")
+        result.setdefault("reason", "journal_failure")
+    return result
+
+
 async def place_guarded_order(
     kalshi_client,
     ticker: str,
@@ -310,8 +355,6 @@ async def place_guarded_order(
     ``override_policy=True`` forces it through anyway.
     """
     from kalshi_toolbox.risk.risk_governor import RiskGovernor
-    from kalshi_toolbox.agent.journal import (make_decision_record, append_decision,
-                                   mark_outcome_unknown, DEFAULT_JOURNAL_PATH)
     from kalshi_toolbox.agent.policy import (load_policy, apply_policy, policy_is_well_formed,
                                   DEFAULT_POLICY_PATH)
     from kalshi_toolbox.agent.settle import series_category
@@ -420,56 +463,29 @@ async def place_guarded_order(
                 "policy_note": policy_note, "edge_after_haircut": edge,
                 "price_cents": price_cents}
 
-    coid = str(uuid.uuid4())
-
-    if dry:
-        result: Dict[str, Any] = {
-            "ok": True, "dry": True, "ticker": ticker, "side": side, "count": n,
-            "price_cents": price_cents, "edge": edge, "cap_reason": cap_reason,
-            "order_id": None,
-        }
-    else:
-        kwargs = {"ticker": ticker, "client_order_id": coid, "side": side,
-                  "action": "buy", "count": n, "type_": type_}
-        kwargs["no_price" if side == "no" else "yes_price"] = price_cents
-        if expiration_ts is not None:
-            kwargs["expiration_ts"] = expiration_ts  # resting quotes must not go stale
-        try:
-            resp = await kalshi_client.place_order(**kwargs)
-        except KalshiOrderOutcomeUnknown:
-            # The order may be live: journal it as pending, report it, never resend.
-            unknown = {"ok": False, "reason": "outcome_unknown", "ticker": ticker,
-                       "side": side, "count": n, "client_order_id": coid, "journaled": True}
-            try:
-                append_decision(mark_outcome_unknown(make_decision_record(
-                    ticker=ticker, side=side, count=n, price=price_cents / 100.0,
-                    est_prob=est_prob, edge=edge, rationale=rationale, category=category,
-                    strategy="claude", order_id=None, policy_note=policy_note,
-                ), coid), journal_path or DEFAULT_JOURNAL_PATH)
-            except Exception as e:  # never lose the client_order_id to a journal error
-                logger.warning("outcome_unknown buy %s not journaled: %s", coid, e)
-                unknown.update(journaled=False, journal_error=str(e))
-            return unknown
-        order = resp.get("order", resp) if isinstance(resp, dict) else {}
-        result = {
-            "ok": True, "dry": False, "ticker": ticker, "side": side, "count": n,
-            "price_cents": price_cents, "edge": edge, "cap_reason": cap_reason,
-            "order_id": order.get("order_id"), "fill_count": _fill_count(order),
-        }
-
+    result: Dict[str, Any] = {
+        "ok": True, "dry": dry, "ticker": ticker, "side": side, "count": n,
+        "price_cents": price_cents, "edge": edge, "cap_reason": cap_reason,
+        "order_id": None, "journaled": False,
+    }
     if not dry:
-        append_decision(make_decision_record(
+        request = {
+            "ticker": ticker, "client_order_id": str(uuid.uuid4()), "side": side,
+            "action": "buy", "count": n, "type_": type_, side + "_price": price_cents,
+        }
+        if expiration_ts is not None:
+            request["expiration_ts"] = expiration_ts
+        record = journal.make_decision_record(
             ticker=ticker, side=side, count=n, price=price_cents / 100.0,
             est_prob=est_prob, edge=edge, rationale=rationale, category=category,
-            strategy="claude", order_id=result.get("order_id"),
-            policy_note=policy_note,
-        ), journal_path or DEFAULT_JOURNAL_PATH)
+            strategy="unassigned", policy_note=policy_note,
+        )
+        result.update(await _submit_once(kalshi_client, request, record, journal_path))
     debit = estimate_entry_cents(n, price_cents / 100)
     result["estimated_debit_cents"] = debit
     result["estimated_fee_cents"] = debit - n * price_cents
     if policy_note:
         result["policy_note"] = policy_note
-    result["journaled"] = not dry
     return result
 
 
@@ -506,8 +522,6 @@ async def close_position(
     ``KalshiClient.place_order`` blocks the sell on MANUAL_HALT and allows a
     reduce-only IOC sell up to held on DAILY_LOSS / DRAWDOWN.
     """
-    from kalshi_toolbox.agent.journal import (make_decision_record, append_decision,
-                                   mark_outcome_unknown, DEFAULT_JOURNAL_PATH)
 
     if type(dry) is not bool:
         return {"ok": False, "reason": "invalid dry flag"}
@@ -553,41 +567,18 @@ async def close_position(
         return {"ok": False, "reason": "no bid in whole cents",
                 "ticker": ticker, "side": side, "count": n}
 
-    coid = str(uuid.uuid4())
-    if dry:
-        result: Dict[str, Any] = {"ok": True, "dry": True, "ticker": ticker,
-                                  "side": side, "action": "sell", "count": n,
-                                  "price_cents": price_cents, "order_id": None}
-    else:
-        kwargs = {"ticker": ticker, "client_order_id": coid, "side": side,
-                  "action": "sell", "count": n, "type_": "limit"}
-        kwargs["yes_price" if side == "yes" else "no_price"] = price_cents
-        try:
-            resp = await kalshi_client.place_order(**kwargs)
-        except KalshiOrderOutcomeUnknown:
-            # The sell may be live: journal it as pending, report it, never resend.
-            unknown = {"ok": False, "reason": "outcome_unknown", "ticker": ticker,
-                       "side": side, "action": "sell", "count": n, "client_order_id": coid,
-                       "price_cents": price_cents, "journaled": True}
-            try:
-                append_decision(mark_outcome_unknown(make_decision_record(
-                    ticker=ticker, side=side, count=n, price=price_cents / 100.0,
-                    rationale=rationale, strategy="claude", order_id=None, action="sell",
-                ), coid), journal_path or DEFAULT_JOURNAL_PATH)
-            except Exception as e:  # never lose the client_order_id to a journal error
-                logger.warning("outcome_unknown sell %s not journaled: %s", coid, e)
-                unknown.update(journaled=False, journal_error=str(e))
-            return unknown
-        order = resp.get("order", resp) if isinstance(resp, dict) else {}
-        result = {"ok": True, "dry": False, "ticker": ticker, "side": side,
-                  "action": "sell", "count": n, "price_cents": price_cents,
-                  "order_id": order.get("order_id"), "fill_count": _fill_count(order)}
-
+    result: Dict[str, Any] = {
+        "ok": True, "dry": dry, "ticker": ticker, "side": side, "action": "sell",
+        "count": n, "price_cents": price_cents, "order_id": None, "journaled": False,
+    }
     if not dry:
-        append_decision(make_decision_record(
+        request = {
+            "ticker": ticker, "client_order_id": str(uuid.uuid4()), "side": side,
+            "action": "sell", "count": n, "type_": "limit", side + "_price": price_cents,
+        }
+        record = journal.make_decision_record(
             ticker=ticker, side=side, count=n, price=price_cents / 100.0,
-            rationale=rationale, strategy="claude", order_id=result.get("order_id"),
-            action="sell",
-        ), journal_path or DEFAULT_JOURNAL_PATH)
-    result["journaled"] = not dry
+            rationale=rationale, strategy="unassigned", action="sell",
+        )
+        result.update(await _submit_once(kalshi_client, request, record, journal_path))
     return result

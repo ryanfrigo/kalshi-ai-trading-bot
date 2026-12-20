@@ -47,7 +47,7 @@ async def test_buy_fills_at_the_ask_and_pays_the_taker_fee():
     ex = SimExchange(cash=1000.0)
     ex.load_day(T0, [row()])
     resp = await ex.place_order(ticker="M-1", side="yes", action="buy", count=10, yes_price=40)
-    assert resp["order"]["status"] == "executed" and resp["order"]["fill_count_fp"] == "10.00"
+    assert resp["order"]["average_fill_price"] == "0.4000" and resp["order"]["fill_count"] == "10.00"
     # 10 x $0.40 = $4.00, fee ceil(0.07 * 10 * 0.4 * 0.6 * 100) = 17 cents
     assert ex.cash_cents == 100_000 - 400 - 17
     assert ex.fees_cents == 17
@@ -59,7 +59,7 @@ async def test_limit_below_the_ask_does_not_fill_and_nothing_rests():
     ex = SimExchange()
     ex.load_day(T0, [row()])
     resp = await ex.place_order(ticker="M-1", side="yes", action="buy", count=10, yes_price=39)
-    assert resp["order"]["status"] == "canceled" and resp["order"]["fill_count_fp"] == "0.00"
+    assert resp["order"]["remaining_count"] == "0.00" and resp["order"]["fill_count"] == "0.00"
     assert ex.positions == {} and ex.cash_cents == 100_000
     assert (await ex.get_orders(status="resting")) == {"orders": [], "cursor": ""}
 
@@ -69,7 +69,7 @@ async def test_buy_shrinks_to_what_cash_covers_fee_included():
     ex.load_day(T0, [row(yes_bid=0.48, yes_ask=0.50)])
     resp = await ex.place_order(ticker="M-1", side="yes", action="buy", count=2, yes_price=50)
     # 2 contracts cost 100c + 4c fee > 100c of cash, so only 1 fills (50c + 2c fee)
-    assert resp["order"]["fill_count_fp"] == "1.00"
+    assert resp["order"]["fill_count"] == "1.00"
     assert ex.cash_cents == 48
 
 
@@ -128,7 +128,7 @@ async def test_sell_closes_at_the_bid_and_charges_a_second_fee():
     await ex.place_order(ticker="M-1", side="yes", action="buy", count=10, yes_price=40)
     ex.load_day(T0 + timedelta(days=1), [row(yes_bid=0.50, yes_ask=0.52, day=1)])
     resp = await ex.place_order(ticker="M-1", side="yes", action="sell", count=10, yes_price=50)
-    assert resp["order"]["fill_count_fp"] == "10.00" and ex.positions == {}
+    assert resp["order"]["fill_count"] == "10.00" and ex.positions == {}
     # bought 400 + 17 fee, sold 500 - 18 fee (ceil(0.07*10*0.5*0.5*100) = 18)
     assert ex.cash_cents == 100_000 - 417 + 482
     (trade,) = ex.closed
@@ -896,3 +896,26 @@ def test_changed_python_source_with_same_time_and_size_is_not_a_stale_cached_sig
     local.write_text(source.replace("0.6", "0.8"))
     os.utime(local, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
     assert commands.load_decide(str(local))({})["est_prob"] == 0.8
+
+
+async def test_simulated_ioc_preserves_a_supplied_limit_and_mirrors_the_v2_receipt():
+    ex = SimExchange()
+    ex.load_day(T0, [row()])
+    for side, action, limit in (("yes", "buy", 39), ("no", "buy", 61)):
+        response = await ex.place_order(
+            ticker="M-1", side=side, action=action, count=3, type_="market",
+            client_order_id="CALL-" + side, **{side + "_price": limit},
+        )
+        assert response["order"]["client_order_id"] == "CALL-" + side
+        assert response["fill_count"] == response["remaining_count"] == "0.00"
+        assert "average_fill_price" not in response and not ex.positions
+    response = await ex.place_order(
+        ticker="M-1", side="no", action="buy", count=3, type_="market", no_price=70,
+        client_order_id="CALL-3",
+    )
+    assert response["fill_count"] == "3.00" and response["average_fill_price"] == "0.3800"
+    assert response["ts_ms"] == int(T0.timestamp() * 1000)
+    refused = await ex.place_order(
+        ticker="M-1", side="no", action="sell", count=3, type_="market", no_price=61,
+    )
+    assert refused["fill_count"] == "0.00" and ex.positions["M-1"]["count"] == 3

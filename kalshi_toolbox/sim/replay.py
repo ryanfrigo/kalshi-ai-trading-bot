@@ -170,7 +170,9 @@ async def replay(
                     continue
                 order = _order_from(decision, ticker)
                 res = await place_guarded_order(
-                    ex, ticker=ticker, side=order["side"],
+                    # This replay never carries an unfilled remainder. The IOC
+                    # simulation still respects an explicitly supplied limit.
+                    ex, ticker=ticker, side=order["side"], type_="market",
                     count=count if order["count"] is None else order["count"],
                     price=order["price"], est_prob=order["est_prob"], rationale=order["rationale"],
                     category=row.get("cat", ""), governor=gov, max_position_pct=max_position_pct,
