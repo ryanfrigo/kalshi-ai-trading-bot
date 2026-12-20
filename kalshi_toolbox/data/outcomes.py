@@ -10,10 +10,11 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, Optional
 
 from kalshi_toolbox.utils.balances import fixed_amount
 from kalshi_toolbox.utils.order_evidence import identifier
+from kalshi_toolbox.utils.pagination import MAX_PAGES, fetch_all_pages
 from kalshi_toolbox.utils.records import append_locked, writer_lock
 from kalshi_toolbox.utils.settlement import dollar_contract_matches, final_yes_value
 from kalshi_toolbox.utils.strict_json import loads
@@ -22,6 +23,7 @@ OUTCOMES_FILE = "outcomes.jsonl"
 LIVE_PATH = "/trade-api/v2/markets"
 HISTORICAL_PATH = "/trade-api/v2/historical/markets"
 SETTLED_STATUSES = ("finalized", "settled")
+PENDING_STATUSES = ("initialized", "active", "inactive", "closed", "determined", "disputed", "amended")
 
 
 def _utc(value: object) -> datetime:
@@ -160,23 +162,58 @@ def save_outcomes(path, new: Dict[str, Dict[str, Any]]) -> None:
             append_locked(p, rows)
 
 
+async def _market_rows(client, path: str, tickers: list[str]) -> list[dict]:
+    async def get_page(*, limit, cursor):
+        params = {"tickers": ",".join(tickers), "limit": limit}
+        if cursor:
+            params["cursor"] = cursor
+        return await client._make_authenticated_request("GET", path, params=params)
+
+    # A ticker-only /markets lookup must return all matches in one response.
+    # The archive supports cursor pagination. Exhaust it before using any row.
+    # https://docs.kalshi.com/getting_started/pagination
+    return await fetch_all_pages(
+        get_page, "markets", page_size=100, max_pages=1 if path == LIVE_PATH else MAX_PAGES
+    )
+
+
 async def fetch_outcomes(
     client, tickers: Iterable[str], batch: int = 40
 ) -> Dict[str, Dict[str, Any]]:
-    """Ask Kalshi how ``tickers`` resolved. Markets that have not settled are left out."""
-    wanted: List[str] = sorted(set(tickers))
+    """Look up payouts. Only markets absent from the current feed can be archived."""
+    if type(batch) is not int or batch < 1 or isinstance(tickers, (str, bytes)):
+        raise ValueError("Invalid outcome request")
+    wanted = sorted({identifier(ticker) for ticker in tickers})
+    if any("," in ticker for ticker in wanted):
+        raise ValueError("Ambiguous ticker list")
     found: Dict[str, Dict[str, Any]] = {}
     for i in range(0, len(wanted), batch):
-        chunk = wanted[i : i + batch]
+        missing = set(wanted[i : i + batch])
         for path in (LIVE_PATH, HISTORICAL_PATH):
-            missing = [t for t in chunk if t not in found]
             if not missing:
                 break
-            resp = await client._make_authenticated_request(
-                "GET", path, params={"tickers": ",".join(missing), "limit": 100}
-            )
-            for market in (resp or {}).get("markets") or []:
+            for market in await _market_rows(client, path, sorted(missing)):
+                if not isinstance(market, dict):
+                    raise ValueError("Invalid market row")
+                ticker = identifier(market.get("ticker"))
+                if ticker not in missing or market.get("market_ticker", ticker) != ticker:
+                    raise ValueError("Duplicate or unexpected market")
+                missing.remove(ticker)
+                status = market.get("status")
+                if status in PENDING_STATUSES:
+                    continue
+                if (
+                    status in SETTLED_STATUSES
+                    and market.get("result") == "void"
+                    and all(market.get(k) in (None, "") for k in (
+                        "settlement_value_dollars", "yes_settlement_value_dollars", "yes_value"
+                    ))
+                    and dollar_contract_matches(market, None)
+                ):
+                    # Refunds are not per-contract payouts. Keep the position unresolved.
+                    continue
                 outcome = parse_outcome(market)
-                if outcome and market.get("ticker") in missing:
-                    _insert(found, market["ticker"], outcome)
+                if outcome is None:
+                    raise ValueError("Invalid market settlement")
+                found[ticker] = outcome
     return found

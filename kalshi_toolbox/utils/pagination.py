@@ -5,8 +5,8 @@ from typing import Any, AsyncGenerator, Callable
 
 PAGE_LIMIT = 200
 MAX_PAGES = 50
-_PORTFOLIO_LISTS = frozenset(
-    {"market_positions", "event_positions", "orders", "fills", "settlements"}
+_EVIDENCE_LISTS = frozenset(
+    {"market_positions", "event_positions", "orders", "fills", "settlements", "markets"}
 )
 
 
@@ -18,8 +18,8 @@ class PageLimitReached(PaginationError):
     """The page budget ended before the final cursor."""
 
 
-def portfolio_cursor(response: dict) -> str:
-    """Only an explicit empty cursor can end a portfolio listing.
+def evidence_cursor(response: dict) -> str:
+    """Only an explicit empty cursor can end an evidence listing.
 
     https://docs.kalshi.com/getting_started/pagination
     """
@@ -30,8 +30,11 @@ def portfolio_cursor(response: dict) -> str:
         or not cursor.isprintable()
         or any(char.isspace() for char in cursor)
     ):
-        raise PaginationError("incomplete portfolio page")
+        raise PaginationError("incomplete evidence page")
     return cursor
+
+
+portfolio_cursor = evidence_cursor
 
 
 async def iter_pages(
@@ -57,7 +60,7 @@ async def iter_pages(
         response = await fetch(**kw)
         if not isinstance(response, dict) or key not in response:
             raise PaginationError(f"malformed {key} page")
-        cursor = portfolio_cursor(response) if key in _PORTFOLIO_LISTS else response.get("cursor")
+        cursor = evidence_cursor(response) if key in _EVIDENCE_LISTS else response.get("cursor")
         page = response[key]
         if page is None and allow_null:
             page = []

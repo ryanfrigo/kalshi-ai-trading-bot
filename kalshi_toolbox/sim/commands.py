@@ -180,8 +180,8 @@ def run_backtest(strategy: str, corpus_dir: str = "data/corpus", outcomes_path: 
         tried.update(need)
         try:
             new = asyncio.run(_fetch(need))
-        except Exception as e:  # no keys, no network: report what we have
-            log(f"Could not fetch outcomes ({e}). Positions without one stay open.")
+        except Exception:  # Transport errors may contain query parameters.
+            log("Could not fetch outcomes. Positions without one stay open.")
             break
         log(f"Fetched outcomes: {len(new)} of {len(need)} open markets have settled.")
         if not new:

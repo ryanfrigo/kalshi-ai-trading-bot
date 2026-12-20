@@ -362,7 +362,7 @@ class FakeOutcomeClient:
         asked = params["tickers"].split(",")
         self.calls.append((path, asked))
         source = self.live if path == outcomes_mod.LIVE_PATH else self.historical
-        return {"markets": [{"ticker": t, **source[t]} for t in asked if t in source]}
+        return {"markets": [{"ticker": t, **source[t]} for t in asked if t in source], "cursor": ""}
 
 
 async def test_fetch_outcomes_falls_back_to_the_historical_endpoint():
@@ -372,7 +372,7 @@ async def test_fetch_outcomes_falls_back_to_the_historical_endpoint():
     found = await outcomes_mod.fetch_outcomes(client, ["OLD", "A", "OPEN", "A"])
     assert set(found) == {"A", "OLD"}
     assert client.calls == [(outcomes_mod.LIVE_PATH, ["A", "OLD", "OPEN"]),
-                            (outcomes_mod.HISTORICAL_PATH, ["OLD", "OPEN"])]
+                            (outcomes_mod.HISTORICAL_PATH, ["OLD"])]
 
 
 async def test_fetch_outcomes_batches_requests():
@@ -492,13 +492,41 @@ def test_backtest_survives_a_failed_fetch(small_corpus, monkeypatch):
     folder, strategy = small_corpus
 
     async def no_keys(tickers):
-        raise RuntimeError("no API key")
+        raise RuntimeError("no API key, HIDDEN-CONTEXT")
 
     monkeypatch.setattr(commands, "_fetch", no_keys)
     lines, notes = [], []
     assert commands.run_backtest(str(strategy), corpus_dir=str(folder), out=lines.append, log=notes.append) == 0
     assert any("Could not fetch outcomes" in n for n in notes)
+    assert "HIDDEN-CONTEXT" not in "\n".join(notes + lines)
     assert "still open 1" in "\n".join(lines)
+
+
+def test_failed_archive_page_leaves_the_backtest_and_cache_unsettled(small_corpus, monkeypatch):
+    folder, strategy = small_corpus
+    cache = folder / "outcomes.jsonl"
+    outcomes_mod.save_outcomes(cache, {"OTHER": outcome(1.0, day=2)})
+    before = cache.read_bytes()
+
+    class Incomplete:
+        async def _make_authenticated_request(self, method, path, params):
+            if path == outcomes_mod.LIVE_PATH:
+                return {"markets": [], "cursor": ""}
+            if "cursor" in params:
+                return {"markets": [], "cursor": "", "error": "HIDDEN-CONTEXT"}
+            return {"markets": [{"ticker": "BUY-1", "status": "finalized", "result": "yes",
+                                 "settlement_ts": outcome(1.0, day=2)["settled_ts"]}], "cursor": "last"}
+
+    async def incomplete(tickers):
+        return await outcomes_mod.fetch_outcomes(Incomplete(), tickers)
+
+    monkeypatch.setattr(commands, "_fetch", incomplete)
+    lines, notes = [], []
+    assert commands.run_backtest(str(strategy), corpus_dir=str(folder), out=lines.append, log=notes.append) == 0
+    assert cache.read_bytes() == before
+    assert "still open 1" in "\n".join(lines)
+    assert any("Could not fetch outcomes" in n for n in notes)
+    assert "HIDDEN-CONTEXT" not in "\n".join(notes + lines)
 
 
 def test_backtest_with_no_snapshots_says_how_to_capture_them(tmp_path, small_corpus):
