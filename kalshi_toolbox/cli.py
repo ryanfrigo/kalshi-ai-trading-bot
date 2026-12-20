@@ -785,7 +785,7 @@ def cmd_learnings(args: argparse.Namespace) -> None:
 
 
 # Next to this file, so --demo works from any directory.
-_DEMO_FIXTURES = Path(__file__).resolve().parent.parent / "tests" / "fixtures"
+_DEMO_FIXTURES = Path(__file__).resolve().parent / "data" / "fixtures"
 
 
 def _render_policy(policy: dict) -> None:
@@ -891,8 +891,13 @@ def cmd_policy(args: argparse.Namespace) -> None:
 
     today = _date.today().isoformat()
     if getattr(args, "demo", False):
-        settlements = load_settlements(str(_DEMO_FIXTURES / "demo_settlements.jsonl"))
-        journal = load_journal(str(_DEMO_FIXTURES / "demo_journal.jsonl"))
+        from kalshi_toolbox.data.demo_samples import policy_samples
+
+        try:
+            journal, settlements = policy_samples(_DEMO_FIXTURES)
+        except (OSError, ValueError):
+            print("Bundled examples unavailable. Reinstall the package.", file=sys.stderr)
+            raise SystemExit(1) from None
     else:
         settlements = load_settlements(DEFAULT_SETTLEMENTS_PATH, strict=True)
         journal = load_journal(DEFAULT_JOURNAL_PATH, strict=True)

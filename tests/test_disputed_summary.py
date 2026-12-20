@@ -98,8 +98,8 @@ def test_every_fictional_prediction_in_the_demo_is_rebuilt_from_cash():
     from kalshi_toolbox.agent.settle import load_settlements
     from kalshi_toolbox.agent.outcome_review import disputed_outcomes
 
-    journal = load_journal("tests/fixtures/demo_journal.jsonl", strict=True)
-    cash = load_settlements("tests/fixtures/demo_settlements.jsonl", strict=True)
+    journal = load_journal("kalshi_toolbox/data/fixtures/demo_journal.jsonl", strict=True)
+    cash = load_settlements("kalshi_toolbox/data/fixtures/demo_settlements.jsonl", strict=True)
     assert len(journal) == 6 and all(row["outcome"] is None for row in journal)
     labels, added = reconcile_outcomes(journal, cash)
     assert added == 6 and not disputed_outcomes(labels, cash)

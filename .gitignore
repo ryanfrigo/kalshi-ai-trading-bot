@@ -203,7 +203,8 @@ graphify-out/
 *.md.lock
 *.jsonl
 # ...but the shipped demo fixtures MUST travel with the repo (cli policy --demo).
-!tests/fixtures/demo_*.jsonl
+!kalshi_toolbox/data/fixtures/demo_journal.jsonl
+!kalshi_toolbox/data/fixtures/demo_settlements.jsonl
 
 # API keys and credentials
 api_keys.txt
