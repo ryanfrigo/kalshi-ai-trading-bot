@@ -299,11 +299,9 @@ def test_more_settled_trades_can_lift_a_block(improve):
     assert load_policy()["meta"]["settled_n"] == 5
 
 
-@pytest.mark.parametrize("meta", [
-    "absent", {}, {"settled_n": None}, {"settled_n": "9"}, {"settled_n": True}, {"settled_n": 9.5}, 5,
-])
-def test_a_gate_with_no_usable_settled_count_gets_no_floor(improve, meta):
-    """Nothing says how much data it came from, so nothing says data was lost."""
+@pytest.mark.parametrize("meta", ["absent", {}, {"settled_n": 0}])
+def test_an_older_gate_without_a_positive_count_gets_no_floor(improve, meta):
+    """An omitted legacy field or explicit zero has no positive count to protect."""
     gate = {"blocks": [{"dimension": "category", "label": "OLD", "n": 9, "pnl": -1.0}], "warnings": [], "haircuts": []}
     if meta != "absent":
         gate["meta"] = meta
@@ -312,6 +310,37 @@ def test_a_gate_with_no_usable_settled_count_gets_no_floor(improve, meta):
     assert load_policy()["blocks"] == []
     assert "Saved active gate" in out
     assert "kept" not in err
+
+
+@pytest.mark.parametrize("meta", [
+    None, False, [], 5, {"settled_n": None}, {"settled_n": "9"}, {"settled_n": True},
+    {"settled_n": 9.5}, {"settled_n": -1}, {"journal_settled_n": 1},
+    {"settled_n": 5, "journal_settled_n": False}, {"settled_n": 5, "journal_settled_n": -1},
+    {"settled_n": 5, "journal_settled_n": 6}, {"settled_n": 5, "journal_settled_n": "1"},
+    {"version": True}, {"version": 1.0}, {"version": 2},
+])
+@pytest.mark.parametrize("dry", [True, False])
+def test_damaged_policy_metadata_cannot_erase_a_saved_rule(improve, meta, dry):
+    _save_gate({"meta": meta, "blocks": [{"dimension": "category", "label": "OLD", "n": 9, "pnl": -1.0}]})
+    path = Path(DEFAULT_POLICY_PATH)
+    before = path.read_bytes()
+    client = FakeKalshi()
+    with pytest.raises(SystemExit) as stop:
+        improve(client, dry=dry)
+    assert stop.value.code == 1 and client.closed == 0
+    assert path.read_bytes() == before
+    assert not Path(DEFAULT_SETTLEMENTS_PATH).exists() and not Path(DEFAULT_JOURNAL_PATH).exists()
+
+
+@pytest.mark.parametrize("n", [False, -1, 0, "7", 1.5, None])
+def test_bad_rule_counts_cannot_weaken_history_protection(improve, n):
+    _save_gate({"blocks": [{"dimension": "method", "label": "OLD", "n": n, "pnl": -1.0}]})
+    path = Path(DEFAULT_POLICY_PATH)
+    before = path.read_bytes()
+    client = FakeKalshi()
+    with pytest.raises(SystemExit):
+        improve(client)
+    assert path.read_bytes() == before and client.closed == 0
 
 
 # ---------------------------------------------------------------- improve: unreadable saved gate

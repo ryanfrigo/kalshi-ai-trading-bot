@@ -185,7 +185,12 @@ def policy_is_well_formed(policy: Any) -> bool:
     policy). A collection of the wrong type, or a rule without the fields the
     gate matches on, means the rules are unknown, which is a different thing.
     """
-    if not isinstance(policy, dict) or not evidence_valid(policy.get("meta")):
+    if not isinstance(policy, dict):
+        return False
+    meta = policy.get("meta", {})
+    if not evidence_valid(meta):
+        return False
+    if "version" in meta and (type(meta["version"]) is not int or meta["version"] != POLICY_VERSION):
         return False
     for key, rule_ok in (("blocks", _block_is_well_formed),
                          ("warnings", _warning_is_well_formed),
@@ -194,6 +199,10 @@ def policy_is_well_formed(policy: Any) -> bool:
         if not isinstance(rules, list):
             return False
         if not all(isinstance(r, dict) and rule_ok(r) for r in rules):
+            return False
+        # A supplied sample size can determine whether the next rebuild
+        # keeps a rule. Never let an invalid size silently drop that check.
+        if any("n" in r and (type(r["n"]) is not int or r["n"] < 1) for r in rules):
             return False
     return True
 

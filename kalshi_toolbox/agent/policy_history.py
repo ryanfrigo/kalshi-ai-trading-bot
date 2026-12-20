@@ -37,9 +37,18 @@ def evidence_for(reconciled: list[dict], settlements: list[dict]) -> dict:
 
 
 def evidence_valid(meta: object) -> bool:
-    """A malformed manifest must never silently become a count-only gate."""
-    if not isinstance(meta, dict) or "evidence" not in meta:
-        return True  # Legacy versions have no fingerprints to verify.
+    """An absent legacy count differs from a damaged history floor."""
+    if not isinstance(meta, dict):
+        return False
+    total = meta.get("settled_n")
+    if "settled_n" in meta and (type(total) is not int or total < 0):
+        return False
+    if "journal_settled_n" in meta:
+        linked = meta["journal_settled_n"]
+        if type(linked) is not int or total is None or not 0 <= linked <= total:
+            return False
+    if "evidence" not in meta:
+        return True  # Older files may only have counts.
     evidence = meta["evidence"]
     if not isinstance(evidence, dict) or set(evidence) != {"version", "settlements", "decisions"}:
         return False
@@ -53,7 +62,6 @@ def evidence_valid(meta: object) -> bool:
             return False
     n = len(evidence["decisions"])
     expected = meta.get("journal_settled_n", n)
-    total = meta.get("settled_n")
     return (
         type(expected) is int
         and n == expected
