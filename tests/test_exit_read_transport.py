@@ -17,6 +17,11 @@ from tests.test_exit_recovery import assert_held, pending, review
         "dup_fields",
         "status_and_result",
         "detail_error",
+        "failed_detail",
+        "reported_404",
+        "nested_partial",
+        "changed_price",
+        "failed_refresh",
         "bad_path",
         "wrong_root",
         "different_client",
@@ -41,6 +46,16 @@ async def test_only_read_verified_primary_exit_history(tmp_path, monkeypatch, is
             payload = {"order": history.order}
             if issue == "detail_error":
                 payload["error"] = {"message": "private"}
+            if issue == "failed_detail":
+                payload["success"] = False
+            if issue == "reported_404":
+                payload["status_code"] = 404
+            if issue == "nested_partial":
+                payload["order"] = dict(history.order, status_code=206)
+            if issue == "changed_price":
+                payload["yes_price_dollars"] = "0.0001"
+            if issue == "failed_refresh" and requests.count((route, params)) == 2:
+                payload["empty_body"] = True
             if issue == "different_client":
                 payload["client_order_id"] = "other"
             if issue == "wrong_root":
@@ -94,5 +109,10 @@ async def test_only_read_verified_primary_exit_history(tmp_path, monkeypatch, is
     assert "private" not in str(client.logger.mock_calls)
     if issue == "bad_path":
         assert [route for route, _ in requests] == ["portfolio/orders", "historical/orders"]
+    if issue in ("reported_404", "failed_refresh"):
+        assert [route for route, _ in requests].count("historical/orders") == 1
+        assert [route for route, _ in requests].count("portfolio/orders/fiction-order") == (
+            2 if issue == "failed_refresh" else 1
+        )
     if issue in ("dup_fields", "malformed_first"):
         assert [route for route, _ in requests].count("portfolio/fills") == 1

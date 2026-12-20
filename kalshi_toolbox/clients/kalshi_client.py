@@ -28,7 +28,8 @@ from kalshi_toolbox.utils.exposure import SaleReview
 from kalshi_toolbox.utils.market_quote import MarketQuote
 from kalshi_toolbox.utils.direct_receipts import verify_acknowledgement
 from kalshi_toolbox.utils.order_evidence import (
-    find_order_by_request, identifier, order_path_id, position_size, verify_submission,
+    checked_order_response, find_order_by_request, identifier, order_path_id, position_size,
+    verify_submission,
 )
 from kalshi_toolbox.utils.strict_json import exchange_object
 
@@ -555,8 +556,12 @@ class KalshiClient(TradingLoggerMixin):
     async def get_order(self, order_id: str) -> Dict[str, Any]:
         """One order by id: status, fill_count_fp, prices (GET only).
         https://docs.kalshi.com/api-reference/orders/get-order"""
-        return await self._make_authenticated_request(
+        response = await self._make_authenticated_request(
             "GET", f"/trade-api/v2/portfolio/orders/{order_path_id(order_id)}")
+        try:
+            return checked_order_response(response, order_id)
+        except ValueError:
+            raise KalshiAPIError("Could not verify order response") from None
 
     async def get_historical_orders(self, ticker: str, limit: int = 1000,
                                     cursor: Optional[str] = None) -> Dict[str, Any]:

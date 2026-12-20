@@ -1,8 +1,8 @@
 """Identity and fixed-point checks for exchange evidence. No order operations."""
 
-import json
 import re
 from contextlib import aclosing
+from copy import deepcopy
 from decimal import Decimal
 
 from kalshi_toolbox.utils.account_scope import (
@@ -10,7 +10,8 @@ from kalshi_toolbox.utils.account_scope import (
     require_primary_subaccount as require_primary_subaccount,
 )
 from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_count, signed_count
-from kalshi_toolbox.utils.pagination import iter_pages
+from kalshi_toolbox.utils.pagination import iter_pages, successful_read
+from kalshi_toolbox.utils.records import same_records
 
 TERMINAL = ("executed", "canceled", "expired")
 HISTORICAL_ORDER_PAGES = 5
@@ -33,6 +34,41 @@ def order_path_id(value: object) -> str:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", oid) or oid.startswith("coid:"):
         raise ValueError("invalid exchange order ID")
     return oid
+
+
+def _require_read(row: object) -> dict:
+    if not isinstance(row, dict) or not successful_read(row):
+        raise ValueError("incomplete order read")
+    require_primary(row)
+    return row
+
+
+def checked_order_response(response: dict, oid: str) -> dict:
+    """Validate a single primary-account GET before callers unwrap the order.
+
+    Treat any duplicate order terms in the envelope as additional evidence.
+    A body flag cannot simulate the HTTP 404 required for archive fallback.
+    """
+    _require_read(response)
+    order = _require_read(response.get("order"))
+    if order.get("order_id") != identifier(oid):
+        raise ValueError("wrong order in response")
+    for field in (
+        "order_id", "client_order_id", "ticker", "market_ticker", "status",
+        "book_side", "outcome_side", "side", "action", "type", "time_in_force",
+        "expiration_time", "reduce_only", "post_only", "cancel_order_on_pause",
+        "initial_count", "fill_count", "remaining_count",
+        "initial_count_fp", "fill_count_fp", "remaining_count_fp",
+        "yes_price", "no_price", "yes_price_dollars", "no_price_dollars",
+        "maker_fees_dollars", "taker_fees_dollars", "maker_fill_cost_dollars",
+        "taker_fill_cost_dollars", "average_fill_price", "average_fee_paid",
+    ):
+        if field in response and (
+            field not in order or type(response[field]) is not type(order[field])
+            or response[field] != order[field]
+        ):
+            raise ValueError("conflicting response terms")
+    return response
 
 
 def requested_direction(row: dict) -> str:
@@ -69,7 +105,7 @@ def position_size(row: dict, ticker: str) -> Decimal:
 
 def verify_identity(order: dict, ticker: str, side: str, action: str) -> str:
     """Require the intended economic direction in the default account partition."""
-    require_primary(order)
+    _require_read(order)
     if order["ticker"] != identifier(ticker) or order.get("market_ticker", ticker) != ticker:
         raise ValueError("wrong market")
     if direction(order) != requested_direction({"action": action, "side": side}):
@@ -146,7 +182,7 @@ async def find_order_by_request(coid: str, ticker: str, client) -> dict | None:
         async with aclosing(page_stream):
             async for rows in page_stream:
                 for order in rows:
-                    if not isinstance(order, dict):
+                    if not isinstance(order, dict) or not successful_read(order):
                         raise ValueError("invalid order row")
                     if order.get("client_order_id") != coid:
                         # Manual orders may have no request ID. The same exchange
@@ -155,9 +191,10 @@ async def find_order_by_request(coid: str, ticker: str, client) -> dict | None:
                             elsewhere.add(identifier(order["order_id"]))
                         continue
                     identifier(order["order_id"])
-                    if found is not None and json.dumps(order, sort_keys=True) != json.dumps(found, sort_keys=True):
+                    require_primary(order)
+                    if found is not None and not same_records([order], [found]):
                         raise LookupError("conflicting order receipts")
-                    found = order
+                    found = deepcopy(order)
     if found is not None and found["order_id"] in elsewhere:
         raise LookupError("conflicting order ownership")
     return found

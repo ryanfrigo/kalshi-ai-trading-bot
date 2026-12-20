@@ -15,6 +15,7 @@ from kalshi_toolbox.utils.exit_fills import SaleFill, checked_sale, sale_fill
 from kalshi_toolbox.utils.exit_receipts import ExitIntent
 from kalshi_toolbox.utils.order_evidence import (
     HISTORICAL_ORDER_PAGES,
+    checked_order_response,
     find_order_by_request,
     identifier,
     order_path_id,
@@ -32,24 +33,7 @@ async def read_exit_order(oid: str, ticker: str, client) -> dict:
     """An explicit 404 permits an archive lookup. Never turn other failures into absence."""
     order_path_id(oid)
     try:
-        response = await client.get_order(oid)
-        if not isinstance(response, dict) or response.get("error") is not None:
-            raise ValueError("ambiguous order lookup")
-        require_primary(response)
-        order = response["order"]
-        for key in (
-            "order_id",
-            "client_order_id",
-            "ticker",
-            "market_ticker",
-            "status",
-            "fill_count_fp",
-            "remaining_count_fp",
-            "initial_count_fp",
-        ):
-            if key in response and response[key] != order.get(key):
-                raise ValueError("conflicting response identity")
-        return response
+        return checked_order_response(await client.get_order(oid), oid)
     except KalshiAPIError as error:
         if error.status_code != 404:
             raise
@@ -65,12 +49,12 @@ async def read_exit_order(oid: str, ticker: str, client) -> dict:
         async for rows in page_stream:
             for row in rows:
                 if row.get("order_id") == oid:
-                    if found is not None and row != found:
+                    if found is not None and not same_records([row], [found]):
                         raise LookupError("conflicting archived orders")
-                    found = row
+                    found = deepcopy(row)
     if found is None:
         raise LookupError("missing archived exit order")
-    return {"order": found}
+    return checked_order_response({"order": found}, oid)
 
 
 class PrimaryHistory:
