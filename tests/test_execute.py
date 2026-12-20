@@ -46,7 +46,7 @@ async def test_execute_position_places_live_order(monkeypatch):
     # execute_position fetches live prices before ordering (issue #42 sanity guards)
     mock_kalshi_client.get_market = AsyncMock(return_value={
         "market": {
-            "status": "active", "yes_bid_dollars": 0.58,
+            "ticker": "LIVE-TEST-1", "status": "active", "yes_bid_dollars": 0.58,
             "yes_ask_dollars": 0.60,
             "no_bid_dollars": 0.40,
             "no_ask_dollars": 0.42,

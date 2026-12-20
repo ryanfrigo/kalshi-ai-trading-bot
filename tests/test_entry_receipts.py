@@ -167,6 +167,23 @@ async def test_conflicting_outer_reply_cannot_promote_inventory(db, override):
     assert (await ledger(db))[0][0] == "review"
 
 
+@pytest.mark.parametrize("key", ["missing", "wrong", "conflicting", "error"])
+async def test_dispatch_requires_the_requested_ticker_and_consistent_reply(db, key):
+    exchange = Exchange()
+    data = exchange.get_market.return_value
+    if key == "missing":
+        del data["market"]["ticker"]
+    elif key == "wrong":
+        data["market"]["ticker"] = "ANOTHER"
+    elif key == "conflicting":
+        data["ticker"] = "ANOTHER"
+    else:
+        data["success"] = False
+    assert not await process_candidate(proposal(), True, db, exchange)
+    exchange.place_order.assert_not_awaited()
+    assert not await ledger(db)
+
+
 @pytest.mark.parametrize("data", [
     {"ask": "0.4201"}, {"ask": "0.4300"}, {"ask": True}, {"ask": "NaN"},
     {"balance": 168}, {"balance": 174}, {"balance": 500.1}, {"balance": True},

@@ -123,7 +123,7 @@ def _mock_clients(market_prices: dict):
     db_mock.update_position_to_live = AsyncMock(return_value=None)
 
     kalshi_mock = empty_market(Mock())
-    kalshi_mock.get_market = AsyncMock(return_value={"market": {"status": "active", **market_prices}})
+    kalshi_mock.get_market = AsyncMock(return_value={"market": {"ticker": "TEST-MARKET", "status": "active", **market_prices}})
     kalshi_mock.place_order = AsyncMock(side_effect=full_reply)
     # Ample balance so the pre-order balance guard passes by default.
     kalshi_mock.get_balance = AsyncMock(return_value={"balance": 1_000_000})

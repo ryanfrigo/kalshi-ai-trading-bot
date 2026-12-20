@@ -7,8 +7,10 @@ former 1,300-line portfolio_optimization.py.
 
 import logging
 import math
+from fractions import Fraction
 import numpy as np
 from datetime import datetime
+from time import time
 from typing import List, Optional, Tuple
 
 from kalshi_toolbox.utils.database import DatabaseManager, Market
@@ -17,9 +19,10 @@ from kalshi_toolbox.clients.xai_client import XAIClient
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.utils.funding import budget_cents, read_funding, valid_fractions
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
-from kalshi_toolbox.utils.market_prices import get_market_prices
+from kalshi_toolbox.utils.entry_receipts import entry_quote
 from kalshi_toolbox.utils.position_sizing import binary_market_payout_odds, kelly_fraction
 
+from kalshi_toolbox.strategies.portfolio.directional_quote import clears_margin, directional_quote
 from kalshi_toolbox.strategies.portfolio.models import DirectionalActivity, MarketOpportunity
 
 
@@ -112,16 +115,18 @@ async def create_market_opportunities_from_markets(
             if not market_data:
                 continue
             
-            # FIXED: Extract from nested 'market' object (same fix as immediate trading)
-            market_info = market_data.get('market', {})
-            # get_market_prices normalizes API v2 (dollars) and legacy (cents).
-            # Never default a missing price: a made-up 50c prices every trade wrong.
-            yes_bid, yes_ask, _no_bid, _no_ask = get_market_prices(market_info)
-            if yes_bid <= 0 or yes_ask <= 0:
-                logger.warning(f"No usable YES quote for {market.market_id}, skipping")
+            quote = entry_quote(market_data, ticker=market.market_id, side="yes")
+            if quote.yes_bid <= 0:
                 continue
-            market_prob = (yes_bid + yes_ask) / 2
-            
+            market_prob = float((Fraction(str(quote.yes_bid)) + Fraction(quote.cents, 100)) / 2)
+            expiry = getattr(market, "expiration_ts", None)
+            if expiry is not None and (type(expiry) not in (int, float) or not math.isfinite(expiry)):
+                continue
+            deadlines = [value for value in (expiry, quote.close) if value is not None]
+            end = min(deadlines) if deadlines else None
+            if end is not None and end <= time():
+                continue
+
             # Skip markets with extreme prices (too risky for portfolio)
             if market_prob < 0.05 or market_prob > 0.95:
                 continue
@@ -142,13 +147,11 @@ async def create_market_opportunities_from_markets(
             volatility = np.sqrt(market_prob * (1 - market_prob))
             max_loss = market_prob if edge > 0 else (1 - market_prob)
             
-            # Time to expiry
-            time_to_expiry = 30.0  # Default 30 days
-            if hasattr(market, 'expiration_ts') and market.expiration_ts:
-                import time
-                time_to_expiry = (market.expiration_ts - time.time()) / 86400
-                time_to_expiry = max(0.1, time_to_expiry)
-            
+            # The prediction may have taken longer than the remaining trading window.
+            time_to_expiry = (end - time()) / 86400 if end is not None else 30.0
+            if time_to_expiry <= 0:
+                continue
+
             # Apply the edge filter
             from kalshi_toolbox.utils.edge_filter import EdgeFilter
             edge_result = EdgeFilter.calculate_edge(predicted_prob, market_prob, confidence)
@@ -229,14 +232,15 @@ async def _evaluate_immediate_trade(
             }
         )
         
-        # Additional criteria for immediate execution - MORE AGGRESSIVE
+        side = "NO" if opportunity.edge < 0 else "YES"
+        midpoint = opportunity.market_probability
         strong_opportunity = (
-            should_trade and
-            edge_result.edge_percentage >= 0.10 and  # DECREASED: 10% edge for immediate execution (was 18%)
-            opportunity.confidence >= 0.60 and       # DECREASED: 60% confidence (was 75%)
-            opportunity.expected_return >= 0.05      # DECREASED: 5% expected return (was 8%)
+            should_trade and edge_result.side == side
+            and clears_margin(opportunity.predicted_probability, side, midpoint)
+            and opportunity.confidence >= 0.60
+            and opportunity.expected_return >= 0.05
         )
-        
+
         if not strong_opportunity:
             return  # Not strong enough for immediate action
         
@@ -335,77 +339,24 @@ async def _evaluate_immediate_trade(
         
         logger.info(f"✅ CASH RESERVES APPROVED: ${position_size:.2f} - {reserves_reason}")
         
-        # NO DOLLAR MINIMUM - we'll ensure at least 1 contract below
-        
-        # Determine side based on edge direction
-        side = "NO" if opportunity.edge < 0 else "YES"  # Negative edge = market overpriced = bet NO
-
         # The positions table can't see a compounder or manual trade, so ask the exchange.
         # YES + NO pays exactly $1: holding both locks in the spread plus two fees.
         if await holds_or_rests_opposite_side(db_manager, kalshi_client, opportunity.market_id, side):
             logger.info(f"⏭️ Skipping {opportunity.market_id} {side} - opposite side already held or resting")
             return
 
-        # 🚨 VALIDATE MARKET IS STILL TRADEABLE before executing
         try:
             market_data = await kalshi_client.get_market(opportunity.market_id)
-            
-            # FIXED: Extract from nested 'market' object in API response
-            market_info = market_data.get('market', {})
-            market_status = market_info.get('status')
-            _yes_bid, yes_ask, _no_bid, no_ask = get_market_prices(market_info)
-            
-            logger.info(f"🔍 Market validation for {opportunity.market_id}: status={market_status}, YES={yes_ask:.4f}, NO={no_ask:.4f}")
-            
-            # FIXED: Kalshi uses 'active' for tradeable markets, not 'open'
-            if market_status not in ['active', 'open']:
-                logger.warning(f"⏭️ Skipping {opportunity.market_id} - Market status: {market_status} (not active/open)")
-                return
-            
-            if not (yes_ask and no_ask and yes_ask > 0 and no_ask > 0):
-                logger.warning(f"⏭️ Skipping {opportunity.market_id} - No valid prices (YES={yes_ask:.4f}, NO={no_ask:.4f})")
-                return
+            quote = directional_quote(
+                market_data, ticker=opportunity.market_id, side=side,
+                yes_forecast=opportunity.predicted_probability, budget_dollars=position_size,
+            )
+        except Exception:
+            logger.info("Skipping immediate entry. Quote or position budget unavailable.")
+            return
+        entry_price = quote.limit_cents / 100
+        shares = quote.quantity
 
-            # Skip collection/series tickers — both sides at $1.00 means it's not
-            # a directly tradeable market (see GitHub issue #42)
-            if yes_ask >= 0.99 and no_ask >= 0.99:
-                logger.warning(f"⏭️ Skipping {opportunity.market_id} - Collection/series ticker (YES={yes_ask:.4f}, NO={no_ask:.4f})")
-                return
-                
-            logger.info(f"✅ Market validation passed for {opportunity.market_id} - Status: {market_status}, proceeding with trade!")
-            
-        except Exception as e:
-            logger.error(f"⏭️ Skipping {opportunity.market_id} - Market validation failed: {e}")
-            import traceback
-            logger.error(f"Full error: {traceback.format_exc()}")
-            return
-        
-        # Price the trade at the LIVE ask execute_position will actually lift, not the
-        # discovery-time snapshot. If the ask moved so far that less than the 10%
-        # immediate-trade edge remains, refuse.
-        if side == "YES":
-            entry_price = yes_ask
-            remaining_edge = opportunity.predicted_probability - yes_ask
-        else:
-            entry_price = no_ask
-            remaining_edge = (1 - opportunity.predicted_probability) - no_ask
-        if remaining_edge < 0.10:
-            logger.info(f"⏭️ Skipping {opportunity.market_id} - live {side} ask {entry_price:.2f} leaves only {remaining_edge:.1%} edge")
-            return
-        shares = int(position_size / entry_price)
-        if shares < 1:
-            # One contract costs more than the position cap allows; never round up past it.
-            logger.info(f"⏭️ Skipping {opportunity.market_id} - position cap ${position_size:.2f} cannot buy 1 {side} contract @ ${entry_price:.2f}")
-            return
-
-        # Verify we can afford the position
-        min_cost = shares * entry_price
-        if min_cost > available_cash:
-            logger.info(f"⏭️ Cannot afford minimum 1 contract: ${min_cost:.2f} > ${available_cash:.2f}")
-            return
-            
-        logger.info(f"📊 Trade details: {shares} {side} shares @ ${entry_price:.2f} = ${min_cost:.2f}")
-        
         # Calculate proper stop-loss levels
         from kalshi_toolbox.utils.stop_loss_calculator import StopLossCalculator
         

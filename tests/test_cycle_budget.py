@@ -104,7 +104,7 @@ def test_a_second_entry_cannot_spend_cash_committed_to_a_preview(db):
         assert c.position.quantity == 7
         assert activity.committed_cents == 287 + 12
         next_opp = make_opp(0.40, 0.60, market_id="NEXT")
-        result = run(system._execute_portfolio_allocations(alloc("NEXT", frac=0.95), [next_opp], entries=activity))
+        result = run(system._execute_portfolio_allocations(alloc("NEXT", frac=0.98), [next_opp], entries=activity))
     assert c.execute.await_count == 1
     assert result["positions_created"] == result["paper_previews"] == 0
     assert activity.committed_cents == 299
@@ -153,3 +153,15 @@ def test_one_cycle_reserves_full_attempt_when_the_reply_is_uncertain(db, monkeyp
         run(_evaluate_immediate_trade(make_opp(0.40, 0.60), db, client, 100, entries=activity))
     c.execute.assert_awaited_once()
     assert activity.committed_cents == 299 and activity.fills == activity.previews == 0
+
+
+def test_process_decimal_precision_cannot_expand_the_available_budget():
+    from decimal import localcontext
+
+    from kalshi_toolbox.utils.funding import Funding, budget_cents, valid_fractions
+
+    with localcontext() as context:
+        context.prec = 1
+        assert budget_cents(0.49) == 49
+        assert not valid_fractions([0.50, 0.501])
+        assert Funding(199, 200).split(0.5, 0.5) == (0.99, 0.99)

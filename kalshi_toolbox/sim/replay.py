@@ -31,7 +31,7 @@ from kalshi_toolbox.agent.toolbelt import place_guarded_order
 from kalshi_toolbox.proposals import parse_proposal as _order_from
 from kalshi_toolbox.proposals import validate_count as _validate_count
 from kalshi_toolbox.risk.risk_governor import RiskGovernor
-from kalshi_toolbox.sim.exchange import SimExchange, parse_ts
+from kalshi_toolbox.sim.exchange import SimExchange, closed_at, parse_ts
 
 MIN_SETTLED_FOR_VERDICT = 30
 
@@ -60,14 +60,6 @@ _OUTCOME_FIELDS = frozenset(
 def _decision_input(row: dict) -> dict:
     """Isolate a rule from exchange state and common fields added by outcome joins."""
     return deepcopy({key: value for key, value in row.items() if key not in _OUTCOME_FIELDS})
-
-
-def _closed(row: Dict[str, Any], now) -> bool:
-    """True if the row's close time has passed. An unreadable close time is not a reason to skip."""
-    try:
-        return parse_ts(row["close"]) <= now
-    except (KeyError, TypeError, ValueError):
-        return False
 
 
 async def replay(
@@ -133,7 +125,7 @@ async def replay(
             for ticker, row in ex.markets.items():      # one row per ticker: the one a fill uses
                 if len(day["bought"]) >= max_orders_per_day:
                     break
-                if ticker in ex.positions or _closed(row, ex.now):
+                if ticker in ex.positions or closed_at(row, ex.now):
                     continue
                 known = outcomes.get(ticker)
                 if known and parse_ts(known["settled_ts"]) <= ex.now:

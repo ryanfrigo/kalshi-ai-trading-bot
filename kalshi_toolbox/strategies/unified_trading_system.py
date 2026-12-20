@@ -12,9 +12,9 @@ from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.config.trading_mode import entry_mode, trading_scope
 from kalshi_toolbox.utils.funding import budget_cents, read_funding, valid_fractions
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
-from kalshi_toolbox.utils.market_prices import get_market_prices
 
 from kalshi_toolbox.strategies.market_making import AdvancedMarketMaker
+from kalshi_toolbox.strategies.portfolio.directional_quote import directional_quote
 from kalshi_toolbox.strategies.portfolio.models import DirectionalActivity
 from kalshi_toolbox.strategies.portfolio.immediate import holds_or_rests_opposite_side
 from kalshi_toolbox.strategies.portfolio_optimization import (
@@ -403,49 +403,19 @@ class UnifiedAdvancedTradingSystem:
                     
                     self.logger.info(f"✅ CASH RESERVES OK FOR ALLOCATION: {market_id}")
                     
-                    # Get current market data
                     market_data = await self.kalshi_client.get_market(market_id)
-                    if not market_data:
-                        self.logger.warning(f"Could not get market data for {market_id}")
-                        continue
-                    
-                    # FIXED: Extract from nested 'market' object
-                    market_info = market_data.get('market', {})
-                    
-                    # Price the intended side at its live ask. get_market_prices handles
-                    # API v2 (dollars) and legacy (cents); a missing quote skips the
-                    # market rather than defaulting to 50c.
-                    _yb, yes_ask, _nb, no_ask = get_market_prices(market_info)
-                    price = yes_ask if intended_side == "YES" else no_ask
-                    if price <= 0:
-                        self.logger.warning(f"No usable {intended_side} ask for {market_id}, skipping")
+                    try:
+                        quote = directional_quote(
+                            market_data, ticker=market_id, side=intended_side,
+                            yes_forecast=opportunity.predicted_probability, budget_dollars=position_value,
+                        )
+                    except ValueError as exc:
+                        self.logger.info(f"Skipping planned entry: {exc}")
                         results['failed_executions'] += 1
                         continue
+                    price = quote.limit_cents / 100
+                    quantity = quote.quantity
 
-                    if market_info.get('status') not in ('active', 'open'):
-                        self.logger.info(f"⏭️ SKIPPING {market_id} - market status {market_info.get('status')}")
-                        results['failed_executions'] += 1
-                        continue
-
-                    # The optimizer's edge came from the mid-price at discovery, but the buy
-                    # lifts the live ask. Never pay the bot's own estimate or more. NaN
-                    # compares false, so it skips too.
-                    own_probability = (
-                        opportunity.predicted_probability if intended_side == "YES"
-                        else 1 - opportunity.predicted_probability
-                    )
-                    if not price < own_probability:
-                        self.logger.info(f"⏭️ SKIPPING {market_id} {intended_side} - ask {price:.2f} is not below own estimate {own_probability:.2f}")
-                        results['failed_executions'] += 1
-                        continue
-
-                    # Calculate quantity
-                    quantity = int(position_value / price)
-                    if quantity < 1:
-                        # One contract costs more than this allotment; never round up past it.
-                        self.logger.info(f"⏭️ SKIPPING {market_id} {intended_side} - allotment ${position_value:.2f} cannot buy 1 contract @ ${price:.2f}")
-                        continue
-                    
                     # Calculate proper stop-loss levels
                     from kalshi_toolbox.utils.stop_loss_calculator import StopLossCalculator
                     

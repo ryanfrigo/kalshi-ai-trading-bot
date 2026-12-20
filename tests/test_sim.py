@@ -617,6 +617,20 @@ async def test_duplicate_rows_for_a_ticker_show_decide_the_row_that_fills():
     assert asks == [0.80] and result.entries == []
 
 
+async def test_historical_entries_use_the_snapshot_clock():
+    before = datetime(2001, 1, 1, 12, tzinfo=timezone.utc)
+    close = before + timedelta(minutes=1)
+    historical = row(ts=before.isoformat(), close=close.isoformat())
+    result = await replay([(before, [historical])], buy_yes, {})
+    assert [e["ticker"] for e in result.entries] == ["M-1"]
+    ex = SimExchange()
+    ex.load_day(close, [historical])
+    assert (await ex.get_market("M-1"))["market"]["status"] == "closed"
+    with pytest.raises(KalshiAPIError):
+        await ex.place_order(ticker="M-1", side="yes", action="buy", count=1, yes_price=40)
+    assert not ex.positions and ex.cash_cents == 100_000
+
+
 async def test_a_row_whose_close_time_has_passed_is_not_bought():
     stale = {**row(), "close": (T0 - timedelta(hours=1)).isoformat()}
     unreadable = {**row("M-2"), "close": ""}

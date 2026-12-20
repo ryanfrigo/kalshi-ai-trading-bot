@@ -27,6 +27,17 @@ def parse_ts(value) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+def closed_at(row: Dict[str, Any], now: datetime) -> bool:
+    """Use replay time. Legacy snapshots sometimes omit the close column."""
+    close = row.get("close")
+    if close is None or close == "":
+        return False
+    try:
+        return parse_ts(close) <= now
+    except (TypeError, ValueError, OverflowError):
+        return True
+
+
 def _cents(price: Optional[float]) -> Optional[int]:
     """A price in dollars as whole cents, or None unless it is strictly between 0 and 1."""
     if price is None:
@@ -114,9 +125,11 @@ class SimExchange:
         row = self.markets.get(ticker)
         if row is None:
             raise KalshiAPIError(f"sim: market {ticker} is not in the current snapshot", status_code=404)
+        # The strategy sees the original close in its snapshot. The guard
+        # needs status at this step, independent of the computer's wall clock.
         return {"market": {
-            "ticker": ticker, "status": "active", "category": row.get("cat", ""),
-            "close_time": row.get("close", ""),
+            "ticker": ticker, "status": "closed" if closed_at(row, self.now) else "active",
+            "category": row.get("cat", ""),
             **{f"{k}_dollars": float(row.get(k) or 0) for k in ("yes_bid", "yes_ask", "no_bid", "no_ask")},
         }}
 
@@ -150,6 +163,8 @@ class SimExchange:
         row = self.markets.get(ticker)
         if row is None:
             raise KalshiAPIError(f"sim: market {ticker} is not in the current snapshot", status_code=404)
+        if closed_at(row, self.now):
+            raise KalshiAPIError("sim: market closed at this step", status_code=400)
         limit = yes_price if side == "yes" else no_price
         filled = self._buy(ticker, row, side, int(count), type_, limit) if action == "buy" \
             else self._sell(ticker, row, side, int(count), type_, limit)

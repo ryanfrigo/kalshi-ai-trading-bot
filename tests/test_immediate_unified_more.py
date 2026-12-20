@@ -56,7 +56,7 @@ def allocate(db, kalshi, opp, directional=100.0, frac=0.10):
 def test_immediate_buys_when_flat_and_no_orders_rest(db):
     with Captured() as cap:
         immediate(db, FakeKalshi(legacy_market(40, 60)))
-    assert (cap.position.side, cap.position.quantity) == ("YES", 73)
+    assert (cap.position.side, cap.position.quantity) == ("YES", 70)
 
 
 def test_immediate_refuses_yes_while_exchange_holds_no(db):
@@ -149,16 +149,16 @@ def test_allocation_refuses_no_at_or_above_own_estimate(db):
     assert result["failed_executions"] == 1
 
 
-def test_allocation_buys_no_below_own_estimate(db):
+def test_allocation_refuses_no_only_five_points_below_forecast(db):
     with Captured() as cap:
-        allocate(db, FakeKalshi(v2_market(0.20, 0.30, 0.60, 0.65)), make_opp(0.60, 0.30))
-    assert (cap.position.side, cap.position.entry_price) == ("NO", 0.65)
+        allocate(db, FakeKalshi(v2_market(0.35, 0.40, 0.60, 0.65)), make_opp(0.60, 0.30))
+    cap.execute.assert_not_awaited()
 
 
-def test_allocation_buys_yes_one_cent_below_own_estimate(db):
+def test_allocation_refuses_yes_one_cent_below_own_estimate(db):
     with Captured() as cap:
         allocate(db, FakeKalshi(v2_market(0.40, 0.59, 0.41, 0.60)), make_opp(0.40, 0.60))
-    assert (cap.position.side, cap.position.entry_price) == ("YES", 0.59)
+    cap.execute.assert_not_awaited()
 
 
 def test_allocation_refuses_a_nan_estimate(db):
@@ -184,8 +184,8 @@ def test_allocation_trades_an_open_market(db, status, monkeypatch):
     client = FakeKalshi(v2_market(0.40, 0.41, 0.59, 0.60, status=status))
     result = allocate(db, client, make_opp(0.40, 0.60))
     assert result["successful_executions"] == 1
-    assert result["total_capital_used"] == pytest.approx(24 * 0.41)
-    assert client.orders[0]["count"] == 24
+    assert result["total_capital_used"] == pytest.approx(23 * 0.41)
+    assert client.orders[0]["count"] == 23
 
 
 # ------------------------------------------------- allocation path: the rest
@@ -202,7 +202,7 @@ def test_allocation_shrinks_to_the_first_size_the_limits_allow(db):
     limits = AsyncMock(side_effect=[(False, "big"), (False, "big"), (True, "ok")])
     with Captured() as cap, patch("kalshi_toolbox.utils.position_limits.check_can_add_position", limits):
         allocate(db, kalshi, make_opp(0.40, 0.70))
-    assert cap.position.quantity == 12  # $10 * 0.6 / $0.50
+    assert cap.position.quantity == 11  # $6 including fees at 50c
     assert limits.await_args_list[2].args[0] == pytest.approx(6.0)
 
 
@@ -285,7 +285,7 @@ def test_immediate_ignores_the_value_of_other_positions(db):
                          balance_cents=100_000, portfolio_cents=100_000)
     with Captured() as cap:
         immediate(db, kalshi)
-    assert cap.position.quantity == 73  # 3% of $1,000 at $0.41
+    assert cap.position.quantity == 70  # 3% of $1,000 covers 70 at $0.41 plus fees
 
 
 def test_junk_exposure_row_stops_immediate_sizing(db):
@@ -307,7 +307,7 @@ def test_immediate_shrinks_to_the_first_size_the_limits_allow(db):
     limits = AsyncMock(side_effect=[(False, "big"), (True, "ok")])
     with Captured() as cap, patch("kalshi_toolbox.utils.position_limits.check_can_add_position", limits):
         immediate(db, FakeKalshi(legacy_market(40, 60)))
-    assert cap.position.quantity == 58  # $30 * 0.8 / $0.41
+    assert cap.position.quantity == 56  # $24 including fees at 41c
 
 
 @pytest.mark.parametrize("count", [50, 1])
@@ -446,7 +446,7 @@ def discover(markets, kalshi, prediction=(0.70, 0.9), db_manager=None, capital=1
 
 
 def test_discovery_keeps_the_ten_largest_markets():
-    kalshi = MagicMock(get_market=AsyncMock(return_value=v2_market(0.39, 0.41, 0.59, 0.61)))
+    kalshi = FakeKalshi(v2_market(0.39, 0.41, 0.59, 0.61))
     markets = [mkt(f"M{i}", volume=i) for i in range(12)]
     opps, _ = discover(markets, kalshi)
     assert sorted(o.market_id for o in opps) == sorted(f"M{i}" for i in range(2, 12))
@@ -490,13 +490,36 @@ def test_discovery_no_opportunity_keeps_negative_edge():
     assert o.time_to_expiry == 30.0  # no expiry on the market
 
 
-def test_discovery_floors_a_past_expiry():
-    opps, _ = discover([mkt(expiration_ts=1)], FakeKalshi(v2_market(0.39, 0.41, 0.59, 0.61)))
-    assert opps[0].time_to_expiry == 0.1
+@pytest.mark.parametrize("expiry", [0, 1, float("nan"), float("inf"), "soon", True])
+def test_discovery_rejects_past_or_invalid_expiry_before_paying_for_a_forecast(expiry):
+    opps, fast = discover([mkt(expiration_ts=expiry)], FakeKalshi(v2_market(0.39, 0.41, 0.59, 0.61)))
+    assert opps == []
+    fast.assert_not_awaited()
+
+
+@pytest.mark.parametrize("changes", [
+    {"ticker": "OTHER"}, {"status": "closed"}, {"close_time": "2001-01-01T00:00:00Z"},
+    {"close_time": "2099-01-01T00:00:00"}, {"yes_ask": 39}, {"yes_bid_dollars": 0.50},
+])
+def test_discovery_rejects_unusable_books_before_paying_for_a_forecast(changes):
+    reply = v2_market(0.39, 0.41, 0.59, 0.61)
+    reply["market"].update(changes)
+    opps, fast = discover([mkt()], FakeKalshi(reply))
+    assert opps == []
+    fast.assert_not_awaited()
+
+
+def test_discovery_rechecks_the_clock_after_the_model_returns():
+    client = FakeKalshi(v2_market(0.39, 0.41, 0.59, 0.61))
+    with patch(f"{IMM}.time", create=True, side_effect=[100, 200]):
+        opps, fast = discover([mkt(expiration_ts=200)], client)
+    assert opps == []
+    fast.assert_awaited_once()
 
 
 def test_discovery_error_on_one_market_does_not_stop_the_next():
     good = v2_market(0.39, 0.41, 0.59, 0.61)
+    good["market"]["ticker"] = "GOOD"
     kalshi = MagicMock(get_market=AsyncMock(side_effect=[RuntimeError("503"), good]))
     opps, _ = discover([mkt("BAD"), mkt("GOOD")], kalshi)
     assert [o.market_id for o in opps] == ["GOOD"]

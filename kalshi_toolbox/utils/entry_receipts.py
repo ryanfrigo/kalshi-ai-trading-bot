@@ -4,10 +4,11 @@ https://docs.kalshi.com/api-reference/orders/create-order-v2
 """
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from decimal import Context, Decimal, localcontext
 import re
 
-from kalshi_toolbox.utils.market_evidence import exit_bids
+from kalshi_toolbox.utils.market_evidence import exit_bids, market_for_ticker
 
 
 @dataclass(frozen=True)
@@ -115,17 +116,36 @@ def direct_receipt(
     )
 
 
+@dataclass(frozen=True)
+class EntryQuote:
+    cents: int  # The ask for the requested side
+    available: int | None  # Whole contracts, when displayed
+    yes_bid: float
+    close: float | None  # Unix seconds
+
+
 def entry_ask(data: object, *, ticker: str, side: str, count: int) -> int:
-    """Read a whole-cent ask without rounding, combining quote formats or changing sides."""
-    if not isinstance(data, dict) or not isinstance(market := data.get("market"), dict):
-        raise ValueError("Missing market")
-    if (
-        any("error" in row or "errors" in row for row in (market, data))
-        or market.get("status") not in ("active", "open")
-        or market.get("ticker", ticker) != ticker
-        or side not in ("yes", "no")
-    ):
-        raise ValueError("Inactive or mismatched market")
+    """Check that the requested whole contracts fit any displayed size."""
+    quote = entry_quote(data, ticker=ticker, side=side)
+    if type(count) is not int or count < 0 or (quote.available is not None and quote.available < count):
+        raise ValueError("Invalid order count or insufficient displayed size")
+    return quote.cents
+
+
+def entry_quote(data: object, *, ticker: str, side: str) -> EntryQuote:
+    """Return the whole-cent ask and displayed whole contracts, if supplied."""
+    market = market_for_ticker(data, ticker)
+    if market["status"] not in ("active", "open") or side not in ("yes", "no"):
+        raise ValueError("Inactive market or invalid side")
+    close = None
+    if "close_time" in market:
+        value = market["close_time"]
+        if not isinstance(value, str) or "T" not in value:
+            raise ValueError("Invalid close time")
+        deadline = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if deadline.tzinfo is None or deadline <= datetime.now(timezone.utc):
+            raise ValueError("Unzoned or elapsed close time")
+        close = deadline.timestamp()
     modern = any(key in market for key in ("yes_ask_dollars", "no_ask_dollars"))
     asks = {}
     for leg in ("yes", "no"):
@@ -151,6 +171,5 @@ def entry_ask(data: object, *, ticker: str, side: str, count: int) -> int:
     if sum(asks.values()) < 100 or yes_bid > asks["yes"] / 100 or no_bid > asks["no"] / 100:
         raise ValueError("Crossed market")
     size = side + "_ask_size_fp"
-    if size in market and _amount(market[size], count=True) < count:
-        raise ValueError("Insufficient displayed size")
-    return asks[side]
+    available = int(_amount(market[size], count=True)) if size in market else None
+    return EntryQuote(asks[side], available, yes_bid, close)

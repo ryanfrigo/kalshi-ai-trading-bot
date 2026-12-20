@@ -11,8 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from kalshi_toolbox.sim.exchange import parse_ts
-from kalshi_toolbox.sim.replay import _closed, _decision_input, _order_from, format_report, replay, summarize
+from kalshi_toolbox.sim.exchange import closed_at, parse_ts
+from kalshi_toolbox.sim.replay import _decision_input, _order_from, format_report, replay, summarize
 from kalshi_toolbox.sim.synthetic import demo_days, demo_decide
 
 MAX_OUTCOME_PASSES = 6
@@ -116,7 +116,7 @@ def _prepare(snapshots, rules) -> _Prepared:
             daily[row["ticker"]] = row if row.get("ts") else {**row, "ts": now.isoformat()}
         kept = []
         for ticker, row in daily.items():
-            if not _closed(row, now):
+            if not closed_at(row, now):
                 prepared.calls += 1
                 for decide, signals in zip(rules, prepared.orders):
                     signal = decide(_decision_input(row))

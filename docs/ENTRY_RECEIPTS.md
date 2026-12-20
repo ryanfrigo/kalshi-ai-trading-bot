@@ -135,6 +135,32 @@ The [balance snapshot](https://docs.kalshi.com/api-reference/portfolio/get-balan
 
 The recorded strategy limit and available cash both constrain immediate buys. The default opportunity helper has no immediate budget. To evaluate without making an entry attempt, omit the database argument.
 
+### Recheck a planned entry at the ask
+
+The example bot now requires the same **10 percentage points before fees** at the executable ask for immediate and planned entries. Previously the planned path accepted any positive difference. This change applies to the directional example only. The agent's optional net margin and a custom strategy's own admission rules remain separate.
+
+Try a fixed forecast in an installed checkout. This call only reads the supplied fictional quote.
+
+```python
+from kalshi_toolbox.strategies.portfolio.directional_quote import directional_quote
+
+book = {"market": {
+    "ticker": "DEMO", "status": "active",
+    "yes_bid_dollars": "0.4000", "no_bid_dollars": "0.5000",
+    "yes_ask_dollars": "0.5000", "no_ask_dollars": "0.6000",
+    "yes_ask_size_fp": "60.00",
+}}
+quote = directional_quote(book, ticker="DEMO", side="YES",
+                          yes_forecast=0.60, budget_dollars=30)
+assert (quote.quantity, quote.limit_cents, quote.estimated_debit_cents) == (57, 50, 2950)
+```
+
+At 50¢ the $30 ceiling buys 57 contracts for $28.50 plus an estimated $1.00. The next contract would take the estimate to $30.02. A NO ask at 59¢ against a YES forecast of 41% leaves exactly zero gross margin. Change the side to NO and set the YES forecast to 30% to try the 60¢ NO ask.
+
+The helper raises `ValueError` on a rejected quote. It uses the [general taker formula](https://kalshi.com/docs/kalshi-fee-schedule.pdf) with multiplier 1 and budgets the total up to whole cents. Series exceptions, rounding across partial fills and model costs need separate analysis. It checks the [market response](https://docs.kalshi.com/api-reference/market/get-market) for a matching ticker, open status, consistent whole-cent asks and any reported size or closing time. An omitted size gives no assurance of liquidity. Missing closing times, stale quotes and simultaneous changes still need independent checks. Discovery skips known expired markets before paying for a forecast and checks the deadline again when the forecast returns.
+
+**Historical replay.** The in-memory exchange derives the market status at the snapshot time. Read the original `close` from the strategy input. The simulated `get_market` response no longer repeats it as a wall-clock deadline. A missing or empty close in a legacy snapshot still means unknown. A malformed nonempty value blocks that row.
+
 Immediate and planned entries share one in-memory budget per cycle. The bot reserves the proposed size at its limit plus the general taker fee estimate before submission. A failed paper save releases that estimate. A live attempt keeps it for the rest of the cycle, including a partial fill or an unclear reply. A plan that no longer fits is skipped.
 
 This is a per-cycle check. It cannot distinguish manual cash, enforce a dedicated allocation across restarts, cover simultaneous workers or guarantee the applicable fee schedule. A separately enforced account boundary and reconciliation are still required for shared-account operation.

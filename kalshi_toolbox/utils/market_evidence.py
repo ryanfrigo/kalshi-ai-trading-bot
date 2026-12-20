@@ -17,7 +17,8 @@ def market_for_ticker(reply: object, ticker: str) -> dict:
     if (not isinstance(ticker, str) or not ticker or market.get("ticker") != ticker
             or not isinstance(market.get("status"), str)):
         raise ValueError("Unmatched market")
-    for field in ("ticker", "status", "result", "settlement_value_dollars",
+    for field in ("ticker", "status", "result", "close_time", "settlement_value_dollars",
+                  "yes_ask_size_fp", "no_ask_size_fp",
                   "yes_bid_dollars", "no_bid_dollars", "yes_bid", "no_bid",
                   "yes_ask_dollars", "no_ask_dollars", "yes_ask", "no_ask"):
         if field in reply and (field not in market or reply[field] != market[field]):

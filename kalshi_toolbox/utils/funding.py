@@ -4,7 +4,6 @@ https://docs.kalshi.com/api-reference/portfolio/get-balance
 """
 
 from dataclasses import dataclass
-from decimal import Decimal
 from fractions import Fraction
 import math
 import re
@@ -40,13 +39,13 @@ def valid_fractions(values) -> bool:
     """Validate before splitting, without silently scaling oversized allocations."""
     parts = tuple(values)
     return (all(not isinstance(v, bool) and isinstance(v, (int, float)) and 0 <= v <= 1 for v in parts)
-            and sum(Decimal(str(v)) for v in parts) <= 1)
+            and sum(Fraction(str(v)) for v in parts) <= 1)
 
 
 def budget_cents(dollars: float) -> int:
     if type(dollars) not in (int, float) or not 0 < dollars < 2**53 / 100:
         return 0
-    return int(Decimal(str(dollars)) * 100)
+    return int(Fraction(str(dollars)) * 100)
 
 
 def _unit_cost(price: int) -> int:
@@ -81,7 +80,7 @@ class Funding:
         """Divide only available cents. The caller may leave cash unassigned."""
         if not valid_fractions(fractions):
             raise ValueError("Invalid allocation")
-        return tuple(int(self.cash * Decimal(str(v))) / 100 for v in fractions)
+        return tuple(int(self.cash * Fraction(str(v))) / 100 for v in fractions)
 
 
 def funding_from_balance(account: dict) -> Funding:

@@ -55,6 +55,13 @@ def legacy_market(yes_cents, no_cents, status="active"):
                        "no_bid": no_cents - 1, "no_ask": no_cents + 1}}
 
 
+def quoted_market(data, ticker):
+    """Normal exchange replies identify their ticker. Preserve explicit mismatches."""
+    if isinstance(data, dict) and isinstance(data.get("market"), dict):
+        return {**data, "market": {"ticker": ticker, **data["market"]}}
+    return data
+
+
 class FakeKalshi:
     def __init__(self, market, balance_cents=100_000, portfolio_cents=0):
         self.market = market
@@ -63,7 +70,7 @@ class FakeKalshi:
         self.orders = []
 
     async def get_market(self, ticker):
-        return self.market
+        return quoted_market(self.market, ticker)
 
     async def get_balance(self):
         return {"balance": self.balance_cents, "portfolio_value": self.portfolio_cents}
@@ -236,8 +243,8 @@ def test_immediate_yes_edge_buys_yes_at_yes_price(db):
     p = cap.position
     assert p.side == "YES"
     assert p.entry_price == pytest.approx(0.41)  # live YES ask, not the 40c snapshot
-    # $1000 book, 3% cap = $30 -> int(30 / 0.41) = 73 contracts
-    assert p.quantity == 73
+    # 70 contracts cost $28.70 plus $1.19 estimated fees. 71 would exceed $30.
+    assert p.quantity == 70
 
 
 def test_immediate_no_edge_buys_no_at_one_minus_p(db):
@@ -280,7 +287,7 @@ def test_immediate_entry_price_is_live_ask(db):
         run(_evaluate_immediate_trade(make_opp(0.70, 0.40), db, kalshi, 1000))
     p = cap.position
     assert (p.side, p.entry_price) == ("NO", pytest.approx(0.45))
-    assert p.quantity == 66  # int($30 / 0.45), was 100 at the 30c snapshot
+    assert p.quantity == 64  # 64 at 45c plus estimated fees fit $30
     assert p.quantity * p.entry_price <= 30.0
 
 
@@ -517,14 +524,14 @@ def test_allocation_no_side_uses_v2_no_ask_exact_quantity(db):
     with Captured() as cap:
         run(s._execute_portfolio_allocations(alloc(), [make_opp(0.90, 0.70)]))
     assert (cap.position.side, cap.position.entry_price) == ("NO", pytest.approx(0.10))
-    assert cap.position.quantity == 100
+    assert cap.position.quantity == 94  # $9.40 plus $0.60 estimated fees
 
 
 def test_allocation_yes_side_v2_exact_quantity(db):
-    s = make_system(db, FakeKalshi(v2_market(0.88, 0.90, 0.08, 0.10)))
+    s = make_system(db, FakeKalshi(v2_market(0.83, 0.85, 0.15, 0.17)))
     with Captured() as cap:
         run(s._execute_portfolio_allocations(alloc(), [make_opp(0.60, 0.95)]))
-    assert cap.position.quantity == 11 and cap.position.quantity * 0.90 <= 10.0
+    assert cap.position.quantity == 11 and cap.position.quantity * 0.85 + 0.10 <= 10.0
 
 
 def test_allocation_no_side_priced_at_no_price(db):
@@ -534,7 +541,7 @@ def test_allocation_no_side_priced_at_no_price(db):
         res = run(s._execute_portfolio_allocations(alloc(), [make_opp(0.70, 0.50)]))
     p = cap.position
     assert (p.side, p.entry_price) == ("NO", pytest.approx(0.31))  # live NO ask
-    assert p.quantity == 32  # int($10 / 0.31)
+    assert p.quantity == 30  # 31 contracts plus estimated fees exceed $10
     assert res["paper_previews"] == 1 and res["successful_executions"] == 0
     assert res["positions_created"] == 0 and res["total_capital_used"] == 0
 
@@ -545,7 +552,7 @@ def test_allocation_yes_side_priced_at_yes_price(db):
     with Captured() as cap:
         run(s._execute_portfolio_allocations(alloc(), [make_opp(0.40, 0.60)]))
     assert (cap.position.side, cap.position.entry_price) == ("YES", pytest.approx(0.41))  # live YES ask
-    assert cap.position.quantity == 24
+    assert cap.position.quantity == 23
 
 
 def test_allocation_no_side_uses_v2_no_ask(db):
@@ -558,12 +565,12 @@ def test_allocation_no_side_uses_v2_no_ask(db):
 
 
 def test_allocation_yes_side_v2_does_not_overspend(db):
-    kalshi = FakeKalshi(v2_market(0.88, 0.90, 0.08, 0.10))
+    kalshi = FakeKalshi(v2_market(0.83, 0.85, 0.15, 0.17))
     s = make_system(db, kalshi)
     with Captured() as cap:
         run(s._execute_portfolio_allocations(alloc(), [make_opp(0.60, 0.95)]))
     p = cap.position
-    assert p.quantity * 0.90 <= 10.0 * 1.05
+    assert p.quantity * 0.85 + 0.10 <= 10.0
 
 
 def test_allocation_same_side_dedupe(db):
@@ -578,14 +585,14 @@ def test_allocation_same_side_dedupe(db):
 def test_allocation_blocks_opposite_side_in_db(db):
     run(db.add_position(Position(market_id="MKT-1", side="YES", entry_price=0.70,
                                  quantity=5, timestamp=datetime.now())))
-    s = make_system(db, FakeKalshi(legacy_market(70, 33)))
+    s = make_system(db, FakeKalshi(legacy_market(67, 33)))
     with Captured() as cap:
         run(s._execute_portfolio_allocations(alloc(), [make_opp(0.70, 0.50)]))
     cap.execute.assert_not_awaited()
 
 
 def test_allocation_blocks_opposite_side_held_on_exchange(db):
-    kalshi = FakeKalshi(legacy_market(70, 33))
+    kalshi = FakeKalshi(legacy_market(67, 33))
     kalshi.held = {"yes": 4.0}
     s = make_system(db, kalshi)
     with Captured() as cap:
@@ -599,7 +606,7 @@ def test_allocation_blocks_opposite_side_held_on_exchange(db):
     {"ticker": "MKT-1", "mystery": 1},  # unreadable -> fail closed
 ])
 def test_allocation_blocks_opposite_side_resting(db, resting):
-    kalshi = FakeKalshi(legacy_market(70, 33))
+    kalshi = FakeKalshi(legacy_market(67, 33))
     kalshi.resting = [resting]
     s = make_system(db, kalshi)
     with Captured() as cap:
@@ -608,7 +615,7 @@ def test_allocation_blocks_opposite_side_resting(db, resting):
 
 
 def test_allocation_allows_resting_order_on_same_side(db):
-    kalshi = FakeKalshi(legacy_market(70, 33))
+    kalshi = FakeKalshi(legacy_market(67, 33))
     kalshi.resting = [{"ticker": "MKT-1", "outcome_side": "no", "remaining_count_fp": "3.00"}]
     s = make_system(db, kalshi)
     with Captured() as cap:
@@ -617,7 +624,7 @@ def test_allocation_allows_resting_order_on_same_side(db):
 
 
 def test_allocation_fails_closed_when_resting_read_fails(db):
-    kalshi = FakeKalshi(legacy_market(70, 33))
+    kalshi = FakeKalshi(legacy_market(67, 33))
     kalshi.get_orders = AsyncMock(side_effect=RuntimeError("503"))
     s = make_system(db, kalshi)
     with Captured() as cap:
@@ -633,7 +640,7 @@ def test_allocation_fails_closed_when_resting_read_fails(db):
     {"position_rows": [{"ticker": "MKT-1", "position_fp": "inf"}]},
 ])
 def test_allocation_blocked_when_positions_read_is_unreliable(db, kw):
-    kalshi = FakeKalshi(legacy_market(70, 33))
+    kalshi = FakeKalshi(legacy_market(67, 33))
     for k, v in kw.items():
         setattr(kalshi, k, v)
     s = make_system(db, kalshi)
@@ -643,7 +650,7 @@ def test_allocation_blocked_when_positions_read_is_unreliable(db, kw):
 
 
 def test_allocation_flat_positions_read_is_not_held(db):
-    kalshi = FakeKalshi(legacy_market(70, 33))
+    kalshi = FakeKalshi(legacy_market(67, 33))
     kalshi.position_rows = []
     s = make_system(db, kalshi)
     with Captured() as cap:
@@ -652,7 +659,7 @@ def test_allocation_flat_positions_read_is_not_held(db):
 
 
 def test_allocation_blocked_when_resting_page_is_full(db):
-    kalshi = FakeKalshi(legacy_market(70, 33))
+    kalshi = FakeKalshi(legacy_market(67, 33))
     kalshi.resting = [{"ticker": "OTHER", "outcome_side": "no", "remaining_count_fp": "1.00"}] * 100
     orig = kalshi.get_orders
 
@@ -1034,7 +1041,7 @@ class PerTickerKalshi(FakeKalshi):
         self.markets = markets
 
     async def get_market(self, ticker):
-        return self.markets[ticker]
+        return quoted_market(self.markets[ticker], ticker)
 
 
 def test_immediate_nan_ask_places_nothing_and_does_not_raise(db):
@@ -1045,12 +1052,11 @@ def test_immediate_nan_ask_places_nothing_and_does_not_raise(db):
     assert kalshi.orders == []
 
 
-def test_immediate_nan_prices_from_price_reader_place_nothing_and_stop_calc_rejects_nan(db):
-    """NaN prices from the reader place nothing; the stop calc itself also rejects NaN."""
+def test_immediate_broken_quote_places_nothing_and_stop_calc_rejects_nan(db):
     kalshi = FakeKalshi(legacy_market(40, 60))
+    kalshi.market["market"]["yes_ask"] = NAN
     real = __import__("kalshi_toolbox.utils.stop_loss_calculator", fromlist=["x"]).StopLossCalculator
-    with Captured() as cap, patch("kalshi_toolbox.strategies.portfolio.immediate.get_market_prices",
-                                  return_value=(NAN, NAN, NAN, NAN)):
+    with Captured() as cap:
         run(_evaluate_immediate_trade(make_opp(0.40, 0.60), db, kalshi, 1000))
     cap.execute.assert_not_awaited()
     with pytest.raises(ValueError):
