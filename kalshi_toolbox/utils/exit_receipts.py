@@ -138,11 +138,32 @@ def stored_total(value: str) -> Decimal:
     return Decimal(value)
 
 
+def _storage_text(value: Decimal) -> str:
+    """Bound fixed-point conversion before expanding an exponent to text."""
+    if (
+        type(value) is not Decimal
+        or not value.is_finite()
+        or value.adjusted() >= 18
+        or int(value.as_tuple().exponent) < -8
+    ):
+        raise ValueError("invalid sale amount")
+    return format(value, "f")
+
+
 @exact_amounts()
 def validate_delta(
     position, saved: dict, intent: ExitIntent, receipt: ExitReceipt
 ) -> tuple[Decimal, Decimal]:
     """Compare all old and new terms again under the writer lock."""
+    # The transaction must leave a receipt the restart checks can read.
+    # Validate the actual text written to SQLite, including zero amounts.
+    fixed_count(_storage_text(receipt.filled))
+    fixed_count(_storage_text(receipt.remaining))
+    stored_total(_storage_text(receipt.proceeds))
+    if receipt.fees is not None:
+        stored_total(_storage_text(receipt.fees))
+        if not receipt.filled:
+            raise ValueError("fee without a sale")
     requested = contracts(intent.requested)
     prior = fixed_count(saved["filled"])
     gross = stored_total(saved["proceeds"])
@@ -213,7 +234,6 @@ def validate_delta(
         or proceeds < delta * intent.limit_cents / 100
         or (delta and proceeds >= delta)
         or (not delta and proceeds)
-        or (receipt.fees is not None and receipt.fees < 0)
     ):
         raise ValueError("unverified sale")
     if saved["fees"] is not None:

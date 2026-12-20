@@ -1,4 +1,5 @@
 """One interrupted order can consume the shared budget for another market."""
+
 import asyncio
 import sqlite3
 from dataclasses import replace
@@ -276,3 +277,66 @@ async def test_confirmed_fill_without_fee_changes_inventory_and_requires_review(
     assert rows(ledger, "SELECT live,quantity,entry_price FROM positions") == [(1, 0.01, 0.519999)]
     assert rows(ledger, "SELECT average_fee FROM entry_receipts") == [(None,)]
     assert check_database(Path(ledger.db_path)) == ["entries"]
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {"filled": Decimal("1.250")},
+        {"remaining": Decimal("-0")},
+        {"remaining": Decimal("0.000")},
+        {"proceeds": Decimal("0.650000001")},
+        {"fees": Decimal("0.000000001")},
+        {"fees": Decimal("1000000000000000000")},
+        {"fees": Decimal("1E-1000000")},
+        {"fees": Decimal("1E+1000000")},
+        {"fees": Decimal("-0.00")},
+        {"fees": Decimal("Infinity")},
+        {"fees": Decimal("NaN")},
+        {"fees": 0.01},
+        {"filled": Decimal(0), "proceeds": Decimal(0), "fees": Decimal(0)},
+        {"filled": Decimal(0), "proceeds": Decimal(0), "fees": Decimal("0.01")},
+    ],
+)
+async def test_unreadable_sale_cannot_release_the_hold_or_shrink_inventory(ledger, edit):
+    first = await add(ledger, "FIRST", live=True)
+    assert await claim(ledger, first)
+    request = intent(first)
+    pending = request.pending(first)
+    good = ExitReceipt(
+        "terminal", "sale", Decimal("1.25"), Decimal(0), Decimal("0.65"), Decimal("0.01"), True
+    )
+    with pytest.raises(ValueError):
+        await ledger.finish_exit(pending, request, replace(good, **edit))
+
+    reopened = DatabaseManager(ledger.db_path)
+    await reopened.initialize()
+    assert rows(reopened, "SELECT quantity,exit_order_id FROM positions") == [
+        (4, "coid:sell-FIRST")
+    ]
+    assert rows(reopened, "SELECT state,order_id,fees FROM exit_receipts") == [
+        ("pending", None, None)
+    ]
+    assert not await reopened.get_all_trade_logs()
+    assert not await claim(reopened, await add(reopened, "SECOND", live=False))
+    assert await reopened.finish_exit(pending, request, good)
+    assert len(await reopened.get_all_trade_logs()) == 1
+    assert check_database(Path(reopened.db_path)) == []
+
+
+@pytest.mark.parametrize("fee", [None, Decimal("0.00000001"), Decimal("0.00000000")])
+async def test_sale_accepts_eight_decimal_totals_and_preserves_an_unknown_fee(ledger, fee):
+    first = await add(ledger, "FIRST", live=True)
+    assert await claim(ledger, first)
+    request = intent(first)
+    receipt = ExitReceipt(
+        "terminal", "sale", Decimal("0.01"), Decimal("0.00"), Decimal("0.00520001"), fee, True
+    )
+    assert await ledger.finish_exit(request.pending(first), request, receipt)
+    reopened = DatabaseManager(ledger.db_path)
+    await reopened.initialize()
+    assert rows(reopened, "SELECT quantity,exit_order_id FROM positions") == [(3.99, None)]
+    assert rows(reopened, "SELECT proceeds,fees FROM exit_receipts") == [
+        ("0.00520001", format(fee, "f") if fee is not None else None)
+    ]
+    assert check_database(Path(reopened.db_path)) == (["exits"] if fee is None else [])
