@@ -753,6 +753,18 @@ def test_stop_observed_in_the_client_ends_the_batch_even_if_flag_is_gone(error, 
     assert "private reason" not in capsys.readouterr().out + caplog.text
 
 
+def test_recovered_order_is_not_a_new_resting_confirmation():
+    class Recovered(Exchange):
+        async def place_order(self, **kw):
+            self.attempts.append(kw)
+            return {"order": {"order_id": "o", "recovered_by_client_order_id": True}}
+
+    client = Recovered()
+    result = _place(client, [_opp("KXA"), _opp("KXB")])
+    assert len(client.attempts) == 1 and result["errors"] == 2
+    assert result["placed"] == result["filled"] == 0
+
+
 def test_governor_cap_boundary_one_contract_costing_exactly_the_cap_is_posted(tmp_path, monkeypatch):
     # equity 890c -> cap $0.89 -> one 89c contract costs exactly the cap; cost > cap is the block
     client, _ = _stack(tmp_path, monkeypatch, cash=890, pv=0)

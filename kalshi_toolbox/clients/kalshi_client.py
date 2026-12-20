@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.config.trading_mode import run_blocks_write
+from kalshi_toolbox.utils.order_lookup import check_create_identity, check_request_id, recover_recent_order
 from kalshi_toolbox.utils.strict_json import loads as strict_loads
 from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin
 
@@ -40,7 +41,7 @@ class KalshiAPIError(Exception):
 
 
 class KalshiOrderNotSent(KalshiAPIError):
-    """A local risk check refused the order before transport was invoked."""
+    """A local check refused the order before transport was invoked."""
 
 
 class KalshiOrderOutcomeUnknown(KalshiAPIError):
@@ -251,13 +252,26 @@ class KalshiClient(TradingLoggerMixin):
             params: Query parameters
             json_data: JSON request body
             require_auth: Whether authentication is required
-            ambiguous_order_create: Set only by place_order. The request creates
-                an order carrying json_data["client_order_id"]; after an unclear
-                failure it is looked up by that id, never resent.
+            ambiguous_order_create: Force the same protection as the V2 order
+                endpoint. An unclear outcome triggers a lookup, never a resend.
         
         Returns:
             API response data
         """
+        order_create = ambiguous_order_create or (
+            method.upper() == "POST" and endpoint == "/trade-api/v2/portfolio/events/orders"
+        )
+        if order_create:
+            from kalshi_toolbox.risk.risk_governor import OrderStop
+
+            stop = OrderStop()
+            # Capture the exact flat request before any await. A caller can
+            # mutate its own dictionary while this request is in flight.
+            json_data = dict(json_data or {})
+            try:
+                check_request_id(json_data.get("client_order_id"))
+            except ValueError as exc:
+                raise KalshiOrderNotSent(str(exc)) from None
         # Prepare request
         url = f"{self.base_url}{endpoint}"
         headers = {
@@ -289,12 +303,6 @@ class KalshiClient(TradingLoggerMixin):
             query_string = urlencode(params)
             url = f"{url}?{query_string}"
         
-        order_create = ambiguous_order_create and bool((json_data or {}).get("client_order_id"))
-        if ambiguous_order_create:
-            from kalshi_toolbox.risk.risk_governor import OrderStop
-
-            stop = OrderStop()
-
         last_exception = None
         for attempt in range(self.max_retries):
             try:
@@ -311,7 +319,7 @@ class KalshiClient(TradingLoggerMixin):
                 
                 if method.upper() != "GET" and run_blocks_write():
                     raise KalshiAPIError("The original trading run no longer permits writes")
-                if ambiguous_order_create:
+                if order_create:
                     # A stop may arrive after the governor check, during rate
                     # limiting or during retry backoff. Leave reads available.
                     if stop.blocked():
@@ -328,12 +336,14 @@ class KalshiClient(TradingLoggerMixin):
                 )
                 
                 response.raise_for_status()
+                if order_create:
+                    result = strict_loads(response.content)
+                    check_create_identity(result, json_data)
+                    return result
                 if not response.content.strip():
                     # 201/200 with empty body (e.g. api_usage_level upgrade):
                     # treat as success rather than a JSON parse error
                     return {"status_code": response.status_code, "empty_body": True}
-                if order_create:
-                    return strict_loads(response.content)
                 if method.upper() == "GET" and endpoint.startswith((
                     "/trade-api/v2/portfolio/", "/trade-api/v2/markets/",
                 )):
@@ -380,38 +390,18 @@ class KalshiClient(TradingLoggerMixin):
     async def _resolve_order_create(self, json_data: Dict, cause: Exception) -> Dict[str, Any]:
         """After an ambiguous order POST, find the order by client_order_id.
 
-        The docs (docs.kalshi.com get-orders) offer no client_order_id filter, so
-        list the ticker's orders and match locally. Found -> return it; not found
-        or unreadable -> KalshiOrderOutcomeUnknown (no resend).
+        Search all current pages for one consistent request. Incomplete or
+        contradictory evidence keeps the order on hold. No resend.
         https://docs.kalshi.com/api-reference/orders/get-orders
         """
-        coid = json_data["client_order_id"]
-        ticker = json_data.get("ticker")
-        self.logger.warning("Order POST outcome unclear; looking up by client_order_id",
-                            client_order_id=coid, error=str(cause))
+        self.logger.warning("Order POST outcome unclear. Checking current orders.",
+                            cause=type(cause).__name__)
         try:
-            cursor = None
-            for _ in range(10):
-                params: Dict[str, Any] = {"limit": 200}
-                if ticker:
-                    params["ticker"] = ticker
-                if cursor:
-                    params["cursor"] = cursor
-                page = await self._make_authenticated_request(
-                    "GET", "/trade-api/v2/portfolio/orders", params=params)
-                for o in page.get("orders") or []:
-                    if o.get("client_order_id") == coid:
-                        return {**o, "recovered_by_client_order_id": True}
-                cursor = page.get("cursor")
-                if not cursor:
-                    break
-        except Exception as lookup_exc:
+            return await recover_recent_order(json_data, self)
+        except Exception:
             raise KalshiOrderOutcomeUnknown(
-                f"order client_order_id={coid} outcome unknown ({cause}); "
-                f"lookup failed: {lookup_exc}") from cause
-        raise KalshiOrderOutcomeUnknown(
-            f"order client_order_id={coid} outcome unknown ({cause}); "
-            f"not found in orders for {ticker}; not resent")
+                "Order outcome unknown. Reconcile the original request before acting. No resend."
+            ) from None
 
     async def get_balance(self) -> Dict[str, Any]:
         """Get account balance."""
@@ -624,6 +614,10 @@ class KalshiClient(TradingLoggerMixin):
         Returns:
             Order response
         """
+        try:
+            check_request_id(client_order_id)
+        except ValueError as exc:
+            raise KalshiOrderNotSent(str(exc)) from None
         payload = build_order_v2_payload(
             ticker, client_order_id, side, action, count, type_,
             yes_price, no_price, expiration_ts,

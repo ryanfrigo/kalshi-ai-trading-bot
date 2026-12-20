@@ -742,6 +742,8 @@ class SafeCompounder:
                     no_price=price_cents,
                 )
                 order = r.get("order", {})
+                if r.get("recovered_by_client_order_id") or order.get("recovered_by_client_order_id"):
+                    raise KalshiOrderOutcomeUnknown("Recovered order needs fill reconciliation")
                 status = order.get("status", "resting")
                 filled = _to_int_count(order.get("fill_count_fp", order.get("fill_count", 0)))
 

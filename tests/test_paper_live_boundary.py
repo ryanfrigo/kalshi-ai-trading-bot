@@ -490,8 +490,30 @@ def test_inventory_order_call_sites_are_all_audited():
 
 def test_inventory_client_has_exactly_two_mutating_methods():
     src = (REPO / "kalshi_toolbox" / "clients" / "kalshi_client.py").read_text()
-    verbs = re.findall(r'"(POST|DELETE|PUT|PATCH)"', src)
-    assert sorted(verbs) == ["DELETE", "POST"], verbs
+    # Count the calls, not the comparison that protects the create endpoint.
+    # Reject dynamic method names as well as extra writes with either quote style.
+    tree = ast.parse(src)
+    writes = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for call in ast.walk(fn):
+            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+                continue
+            if call.func.attr != "_make_authenticated_request":
+                continue
+            assert call.args and isinstance(call.args[0], ast.Constant), fn.name
+            method = call.args[0].value
+            if method != "GET":
+                writes.append((fn.name, method))
+    assert sorted(writes) == [("cancel_order", "DELETE"), ("place_order", "POST")]
+    # Also flag unexpected verb literals outside the checked calls, including
+    # a direct transport write that avoids _make_authenticated_request.
+    comparisons = {operand for node in ast.walk(tree) if isinstance(node, ast.Compare)
+                   for operand in node.comparators}
+    verbs = [v.value for v in ast.walk(tree) if isinstance(v, ast.Constant)
+             and v not in comparisons and v.value in ("POST", "DELETE", "PUT", "PATCH")]
+    assert sorted(verbs) == ["DELETE", "POST"]
     for name in ("amend_order", "batch_create_orders", "batch_cancel_orders"):
         assert not hasattr(KalshiClient, name)
 

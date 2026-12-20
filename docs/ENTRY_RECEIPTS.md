@@ -246,6 +246,16 @@ Check account scope before comparing [orders](https://docs.kalshi.com/api-refere
 
 ## Resolving uncertainty
 
+### Recovering a request after a timeout
+
+Keep a fresh `client_order_id` with the intended order **before** calling `KalshiClient.place_order`. Use a new UUID for each intent. Never reuse the ID. Although [Create Order V2](https://docs.kalshi.com/api-reference/orders/create-order-v2) permits omission, this client now requires a valid ID for every submission, including direct calls. The legacy payload formatter alone still permits an empty ID. A missing or invalid ID at submission raises `KalshiOrderNotSent` before a request goes out.
+
+After a timeout with uncertain delivery, a duplicate response, a server error or an unreadable success response, the client looks through [current orders](https://docs.kalshi.com/api-reference/orders/get-orders) for that market. It needs a complete search within ten pages and one match on request, ticker, book direction, original quantity and limit. Repeated order IDs, contradictory account or exchange scope, partial history or an unreadable match leave the outcome unknown. Omitted scope on the request cannot verify a returned nonzero subaccount or exchange index. Reconcile such accounts separately.
+
+The `recovered_by_client_order_id` marker identifies a lookup result. Check the order, all fills, remaining quantity, fees and ownership independently. The legacy compounder stops the batch on this result. A missing match is never permission to resend. A direct HTTP success also needs a separate fill check. A connection failure before delivery or a rate limit can still retry the same request.
+
+### Keeping holds across runs
+
 The scheduled job initializes its database and checks its original mode before opening clients. It runs the selected strategy once. A job exception ends that attempt and releases the clients. The compatibility entry point uses the same job. There is no second strategy run on failure. A scheduler can still start a later cycle, so stop workers when evidence is missing.
 
 A pending or review receipt prevents another directional buy against that database. A fresh scan, an empty inventory snapshot or a restarted process cannot establish whether an earlier request was filled. An order ID alone also leaves the request unresolved.

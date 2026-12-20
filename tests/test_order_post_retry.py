@@ -12,7 +12,12 @@ from kalshi_toolbox.clients.kalshi_client import (
 
 POST_PATH = "/trade-api/v2/portfolio/events/orders"
 ORDERS_PATH = "/trade-api/v2/portfolio/orders"
-BODY = {"ticker": "T", "client_order_id": "coid-1", "side": "bid"}
+BODY = {"ticker": "T", "client_order_id": "coid-1", "side": "bid", "price": "0.1000", "count": "1.00"}
+
+
+def _match(order_id, **fields):
+    return {"ticker": "T", "client_order_id": "coid-1", "order_id": order_id, "book_side": "bid",
+            "initial_count_fp": "1.00", "yes_price_dollars": "0.1000", **fields}
 
 
 def _client(handler):
@@ -53,14 +58,14 @@ def _router(post_behaviors, orders, pages=None, get_behavior=None):
 
 async def test_timeout_then_found_returns_order_without_resend():
     h, log = _router([httpx.ReadTimeout("t")],
-                     [{"order_id": "o9", "client_order_id": "coid-1"}])
+                     [_match("o9")])
     r = await _client(h)._make_authenticated_request("POST", POST_PATH, json_data=BODY, ambiguous_order_create=True)
     assert r["order_id"] == "o9" and r["recovered_by_client_order_id"]
     assert [m for m, _ in log].count("POST") == 1
 
 
 async def test_5xx_not_found_raises_unknown_and_never_resends():
-    h, log = _router([httpx.Response(503)], [{"order_id": "x", "client_order_id": "other"}])
+    h, log = _router([httpx.Response(503)], [_match("x", client_order_id="other")])
     with pytest.raises(KalshiOrderOutcomeUnknown):
         await _client(h)._make_authenticated_request("POST", POST_PATH, json_data=BODY, ambiguous_order_create=True)
     assert [m for m, _ in log].count("POST") == 1
@@ -76,7 +81,7 @@ async def test_timeout_not_found_raises_unknown_with_exactly_one_post():
 
 async def test_409_duplicate_is_looked_up():
     h, log = _router([httpx.Response(409, json={"error": "dup"})],
-                     [{"order_id": "o1", "client_order_id": "coid-1"}])
+                     [_match("o1")])
     r = await _client(h)._make_authenticated_request("POST", POST_PATH, json_data=BODY, ambiguous_order_create=True)
     assert r["order_id"] == "o1"
 
@@ -114,7 +119,7 @@ class _OkGovernor:
 
 async def test_place_order_end_to_end_recovers_after_timeout():
     h, log = _router([httpx.ReadTimeout("t")],
-                     [{"order_id": "rec-7", "client_order_id": "coid-1"}])
+                     [_match("rec-7", book_side="ask")])
     with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor", _OkGovernor):
         resp = await _client(h).place_order(
             "T", "coid-1", side="no", action="buy", count=1, type_="limit", no_price=90)
@@ -136,15 +141,15 @@ async def test_lookup_failure_raises_unknown_with_one_post(failure):
 
 async def test_lookup_query_carries_ticker_and_limit():
     h, _ = _router([httpx.ReadTimeout("t")],
-                   [{"order_id": "o", "client_order_id": "coid-1"}])
+                   [_match("o")])
     await _client(h)._make_authenticated_request(
         "POST", POST_PATH, json_data=BODY, ambiguous_order_create=True)
     assert h.queries[0]["ticker"] == "T" and h.queries[0]["limit"] == "200"
 
 
 async def test_lookup_follows_cursor_to_page_two():
-    pages = {None: {"orders": [{"order_id": "a", "client_order_id": "x"}], "cursor": "c2"},
-             "c2": {"orders": [{"order_id": "p2", "client_order_id": "coid-1"}], "cursor": ""}}
+    pages = {None: {"orders": [_match("a", client_order_id="x")], "cursor": "c2"},
+             "c2": {"orders": [_match("p2")], "cursor": ""}}
     h, log = _router([httpx.ReadTimeout("t")], [], pages=pages)
     r = await _client(h)._make_authenticated_request(
         "POST", POST_PATH, json_data=BODY, ambiguous_order_create=True)
@@ -284,7 +289,7 @@ async def test_halt_does_not_prevent_reading_an_ambiguous_order(tmp_path, monkey
             (tmp_path / "TRADING_HALTED").write_text("stop")
             raise httpx.ReadTimeout("unknown")
         return httpx.Response(200, json={
-            "orders": [{"order_id": "recovered", "client_order_id": "coid-1"}], "cursor": "",
+            "orders": [_match("recovered")], "cursor": "",
         })
 
     client = _client(handler)
@@ -341,3 +346,101 @@ async def test_order_keeps_the_original_stop_across_governor_check(tmp_path, mon
                 await client.place_order("T", "coid-1", side="no", action="buy", count=1,
                                          type_="limit", no_price=50)
     assert not calls
+
+
+@pytest.mark.parametrize("identifier", ["", None, True, 1, " ", "id\n", "a:b?", "ä", "q" * 65])
+async def test_request_without_a_reconcilable_id_never_reaches_the_governor_or_a_retry(identifier):
+    handle, calls = _router([httpx.ReadTimeout("late"), httpx.Response(201, json={"order_id": "o"})], [])
+    async with _client(handle) as client:
+        with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor.check",
+                   new=AsyncMock(side_effect=AssertionError("too late"))) as check:
+            with pytest.raises(KalshiOrderNotSent, match="client_order_id"):
+                await client.place_order("T", identifier, side="yes", action="buy",
+                                         count=1, type_="limit", yes_price=10)
+            check.assert_not_awaited()
+    assert not calls
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_order_transport_does_not_retry_a_post_missing_an_id(explicit):
+    handler, calls = _router([httpx.ReadTimeout("late"), httpx.Response(201, json={"order_id": "o"})], [])
+    async with _client(handler) as client:
+        with pytest.raises(KalshiOrderNotSent, match="client_order_id"):
+            await client._make_authenticated_request("POST", POST_PATH, json_data={"ticker": "T"},
+                                                     ambiguous_order_create=explicit)
+    assert not calls
+
+
+@pytest.mark.parametrize("coid", ["0123456789ABCdef_-:+=/", "Q" * 64])
+async def test_full_request_alphabet_stays_in_the_body_and_lookup(coid):
+    handle, calls = _router([httpx.ReadTimeout("late")], [_match("o", client_order_id=coid)])
+    async with _client(handle) as client:
+        reply = await client._make_authenticated_request(
+            "POST", POST_PATH, json_data=dict(BODY, client_order_id=coid)
+        )
+    assert reply["order_id"] == "o" and reply["client_order_id"] == coid
+    assert calls == [("POST", POST_PATH), ("GET", ORDERS_PATH)]
+    assert handle.queries == [{"ticker": "T", "limit": "200"}]
+
+
+@pytest.mark.parametrize("last", [
+    {"orders": [_match("b")], "cursor": ""},
+    {"orders": [_match("a", client_order_id="someone-else")], "cursor": ""},
+    {"orders": [], "cursor": "c2"}, {"orders": []}, {"orders": None, "cursor": ""},
+    {"orders": [], "cursor": "", "error": "private message"},
+    {"orders": [_match("b", ticker="Z", client_order_id="other")], "cursor": ""},
+])
+async def test_lookup_must_finish_before_accepting_a_match(last):
+    pages = {None: {"orders": [_match("a")], "cursor": "c2"}, "c2": last}
+    handler, calls = _router([httpx.ReadTimeout("private error")], [], pages=pages)
+    async with _client(handler) as client:
+        with pytest.raises(KalshiOrderOutcomeUnknown) as exc:
+            await client._make_authenticated_request("POST", POST_PATH, json_data=BODY, ambiguous_order_create=True)
+    assert "private" not in str(exc.value) and "coid-1" not in str(exc.value)
+    assert [m for m, _ in calls] == ["POST", "GET", "GET"]
+
+
+@pytest.mark.parametrize("changes", [
+    {"ticker": "Z"}, {"ticker": None}, {"order_id": " "}, {"order_id": None},
+    {"book_side": "ask"}, {"book_side": None}, {"outcome_side": "no"},
+    {"yes_price_dollars": "0.1001"}, {"no_price_dollars": "0.1000"},
+    {"yes_price": 11}, {"initial_count_fp": "1.01"}, {"initial_count": 2},
+    {"subaccount_number": 1}, {"exchange_index": 1}, {"subaccount_number": False},
+    {"error": None}, {"order": {"order_id": "nested"}},
+])
+async def test_mismatched_recovery_row_keeps_the_request_unresolved(changes):
+    handler, calls = _router([httpx.Response(409)], [{**_match("o"), **changes}])
+    async with _client(handler) as client:
+        with pytest.raises(KalshiOrderOutcomeUnknown):
+            await client._make_authenticated_request("POST", POST_PATH, json_data=BODY, ambiguous_order_create=True)
+    assert [m for m, _ in calls] == ["POST", "GET"]
+
+
+@pytest.mark.parametrize("body", [
+    b"", b"{}", b"[]", b'{"order_id":""}', b'{"order_id":"o","error":null}',
+    b'{"order_id":"o","client_order_id":"other"}',
+    b'{"order_id":"o","ticker":"other"}',
+    b'{"order_id":"o","order":{"order_id":"x"}}',
+])
+async def test_invalid_success_body_uses_one_lookup_without_a_resend(body):
+    handler, calls = _router([httpx.Response(201, content=body)], [])
+    async with _client(handler) as client:
+        with pytest.raises(KalshiOrderOutcomeUnknown):
+            await client._make_authenticated_request("POST", POST_PATH, json_data=BODY, ambiguous_order_create=True)
+    assert [m for m, _ in calls] == ["POST", "GET"]
+
+
+async def test_timeout_lookup_uses_the_serialized_identity_even_if_the_input_changes():
+    data = dict(BODY)
+    handle, calls = _router([httpx.ReadTimeout("late")], [_match("o")])
+
+    async def change(*_):
+        data.update(ticker="other", client_order_id="changed")
+
+    with patch("kalshi_toolbox.clients.kalshi_client.asyncio.sleep", side_effect=change):
+        async with _client(handle) as client:
+            result = await client._make_authenticated_request(
+                "POST", POST_PATH, json_data=data, ambiguous_order_create=True
+            )
+    assert result["order_id"] == "o" and handle.queries[0]["ticker"] == "T"
+    assert [m for m, _ in calls] == ["POST", "GET"]
