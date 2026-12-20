@@ -293,11 +293,16 @@ async def test_execute_api_error_leaves_position_not_live():
 async def test_execute_paper_mode_never_touches_exchange():
     c = _client()
     d = _db()
-    assert await execute_position(_pos(), False, d, c) is True
+    candidate = _pos()
+    candidate.id = None
+    candidate.live = False
+    d.record_entry_preview = AsyncMock(return_value=True)
+    assert await execute_position(candidate, False, d, c) is True
     c.place_order.assert_not_called()
     c.get_market.assert_not_called()
     c.get_balance.assert_not_called()
-    d.update_position_to_live.assert_awaited_once()
+    d.update_position_to_live.assert_not_awaited()
+    d.record_entry_preview.assert_awaited_once_with(candidate)
 
 
 # ------------------------------------------------- non-active markets place no exit

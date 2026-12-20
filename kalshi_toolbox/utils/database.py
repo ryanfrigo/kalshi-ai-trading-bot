@@ -142,6 +142,17 @@ class DatabaseManager(TradingLoggerMixin):
             )
         """)
 
+        # Proposed prices and counts are never exchange inventory.
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS entry_previews (
+                market_id TEXT PRIMARY KEY NOT NULL,
+                side TEXT NOT NULL CHECK (side IN ('YES','NO')),
+                intended_count INTEGER NOT NULL CHECK (intended_count > 0),
+                limit_price TEXT NOT NULL,
+                observed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
         await db.execute("""
             CREATE TABLE IF NOT EXISTS trade_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -874,6 +885,36 @@ class DatabaseManager(TradingLoggerMixin):
                 log_dict['exit_timestamp'] = datetime.fromisoformat(log_dict['exit_timestamp'])
                 logs.append(TradeLog(**log_dict))
             return logs
+
+    async def record_entry_preview(self, position: Position) -> bool:
+        """Keep one fresh proposal per market without claiming a position."""
+        if (
+            not isinstance(position, Position)
+            or position.live is not False or position.status != "open"
+            or any(field is not None for field in (
+                position.id, position.exit_order_id,
+                position.exit_order_filled, position.exit_order_read_failures,
+            ))
+            or position.side not in ("YES", "NO")
+            or type(position.quantity) is not int or not 0 < position.quantity < 2**63
+            or type(position.entry_price) not in (int, float) or not 0 < position.entry_price < 1
+        ):
+            return False
+        market = position.market_id
+        if (not isinstance(market, str) or not 1 <= len(market) <= 255
+                or not market.isascii() or not market.isprintable() or " " in market):
+            return False
+        terms = (market, position.side, position.quantity, str(position.entry_price), market)
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute("""
+                INSERT INTO entry_previews (market_id, side, intended_count, limit_price)
+                SELECT ?, ?, ?, ? WHERE NOT EXISTS (
+                    SELECT 1 FROM positions WHERE market_id = ? AND status != 'voided'
+                )
+                ON CONFLICT(market_id) DO NOTHING
+            """, terms)
+            await db.commit()
+            return cursor.rowcount == 1
 
     async def update_position_to_live(self, position_id: int, entry_price: float):
         """

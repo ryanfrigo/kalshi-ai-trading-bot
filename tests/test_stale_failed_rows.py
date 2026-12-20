@@ -159,14 +159,17 @@ def test_zero_non_get_requests_on_every_path(db):
     assert all(m == "GET" for m, _ in ex.requests + ex2.requests)
 
 
-def test_unified_cycle_runs_the_pass_first(db):
-    """The pass runs at the top of the cycle; the next step is stubbed to stop it there."""
+@pytest.mark.parametrize("live", [True, False])
+def test_unified_cycle_reserves_exchange_reconciliation_for_live_runs(db, monkeypatch, live):
+    from kalshi_toolbox.config.settings import settings
+
+    monkeypatch.setattr(settings.trading, "live_trading_enabled", live)
     s = make_system(db, FakeKalshi(legacy_market(40, 60)))
     with patch("kalshi_toolbox.jobs.execute.reconcile_stale_failed_rows", AsyncMock(return_value=0)) as m, \
          patch("kalshi_toolbox.utils.position_limits.PositionLimitsManager",
                side_effect=RuntimeError("stop here")):
         run(s.execute_unified_trading_strategy())
-    m.assert_awaited_once()
+    assert m.await_count == int(live)
 
 
 class RawExchange:

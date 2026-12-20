@@ -196,9 +196,10 @@ class UnifiedAdvancedTradingSystem:
         self.logger.info("Executing unified trading strategy")
         
         try:
-            # Step -1: free slots held by stale failed rows the exchange shows flat (GET-only)
-            from kalshi_toolbox.jobs.execute import reconcile_stale_failed_rows
-            await reconcile_stale_failed_rows(self.db_manager, self.kalshi_client)
+            # A paper run must leave unresolved exchange requests untouched.
+            if settings.trading.live_trading_enabled is True:
+                from kalshi_toolbox.jobs.execute import reconcile_stale_failed_rows
+                await reconcile_stale_failed_rows(self.db_manager, self.kalshi_client)
 
             # Step 0: Check and enforce position limits AND cash reserves
             from kalshi_toolbox.utils.position_limits import PositionLimitsManager
@@ -347,7 +348,11 @@ class UnifiedAdvancedTradingSystem:
             if allocation and allocation.allocations:
                 self.logger.info(f"Attempting to execute {len(allocation.allocations)} allocations: {list(allocation.allocations.keys())}")
                 execution_results = await self._execute_portfolio_allocations(allocation, opportunities)
-                self.logger.info(f"Executed {execution_results['positions_created']} positions from portfolio allocation")
+                self.logger.info(
+                    "Portfolio entry results",
+                    filled=execution_results['positions_created'],
+                    previews=execution_results['paper_previews'],
+                )
             else:
                 self.logger.warning(f"No allocations to execute. Allocation exists: {allocation is not None}, Has allocations: {bool(allocation and allocation.allocations)}")
             
@@ -374,13 +379,14 @@ class UnifiedAdvancedTradingSystem:
         """
         results = {
             'positions_created': 0,
+            'paper_previews': 0,
             'total_capital_used': 0.0,
             'successful_executions': 0,
             'failed_executions': 0
         }
         
         try:
-            from kalshi_toolbox.jobs.execute import execute_position
+            from kalshi_toolbox.jobs.execute import process_candidate
             
             for market_id, allocation_fraction in allocation.allocations.items():
                 try:
@@ -398,8 +404,6 @@ class UnifiedAdvancedTradingSystem:
                     
                     if existing_position:
                         self.logger.info(f"⏭️ SKIPPING {market_id} {intended_side} - exact position already exists (likely from immediate trade)")
-                        results['positions_created'] += 1  # Count as created since it exists
-                        results['total_capital_used'] += allocation_fraction * self.directional_capital
                         continue
                     
                     # Never open the opposite side of a market we hold or rest: YES + NO
@@ -548,38 +552,22 @@ class UnifiedAdvancedTradingSystem:
                         target_confidence_change=exit_levels['target_confidence_change']
                     )
                     
-                    # Add position to database
-                    position_id = await self.db_manager.add_position(position)
-                    if position_id is None:
-                        # This shouldn't happen now that we check above, but safety net
-                        self.logger.warning(f"Position already exists for {market_id}, skipping execution")
-                        continue
-                    
-                    position.id = position_id
-                    
-                    # Execute the position
-                    live_mode = getattr(settings.trading, 'live_trading_enabled', False)
-                    self.logger.info(f"🎛️ Trading mode check: live_mode={live_mode} for market {opportunity.market_id}")
-                    
-                    # A failed buy leaves its row open (live=0): the order may have been
-                    # accepted but not yet visible. The stale-row pass voids it later only
-                    # if the exchange is flat.
-                    success = await execute_position(
-                        position=position,
-                        live_mode=live_mode,
-                        db_manager=self.db_manager,
-                        kalshi_client=self.kalshi_client
+                    live_mode = getattr(settings.trading, "live_trading_enabled", False)
+                    success = await process_candidate(
+                        position, live_mode, self.db_manager, self.kalshi_client
                     )
-
-                    if success:
+                    if success is None:
+                        continue
+                    if not live_mode:
+                        results['paper_previews'] += int(success)
+                    elif success:
                         results['successful_executions'] += 1
                         results['positions_created'] += 1
-                        results['total_capital_used'] += position_value
-                        self.logger.info(f"✅ Executed position: {market_id} {intended_side} {quantity} at {price:.3f}")
+                        results['total_capital_used'] += position.quantity * position.entry_price
                     else:
                         results['failed_executions'] += 1
-                        self.logger.error(f"❌ Failed to execute position for {market_id}")
-                
+                        self.logger.error("Entry unconfirmed. Review before retrying.")
+
                 except Exception as e:
                     self.logger.error(f"Error executing allocation for {market_id}: {e}")
                     results['failed_executions'] += 1

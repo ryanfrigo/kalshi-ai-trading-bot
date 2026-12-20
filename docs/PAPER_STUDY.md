@@ -92,3 +92,17 @@ On the example, five YES at 40¢ cost 200¢ plus a 9¢ fee. A 500¢ payout leave
 - Compare the first eligible prediction for each resolved market to the contemporaneous midpoint using Brier scores, including passed trades. Lower scores indicate smaller squared errors. The best-event stress removes the largest positive contribution across correlated contracts without rerunning the book. Count events separately from trades.
 
 The simulator trusts your timestamps. It cannot prove when a model saw a result, guarantee liquidity, detect missing days or infer event relationships absent from the data. Only use records you have permission to process. Do not commit recordings or publish private rules.
+
+## How the portfolio bot records previews
+
+`python3 -SB -m kalshi_toolbox.paper --demo` runs the local, fictional study above. The separate portfolio bot can read account data and call a paid model even in paper mode.
+
+The bot records new directional paper proposals in `entry_previews`, a local SQLite table. One row represents the first saved proposal per ticker in that database. Immediate and allocated candidates share the same table. A preview creates no inventory, incurs no exchange fill and supplies no evidence of performance. Repeated scans never promote the preview or count it twice.
+
+For a private count, open the relevant local database read-only and run the following query.
+
+```sql
+SELECT count(*) AS previews FROM entry_previews;
+```
+
+The change adds a table on initialization and leaves prior positions untouched. Older versions could mark simulated entries as live. Existing rows still need independent reconciliation against exchange orders, fills and settlements before any account action. A local flag cannot prove who owns a position. Keep real and paper runs in separate directories and keep all databases private.

@@ -15,6 +15,23 @@ from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.clients.kalshi_client import KalshiClient, KalshiAPIError, KalshiOrderOutcomeUnknown
 from kalshi_toolbox.utils.market_prices import get_market_prices, is_tradeable_market
 
+
+async def process_candidate(
+    position: Position, live_mode: bool, db_manager: DatabaseManager, kalshi_client: KalshiClient
+) -> Optional[bool]:
+    """Only an explicit live run may reserve inventory. None indicates a skipped entry."""
+    if type(live_mode) is not bool or settings.trading.live_trading_enabled is not live_mode:
+        return None
+    if live_mode:
+        if position.live is not False or position.id is not None or position.status != "open":
+            return None
+        row_id = await db_manager.add_position(position)
+        if type(row_id) is not int or row_id <= 0 or settings.trading.live_trading_enabled is not True:
+            return None
+        position.id = row_id
+    return await execute_position(position, live_mode, db_manager, kalshi_client)
+
+
 async def execute_position(
     position: Position, 
     live_mode: bool, 
@@ -31,12 +48,22 @@ async def execute_position(
         kalshi_client: The Kalshi client instance.
         
     Returns:
-        True if execution was successful, False otherwise.
+        True if a preview was saved or execution succeeded. A false result
+        after submission never authorizes a retry.
     """
     logger = get_trading_logger("trade_execution")
-    logger.info(f"🎯 Executing position for market: {position.market_id}")
-    logger.info(f"🎛️ Live mode: {live_mode}")
-    
+    if type(live_mode) is not bool:
+        return False
+    if not live_mode:
+        try:
+            saved = await db_manager.record_entry_preview(position)
+        except Exception:
+            logger.error("Could not save a paper preview. No order sent.")
+            return False
+        if saved is True:
+            logger.info("Saved one paper preview. No order or fill recorded.")
+        return saved is True
+
     if live_mode:
         logger.warning(f"💰 PLACING LIVE ORDER - Real money will be used for {position.market_id}")
         try:
@@ -149,12 +176,6 @@ async def execute_position(
         except KalshiAPIError as e:
             logger.error(f"❌ FAILED to place LIVE order for {position.market_id}: {e}")
             return False
-    else:
-        # Simulate the trade
-        await db_manager.update_position_to_live(position.id, position.entry_price)
-        logger.info(f"📝 PAPER TRADE SIMULATED for {position.market_id} - No real money used")
-        logger.info(f"📊 Would have used: ${position.quantity * position.entry_price:.2f}")
-        return True
 
 
 def _filled_count(order: Dict) -> float:

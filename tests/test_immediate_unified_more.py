@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.strategies.portfolio.immediate import (
     _calculate_simple_kelly,
     _coerce_volume,
@@ -177,11 +178,12 @@ def test_allocation_refuses_a_market_that_is_not_open(db, status):
 
 
 @pytest.mark.parametrize("status", ["active", "open"])
-def test_allocation_trades_an_open_market(db, status):
+def test_allocation_trades_an_open_market(db, status, monkeypatch):
+    monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
     with Captured() as cap:
         result = allocate(db, FakeKalshi(v2_market(0.40, 0.41, 0.59, 0.60, status=status)), make_opp(0.40, 0.60))
     assert result["successful_executions"] == 1
-    assert result["total_capital_used"] == pytest.approx(10.0)
+    assert result["total_capital_used"] == pytest.approx(24 * 0.41)
     assert cap.position.quantity == 24
 
 
@@ -236,17 +238,19 @@ def test_allocation_allotment_below_one_contract_trades_nothing(db):
     assert cap.execute.await_count == 0
 
 
-def test_allocation_row_that_cannot_be_added_is_not_executed(db):
+def test_allocation_row_that_cannot_be_added_is_not_executed(db, monkeypatch):
+    monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
     db.add_position = AsyncMock(return_value=None)
     with Captured() as cap:
         allocate(db, FakeKalshi(v2_market(0.40, 0.50, 0.50, 0.60)), make_opp(0.40, 0.70))
     assert cap.execute.await_count == 0
 
 
-def test_allocation_counts_a_failed_execution(db):
+def test_allocation_counts_a_failed_execution(db, monkeypatch):
+    monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
     with Captured(execute_result=False):
         result = allocate(db, FakeKalshi(v2_market(0.40, 0.50, 0.50, 0.60)), make_opp(0.40, 0.70))
-    assert result == {"positions_created": 0, "total_capital_used": 0.0,
+    assert result == {"positions_created": 0, "paper_previews": 0, "total_capital_used": 0.0,
                       "successful_executions": 0, "failed_executions": 1}
 
 
@@ -346,14 +350,16 @@ def test_immediate_cap_below_one_contract_trades_nothing(db):
     assert cap.execute.await_count == 0
 
 
-def test_immediate_row_that_cannot_be_added_is_not_executed(db):
+def test_immediate_row_that_cannot_be_added_is_not_executed(db, monkeypatch):
+    monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
     db.add_position = AsyncMock(return_value=None)
     with Captured() as cap:
         immediate(db, FakeKalshi(legacy_market(40, 60)))
     assert cap.execute.await_count == 0
 
 
-def test_failed_immediate_execution_leaves_the_row_open(db):
+def test_failed_immediate_execution_leaves_the_row_open(db, monkeypatch):
+    monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
     with Captured(execute_result=False) as cap:
         immediate(db, FakeKalshi(legacy_market(40, 60)))
     assert cap.execute.await_count == 1
@@ -654,7 +660,7 @@ def directional_system(db, allocation=None):
         return allocation
 
     s.portfolio_optimizer.optimize_portfolio = optimize
-    s._execute_portfolio_allocations = AsyncMock(return_value={"positions_created": 1})
+    s._execute_portfolio_allocations = AsyncMock(return_value={"positions_created": 1, "paper_previews": 0})
     return s, seen
 
 

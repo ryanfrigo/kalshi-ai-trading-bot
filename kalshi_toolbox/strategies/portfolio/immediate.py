@@ -437,7 +437,7 @@ async def _evaluate_immediate_trade(
         
         # Create position directly
         from kalshi_toolbox.utils.database import Position
-        from kalshi_toolbox.jobs.execute import execute_position
+        from kalshi_toolbox.jobs.execute import process_candidate
         
         position = Position(
             market_id=opportunity.market_id,
@@ -456,23 +456,13 @@ async def _evaluate_immediate_trade(
             target_confidence_change=exit_levels['target_confidence_change']
         )
         
-        # Execute immediately
-        position_id = await db_manager.add_position(position)
-        if position_id:
-            # Set the position ID so execute_position can update the database
-            position.id = position_id
-            
-            # Execute the trade - respect the global trading mode setting
-            live_mode = getattr(settings.trading, 'live_trading_enabled', False)
-            # A failed buy leaves its row open (live=0): the order may have been accepted
-            # but not yet visible, so voiding here could allow a second buy. The
-            # stale-row pass voids it later only if the exchange is flat.
-            success = await execute_position(position, live_mode, db_manager, kalshi_client)
-            if success:
-                logger.info(f"✅ IMMEDIATE TRADE EXECUTED: {opportunity.market_id} - ${position_size:.0f} position")
-            else:
-                logger.error(f"❌ IMMEDIATE TRADE FAILED: {opportunity.market_id}")
-        
+        live_mode = getattr(settings.trading, "live_trading_enabled", False)
+        success = await process_candidate(position, live_mode, db_manager, kalshi_client)
+        if success and live_mode:
+            logger.info("Immediate entry recorded")
+        elif success is False and live_mode:
+            logger.error("Immediate entry unconfirmed. Review before retrying.")
+
     except Exception as e:
         logger.error(f"Error in immediate trade evaluation for {opportunity.market_id}: {e}")
 

@@ -355,7 +355,9 @@ def _age_rows(db, minutes=11):
         c.close()
 
 
-def test_failed_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db):
+def test_failed_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db, monkeypatch):
+    # Exercise the reservation path with a recording fake, never the exchange.
+    monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
     kalshi = FakeKalshi(legacy_market(40, 60))
     with Captured(execute_result=False) as cap:
         run(_evaluate_immediate_trade(make_opp(0.40, 0.60), db, kalshi, 1000))
@@ -364,7 +366,9 @@ def test_failed_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db):
     assert _row_status(db) == [("open", 0)]
 
 
-def test_raising_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db):
+def test_raising_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db, monkeypatch):
+    # Exercise the reservation path with a recording fake, never the exchange.
+    monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
     kalshi = FakeKalshi(legacy_market(40, 60))
     with Captured() as cap:
         cap.execute.side_effect = RuntimeError("boom")
@@ -374,7 +378,9 @@ def test_raising_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db):
     assert _row_status(db) == [("open", 0)]
 
 
-def test_allocation_failed_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db):
+def test_allocation_failed_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db, monkeypatch):
+    # Exercise the reservation path with a recording fake, never the exchange.
+    monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
     s = make_system(db, FakeKalshi(legacy_market(40, 60)))
     with Captured(execute_result=False) as cap:
         run(s._execute_portfolio_allocations(alloc(), [make_opp(0.40, 0.60)]))
@@ -383,7 +389,9 @@ def test_allocation_failed_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db)
     assert _row_status(db) == [("open", 0)]
 
 
-def test_stale_pass_voids_failed_row_after_ten_minutes_when_exchange_flat(db):
+def test_stale_pass_voids_failed_row_after_ten_minutes_when_exchange_flat(db, monkeypatch):
+    # Exercise the reservation path with a recording fake, never the exchange.
+    monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
     from kalshi_toolbox.jobs.execute import reconcile_stale_failed_rows
     kalshi = FakeKalshi(legacy_market(40, 60))
     with Captured(execute_result=False):
@@ -518,7 +526,8 @@ def test_allocation_no_side_priced_at_no_price(db):
     p = cap.position
     assert (p.side, p.entry_price) == ("NO", pytest.approx(0.31))  # live NO ask
     assert p.quantity == 32  # int($10 / 0.31)
-    assert res["successful_executions"] == 1
+    assert res["paper_previews"] == 1 and res["successful_executions"] == 0
+    assert res["positions_created"] == 0 and res["total_capital_used"] == 0
 
 
 def test_allocation_yes_side_priced_at_yes_price(db):
@@ -1082,4 +1091,4 @@ def test_allocation_nan_ask_skips_that_market_and_run_continues(db):
         res = run(s._execute_portfolio_allocations(allocation, opps))
     assert cap.execute.await_count == 1
     assert cap.position.market_id == "MKT-2"
-    assert res["failed_executions"] >= 1 and res["successful_executions"] == 1
+    assert res["failed_executions"] >= 1 and res["paper_previews"] == 1
