@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from kalshi_toolbox.agent import request_index
 from kalshi_toolbox.agent.journal import (
     DEFAULT_JOURNAL_PATH, compatible_with_account, is_pending, is_rejection,
 )
@@ -40,10 +41,18 @@ def _ids(rows: list[dict], key: str) -> set[str]:
     return set(values)
 
 
-def read_submission_rows(path: Path) -> list[dict]:
-    """Read only the private journal. A missing file is empty for a first submission."""
+def read_submission_rows(path: Path, *, stop_if_pending: bool = False) -> list[dict]:
+    """Treat a new journal as empty only if no prior requests are indexed."""
     _check_permissions(path)
-    return read_records(path)
+    rows = read_records(path)
+    if stop_if_pending and any(map(unresolved, rows)):
+        raise SubmissionHold("pending_order")
+    _check_permissions(request_index.index_path(path))
+    try:
+        request_index.verify(path, rows)
+    except RecordError:
+        raise SubmissionHold("journal_conflict") from None
+    return rows
 
 
 def unresolved(row: dict) -> bool:
@@ -95,9 +104,7 @@ class SubmissionJournal:
         """Take a strict baseline before any asynchronous balance or position read."""
         runtime = DispatchState.locations()
         path = runtime_file(DEFAULT_JOURNAL_PATH, custom_path).absolute()
-        rows = read_submission_rows(path)
-        if any(map(unresolved, rows)):
-            raise SubmissionHold("pending_order")
+        rows = read_submission_rows(path, stop_if_pending=True)
         validate_claims(rows, allow_open=True)
         return cls(path, rows, runtime)
 
@@ -109,25 +116,30 @@ class SubmissionJournal:
         with writer_lock(self.path):
             if self.runtime != DispatchState.locations():
                 raise SubmissionHold("runtime_changed")
-            _check_permissions(self.path)
-            if not same_records(read_records(self.path), self.before):
+            if not same_records(read_submission_rows(self.path, stop_if_pending=True), self.before):
                 raise SubmissionHold("journal_changed")
             if policy_check is not None and policy_check() is not True:
                 raise SubmissionHold("policy_changed")
+            if pending.get("submission_route") == "simulation":
+                # Replay stages and retires each request in an isolated directory.
+                append_locked(self.path, [pending])
+                return
+            pending["request_index"] = 1
             append_locked(self.path, [pending])
+            append_locked(request_index.index_path(self.path), [request_index.entry(pending)])
+            if not same_records(read_submission_rows(self.path), [*self.before, pending]):
+                raise SubmissionHold("journal_changed")
 
     def reserved(self, pending: dict, *, policy_check: Callable[[], bool] | None = None) -> bool:
         """Recheck the complete local reservation after waits, before transport."""
         with writer_lock(self.path):
-            _check_permissions(self.path)
-            if not same_records(read_records(self.path), [*self.before, pending]):
+            if not same_records(read_submission_rows(self.path), [*self.before, pending]):
                 return False
             return policy_check is None or policy_check() is True
 
     def finish(self, pending: dict, order_id: str | None, *, reduce_only_ioc: bool = False) -> None:
         """Bind an acknowledgement, or mark a definitive rejection without a fill."""
-        _check_permissions(self.path)
-        rows = read_records(self.path)
+        rows = read_submission_rows(self.path)
         index = len(self.before)
         if not same_records(rows[:index + 1], [*self.before, pending]):
             raise SubmissionHold("journal_changed")

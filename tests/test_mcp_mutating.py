@@ -380,7 +380,9 @@ async def test_changed_limits_require_a_fresh_decision(ex, monkeypatch, action, 
 
 
 @pytest.mark.parametrize("action", ["trade", "close"])
-@pytest.mark.parametrize("change", ["missing", "intent", "permissions", "append", "corrupt"])
+@pytest.mark.parametrize(
+    "change", ["missing", "intent", "permissions", "append", "corrupt", "index_lost", "index_corrupt"]
+)
 async def test_journal_must_still_hold_the_reserved_intent_at_dispatch(ex, action, change):
     journal = Path("data/runtime/decision_journal.jsonl")
     evidence = []
@@ -389,7 +391,11 @@ async def test_journal_must_still_hold_the_reserved_intent_at_dispatch(ex, actio
         if method == "POST":
             record = json.loads(journal.read_text())
             assert record["status"] == "pending" and record["count"] == 1
-            if change == "missing":
+            if change == "index_lost":
+                journal.with_suffix(".jsonl.requests.jsonl").rename(journal.with_suffix(".lost"))
+            elif change == "index_corrupt":
+                journal.with_suffix(".jsonl.requests.jsonl").write_text("invalid private record")
+            elif change == "missing":
                 journal.unlink()
             elif change == "intent":
                 journal.write_text(json.dumps(dict(record, count=True)) + "\n")

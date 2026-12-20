@@ -1,0 +1,56 @@
+"""Independent, local evidence that a guarded request was recorded.
+
+Keep the journal and its .requests.jsonl sibling together during backup/restore.
+A missing or stale copy of either one must stop new submissions. This detects
+accidents, not intentional rewrites, the loss of both files, or older requests
+written before the index existed. No exchange data or account access required.
+"""
+
+import hashlib
+import json
+from pathlib import Path
+
+from kalshi_toolbox.utils.records import RecordError, read_records, record_version, same_records
+
+_FIELDS = (
+    "ts",
+    "client_order_id",
+    "submission_route",
+    "ticker",
+    "action",
+    "side",
+    "order_type",
+    "expiration_ts",
+    "reduce_only_ioc",
+)
+
+
+def index_path(path: Path) -> Path:
+    return path.with_name(path.name + ".requests.jsonl")
+
+
+def entry(row: dict) -> dict:
+    """Bind the original terms even after a partial fill or improved price."""
+    terms = {key: row[key] for key in _FIELDS if key in row}
+    terms["count"] = row.get("original_count", row.get("count"))
+    terms["price"] = row.get("requested_price", row.get("price"))
+    encoded = json.dumps(terms, allow_nan=False, sort_keys=True, separators=(",", ":"))
+    return {"v": 1, "intent": hashlib.sha256(encoded.encode()).hexdigest()}
+
+
+def verify(path: Path, rows: list[dict]) -> None:
+    """Compare only indexed rows, preserving support for older journals."""
+    expected = []
+    for row in rows:
+        if "request_index" in row:
+            version = row["request_index"]
+            if type(version) is not int or version != 1:
+                raise RecordError("Unsupported request index")
+            expected.append(entry(row))
+    index = index_path(path)
+    if record_version(index, require_content=True) is None:
+        if not expected:
+            return
+    elif expected and same_records(read_records(index), expected):
+        return
+    raise RecordError("Request index disagrees with the journal")
