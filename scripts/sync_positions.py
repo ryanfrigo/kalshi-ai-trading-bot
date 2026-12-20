@@ -91,7 +91,6 @@ async def sync_positions_to_database():
 
         # Build every new row before touching the table: any failure here deletes nothing
         new_positions = []
-        total_value = 0
 
         for kalshi_pos in market_positions:
             ticker = kalshi_pos["ticker"]
@@ -130,15 +129,24 @@ async def sync_positions_to_database():
                 strategy='manual_sync'  # Mark as synced
             ))
 
-            position_value = abs(position_count) * current_price
-            total_value += position_value
-
-            print(f"   ➕ {ticker}: {side} {abs(position_count)} @ ${current_price:.2f} = ${position_value:.2f}")
-
         # One transaction: a failed insert rolls the delete back
-        print("🔄 Replacing all database positions...")
         import aiosqlite
         async with aiosqlite.connect(db_manager.db_path) as db:
+            await db.execute("BEGIN IMMEDIATE")
+            # A fresh snapshot does not prove order history, cost basis or ownership.
+            # Recheck inside the transaction so a concurrent claim cannot be lost.
+            protected = await db.execute("""
+                SELECT 1 FROM entry_receipts WHERE state IN ('pending', 'review')
+                UNION ALL
+                SELECT 1 FROM positions p WHERE status = 'pending' OR exit_order_id IS NOT NULL
+                   OR (status = 'open' AND (live = 0 OR EXISTS (
+                       SELECT 1 FROM entry_receipts r WHERE r.position_id = p.id
+                   )))
+                LIMIT 1
+            """)
+            if await protected.fetchone():
+                print("Sync stopped. Reconcile protected entries or exits first. No rows replaced.")
+                return False
             await db.execute("DELETE FROM positions")
             for position in new_positions:
                 row = asdict(position)
@@ -154,7 +162,6 @@ async def sync_positions_to_database():
 
         print(f"\n✅ Sync complete!")
         print(f"📊 Active positions: {active_positions}")
-        print(f"💰 Total position value: ${total_value:.2f}")
         
         return True
         

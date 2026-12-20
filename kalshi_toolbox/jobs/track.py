@@ -12,7 +12,7 @@ import asyncio
 from datetime import datetime, timedelta
 from typing import Optional
 
-from kalshi_toolbox.utils.database import DatabaseManager, Position, TradeLog
+from kalshi_toolbox.utils.database import DatabaseManager, Position, TradeLog, owner_managed
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.utils.logging_setup import setup_logging, get_trading_logger
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
@@ -201,7 +201,7 @@ async def run_tracking(db_manager: Optional[DatabaseManager] = None, live: bool 
         from kalshi_toolbox.jobs.execute import (place_profit_taking_orders, place_stop_loss_orders,
                                       reconcile_resting_exit)
         for position in (await db_manager.get_open_live_positions()) if live else []:
-            if position.exit_order_id:
+            if not owner_managed(position) and position.exit_order_id:
                 try:
                     await reconcile_resting_exit(position, kalshi_client, db_manager)
                 except Exception as e:
@@ -232,7 +232,9 @@ async def run_tracking(db_manager: Optional[DatabaseManager] = None, live: bool 
             logger.info(f"   Stop-loss: {stop_loss_results['orders_placed']} orders")
         
         # Step 2: Continue with existing position tracking (market resolution, etc.)
-        open_positions = await db_manager.get_open_live_positions()
+        open_positions = [
+            row for row in await db_manager.get_open_live_positions() if not owner_managed(row)
+        ]
 
         if not open_positions:
             logger.info("No open positions to track.")

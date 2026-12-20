@@ -10,7 +10,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Optional, Dict
 
-from kalshi_toolbox.utils.database import DatabaseManager, Position, TradeLog
+from kalshi_toolbox.utils.database import DatabaseManager, Position, TradeLog, owner_managed
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.clients.kalshi_client import KalshiClient, KalshiAPIError, KalshiOrderOutcomeUnknown
@@ -21,7 +21,7 @@ from kalshi_toolbox.config.trading_mode import entry_mode, stop_current_run, tra
 
 def _entry_candidate(position: Position, *, reserved: bool) -> bool:
     return (
-        isinstance(position, Position)
+        isinstance(position, Position) and not owner_managed(position)
         and (type(position.id) is int and 0 < position.id < 2**63 if reserved else position.id is None)
         and type(position.live) in (bool, int) and position.live == 0
         and position.status == "open"
@@ -36,6 +36,24 @@ def _entry_candidate(position: Position, *, reserved: bool) -> bool:
     )
 
 
+async def _untouched_market(client: KalshiClient, ticker: str) -> bool:
+    """Require two complete, empty ticker-filtered pages. Never adopt existing activity."""
+    def empty(page, key):
+        return (
+            isinstance(page, dict) and page.get(key) == [] and page.get("cursor") == ""
+            and "error" not in page and "errors" not in page
+            and page.get("success", True) is True
+            and page.get("status_code", 200) == 200
+        )
+
+    try:
+        return empty(await client.get_positions(ticker=ticker), "market_positions") and empty(
+            await client.get_orders(ticker=ticker, status="resting"), "orders"
+        )
+    except Exception:
+        return False
+
+
 async def process_candidate(
     position: Position, live_mode: bool, db_manager: DatabaseManager, kalshi_client: KalshiClient
 ) -> Optional[bool]:
@@ -46,6 +64,8 @@ async def process_candidate(
         if not _entry_candidate(position, reserved=False):
             return None
         snapshot = replace(position)
+        if not await _untouched_market(kalshi_client, snapshot.market_id) or entry_mode() is not True:
+            return None
         row_id = await db_manager.add_position(snapshot, reserve_market=True)
         if type(row_id) is not int or row_id <= 0 or position != snapshot or entry_mode() is not True:
             return None
@@ -93,6 +113,9 @@ async def execute_position(
             or cents * snapshot.quantity + fee > balance["balance"]
             or position != snapshot or entry_mode() is not True
         ):
+            return False
+        # An order from another device can arrive during the quote and balance reads.
+        if not await _untouched_market(kalshi_client, snapshot.market_id) or entry_mode() is not True:
             return False
         if await db_manager.begin_entry(snapshot, request_id, cents) is not True:
             return False
@@ -219,6 +242,9 @@ async def place_sell_limit_order(
     """
     logger = get_trading_logger("sell_limit_order")
 
+    if owner_managed(position):
+        return False
+
     # Lowest-layer paper guard: no caller can send a sell without live=True.
     if not live:
         logger.warning(f"Not selling {position.market_id}: paper mode (live=False); "
@@ -332,12 +358,14 @@ async def _cancel_exit_above(position: Position, limit_cents: int, kalshi_client
     refreshed in place from the DB (the caller books the new sell against it). Any
     read, cancel or booking problem returns False and leaves the id set.
     """
+    if owner_managed(position):
+        return False
     oid = position.exit_order_id
 
     async def refresh(expected_oid) -> bool:
         fresh = await db_manager.get_position_by_market_and_side(position.market_id,
                                                                  position.side)
-        if fresh is None or fresh.id != position.id or fresh.exit_order_id != expected_oid:
+        if fresh is None or owner_managed(fresh) or fresh.id != position.id or fresh.exit_order_id != expected_oid:
             return False
         vars(position).update(vars(fresh))
         return True
@@ -683,6 +711,8 @@ async def reconcile_resting_exit(position: Position, kalshi_client: KalshiClient
     or "unchanged". A read or field problem books nothing, counts one failure and
     keeps the stored id and baseline for the next pass; only a good read clears it.
     """
+    if owner_managed(position):
+        return "unchanged"
     logger = get_trading_logger("exit_fill")
     coid = _pending_coid(position.exit_order_id)
     if coid:
@@ -784,6 +814,8 @@ async def place_profit_taking_orders(
         logger.info(f"📊 Checking {len(positions)} positions for profit-taking opportunities")
         
         for position in positions:
+            if owner_managed(position):
+                continue
             try:
                 results['positions_processed'] += 1
                 
@@ -884,6 +916,8 @@ async def place_stop_loss_orders(
         logger.info(f"🛡️ Checking {len(positions)} positions for stop-loss protection")
         
         for position in positions:
+            if owner_managed(position):
+                continue
             try:
                 results['positions_processed'] += 1
                 

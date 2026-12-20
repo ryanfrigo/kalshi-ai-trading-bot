@@ -178,3 +178,50 @@ async def test_quote_and_cost_guards_run_before_claim(db, data):
     exchange.cancel_order.assert_not_awaited()
     assert not await ledger(db)
     assert not await db.get_open_live_positions()
+
+
+@pytest.mark.parametrize("field,rows", [
+    ("market_positions", [{"ticker": "SAMPLE-A", "position_fp": "1.00"}]),
+    ("market_positions", [{"ticker": "SAMPLE-A", "position_fp": "-0.25"}]),
+    ("market_positions", [{"ticker": "SAMPLE-A", "position_fp": "0.00"}]),
+    ("market_positions", [{"ticker": "SAMPLE-A"}]),
+    ("market_positions", [{"ticker": "OTHER", "position_fp": "0.00"}]),
+    ("orders", [{"ticker": "SAMPLE-A", "outcome_side": "yes"}]),
+    ("orders", [{"ticker": "SAMPLE-A", "outcome_side": "no"}]),
+    ("orders", [None]), ("orders", None),
+])
+async def test_any_existing_or_unknown_activity_prevents_a_new_entry(db, field, rows):
+    exchange = Exchange()
+    read = exchange.get_positions if field == "market_positions" else exchange.get_orders
+    read.return_value = {field: rows, "cursor": ""}
+    assert not await process_candidate(proposal(), True, db, exchange)
+    assert not await db.get_open_positions()
+    assert not await ledger(db)
+    exchange.place_order.assert_not_awaited()
+    exchange.cancel_order.assert_not_awaited()
+
+
+@pytest.mark.parametrize("page", [
+    {"orders": []}, {"orders": [], "cursor": None},
+    {"orders": [], "cursor": "next"}, {"orders": [], "cursor": "", "error": "fixture"},
+])
+async def test_uncertain_resting_page_prevents_a_new_entry(db, page):
+    exchange = Exchange()
+    exchange.get_orders.return_value = page
+    assert not await process_candidate(proposal(), True, db, exchange)
+    exchange.place_order.assert_not_awaited()
+    assert not await ledger(db)
+
+
+async def test_manual_activity_during_evaluation_stops_at_the_second_read(db):
+    exchange = Exchange()
+    exchange.get_positions.side_effect = [
+        {"market_positions": [], "cursor": ""},
+        {"market_positions": [{"ticker": "SAMPLE-A", "position_fp": "2.00"}], "cursor": ""},
+    ]
+    assert not await process_candidate(proposal(), True, db, exchange)
+    assert exchange.get_positions.await_count == 2
+    exchange.place_order.assert_not_awaited()
+    exchange.cancel_order.assert_not_awaited()
+    assert not await ledger(db)
+    assert not await db.get_open_live_positions()

@@ -49,6 +49,18 @@ class Position:
     exit_order_filled: Optional[float] = None  # its fill count already recorded
     exit_order_read_failures: Optional[int] = None  # consecutive unreadable reads of it
 
+def owner_managed(position: Position) -> bool:
+    """A known import or mixed holding must never be adopted by an exit job.
+
+    The absence of a label is not independent proof of ownership.
+    """
+    strategy = str(getattr(position, "strategy", "") or "").strip().casefold()
+    reason = str(getattr(position, "rationale", "") or "").strip().casefold()
+    return strategy in {"manual", "manual_sync", "external", "mixed", "imported", "unknown"} or (
+        reason == "synced from kalshi"
+    )
+
+
 @dataclass
 class TradeLog:
     """Represents a closed trade for logging and analysis."""
@@ -1025,7 +1037,8 @@ class DatabaseManager(TradingLoggerMixin):
             await db.execute("""
                 UPDATE positions 
                 SET live = 1, entry_price = ?
-                WHERE id = ?
+                WHERE id = ? AND status = 'open' AND live = 0
+                  AND NOT EXISTS (SELECT 1 FROM entry_receipts WHERE position_id = positions.id)
             """, (entry_price, position_id))
             await db.commit()
         self.logger.info(f"Updated position {position_id} to live.")

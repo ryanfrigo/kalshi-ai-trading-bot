@@ -14,7 +14,7 @@ Fixes:
 import asyncio
 import os
 import pytest
-from tests.entry_fakes import enable_fixture_mode, full_reply, mock_recording
+from tests.entry_fakes import empty_market, enable_fixture_mode, full_reply, mock_recording
 from datetime import datetime
 from unittest.mock import AsyncMock, Mock
 
@@ -122,7 +122,7 @@ def _mock_clients(market_prices: dict):
     db_mock = mock_recording(AsyncMock())
     db_mock.update_position_to_live = AsyncMock(return_value=None)
 
-    kalshi_mock = Mock()
+    kalshi_mock = empty_market(Mock())
     kalshi_mock.get_market = AsyncMock(return_value={"market": {"status": "active", **market_prices}})
     kalshi_mock.place_order = AsyncMock(side_effect=full_reply)
     # Ample balance so the pre-order balance guard passes by default.

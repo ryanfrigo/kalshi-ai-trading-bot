@@ -18,6 +18,14 @@ The bot checks the [Kalshi V2 order response](https://docs.kalshi.com/api-refere
 
 The estimate used in the balance check follows the general fee calculation in this repository. Rates vary by market. Verify actual fees from account records before reporting performance. This check alone cannot enforce a financial allocation.
 
+## Combining manual and automated activity
+
+Before a directional buy, the bot asks for [positions](https://docs.kalshi.com/api-reference/portfolio/get-positions) and [resting orders](https://docs.kalshi.com/api-reference/orders/get-orders) on that ticker. Both reads must be complete and empty. Even a zero-quantity row is evidence of prior activity. The bot checks again after reading the quote and balance. Activity can still arrive after the last read.
+
+The sync script labels imported holdings `manual_sync`. These rows remain visible to portfolio checks. The automatic exit scans skip them, including rows with an outstanding exit identifier. The script refuses to replace pending rows, unresolved receipts, tracked exits and open positions linked to an entry receipt. It still replaces other local rows and uses a midpoint for imported holdings. Never use that midpoint as proof of cost basis.
+
+An old row without a label can have ambiguous provenance. Keep automatic trading off in a shared account unless independent controls can prove ownership and enforce the allocation. Direct commands such as bulk liquidation are outside these safeguards.
+
 ## Resolving uncertainty
 
 A pending or review receipt prevents another directional buy against that database. A fresh scan, an empty inventory snapshot or a restarted process cannot establish whether an earlier request was filled. An order ID alone also leaves the request unresolved.

@@ -29,3 +29,9 @@ def mock_recording(db):
     db.begin_entry = AsyncMock(return_value=True)
     db.finish_entry = AsyncMock(side_effect=finish)
     return db
+
+
+def empty_market(client):
+    client.get_positions = AsyncMock(return_value={"market_positions": [], "cursor": ""})
+    client.get_orders = AsyncMock(return_value={"orders": [], "cursor": ""})
+    return client

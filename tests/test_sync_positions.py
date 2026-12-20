@@ -279,3 +279,28 @@ async def test_mismatched_or_crossed_quote_cannot_replace_history(world, market)
     world.markets = {"NEW1": market}
     assert await sp.sync_positions_to_database() is False
     assert _rows(world.db_path) == OLD_ONLY
+
+
+@pytest.mark.parametrize("state", ["pending", "review", "partial", "filled", "saved_exit"])
+async def test_sync_cannot_erase_an_unresolved_request_or_verified_inventory(world, state):
+    await _seed(world.db_path)
+    with sqlite3.connect(world.db_path) as con:
+        if state == "saved_exit":
+            con.execute("UPDATE positions SET exit_order_id='fixture-exit'")
+        else:
+            con.execute("""
+                INSERT INTO entry_receipts (
+                    position_id, client_order_id, market_id, side, requested_count, limit_cents, state
+                ) SELECT id, 'fixture', market_id, side, quantity, 33, ? FROM positions
+            """, (state,))
+    assert await sp.sync_positions_to_database() is False
+    assert _rows(world.db_path) == OLD_ONLY
+
+
+async def test_sync_output_omits_position_details(world, capsys):
+    await _seed(world.db_path)
+    world.pages = {None: {"market_positions": [_row("FICTIONAL-HOLDING")], "cursor": ""}}
+    assert await sp.sync_positions_to_database()
+    captured = capsys.readouterr()
+    assert "FICTIONAL-HOLDING" not in captured.out + captured.err
+    assert "$" not in captured.out

@@ -1,7 +1,7 @@
 import asyncio
 import os
 import pytest
-from tests.entry_fakes import enable_fixture_mode, full_reply
+from tests.entry_fakes import empty_market, enable_fixture_mode, full_reply
 from unittest.mock import patch, AsyncMock
 from datetime import datetime
 
@@ -40,7 +40,7 @@ async def test_execute_position_places_live_order(monkeypatch):
 
     # Create a mock KalshiClient
     from unittest.mock import Mock
-    mock_kalshi_client = Mock()
+    mock_kalshi_client = empty_market(Mock())
     mock_kalshi_client.place_order = AsyncMock(side_effect=full_reply)
     mock_kalshi_client.close = AsyncMock()
     # execute_position fetches live prices before ordering (issue #42 sanity guards)
@@ -110,7 +110,7 @@ async def test_execute_position_skips_order_when_balance_insufficient(monkeypatc
     test_position.id = await db_manager.add_position(test_position)
 
     from unittest.mock import Mock
-    mock_kalshi_client = Mock()
+    mock_kalshi_client = empty_market(Mock())
     mock_kalshi_client.place_order = AsyncMock()
     mock_kalshi_client.close = AsyncMock()
     mock_kalshi_client.get_market = AsyncMock(return_value={

@@ -73,17 +73,17 @@ class FakeKalshi:
         if getattr(self, "positions_error", None):
             raise self.positions_error
         if hasattr(self, "position_rows"):
-            return {"market_positions": list(self.position_rows)}
+            return {"market_positions": list(self.position_rows), "cursor": ""}
         rows = []
         held = getattr(self, "held", {})
         if held.get("yes"):
             rows.append({"ticker": ticker, "position_fp": f"{held['yes']:.2f}"})
         elif held.get("no"):
             rows.append({"ticker": ticker, "position_fp": f"{-held['no']:.2f}"})
-        return {"market_positions": rows}
+        return {"market_positions": rows, "cursor": ""}
 
     async def get_orders(self, ticker=None, status=None, **kw):
-        return {"orders": list(getattr(self, "resting", []))}
+        return {"orders": list(getattr(self, "resting", [])), "cursor": ""}
 
     async def _held_on_side(self, ticker, side):
         return getattr(self, "held", {}).get(side.lower())
