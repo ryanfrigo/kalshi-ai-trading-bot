@@ -30,7 +30,7 @@ from kalshi_toolbox.config.trading_mode import run_blocks_write, stop_current_ru
 from kalshi_toolbox.utils.direct_receipts import verify_acknowledgement
 from kalshi_toolbox.risk.risk_governor import runtime_file
 from kalshi_toolbox.utils.balances import (
-    amount_cents, balance_cents, fixed_amount, fixed_count, money_math, signed_count,
+    amount_cents, balance_cents, fixed_count, has_position_mark, money_math, signed_count,
     whole_cent_limit as _limit_cents,
 )
 from kalshi_toolbox.utils.fees import affordable_contracts
@@ -41,7 +41,7 @@ from kalshi_toolbox.utils.exposure import (
 )
 from kalshi_toolbox.utils.order_evidence import direction, identifier, position_size
 from kalshi_toolbox.utils.records import RecordError
-from kalshi_toolbox.utils.pagination import PageLimitReached, fetch_all_pages, iter_pages
+from kalshi_toolbox.utils.pagination import fetch_all_pages, iter_pages
 
 logger = logging.getLogger(__name__)
 
@@ -275,9 +275,11 @@ async def account_brief(kalshi_client, governor=None) -> Dict[str, Any]:
     list isn't proof of completeness: it only means none of these checks tripped.
 
     The built-in governor provides an in-memory preview. It never initializes a
-    baseline here. Third-party check adapters must provide their own read-only
+    baseline here. Incomplete records stop this preview without changing the
+    saved risk state. Third-party check adapters must provide their own read-only
     implementation. Account values and identifiers in this result stay private.
     """
+    from kalshi_toolbox.agent.brief import read_positions
     from kalshi_toolbox.risk.preview import Preview, governor_preview
     from kalshi_toolbox.risk.risk_governor import RiskGovernor
 
@@ -287,59 +289,15 @@ async def account_brief(kalshi_client, governor=None) -> Dict[str, Any]:
 
     read_errors = []
     try:
-        cash, pv = balance_cents(await kalshi_client.get_balance())
+        balance = await kalshi_client.get_balance()
+        cash, pv = balance_cents(balance)
+        marked = has_position_mark(balance)
     except Exception:
         cash = pv = 0
+        marked = False
         read_errors.append("balance")
 
-    async def position_page(**params):
-        response = await kalshi_client.get_positions(**params)
-        if not isinstance(response, dict):
-            raise ValueError
-        if not isinstance(response.get("market_positions"), list):
-            read_errors.append("positions: no list")
-            return {**response, "market_positions": []}
-        return response
-
-    def position_money(row, key):
-        try:
-            return float(fixed_amount(str(row[key])))
-        except (KeyError, ValueError):
-            read_errors.append("position: unreadable dollar field")
-            return None
-
-    positions, tickers = [], set()
-    try:
-        page_stream = iter_pages(position_page, "market_positions", max_pages=30)
-        async with aclosing(page_stream):
-            async for rows in page_stream:
-                for mp in rows:
-                    if not isinstance(mp, dict):
-                        read_errors.append("positions: bad row")
-                        continue
-                    ticker = mp.get("ticker")
-                    if not isinstance(ticker, str) or not ticker.strip() or ticker in tickers:
-                        read_errors.append("positions: missing or duplicate ticker")
-                        continue
-                    tickers.add(ticker)
-                    try:
-                        fp = position_size(mp, ticker)
-                    except (KeyError, ValueError):
-                        read_errors.append(f"position {ticker}")
-                        continue
-                    if fp:
-                        positions.append({
-                            "ticker": ticker,
-                            "side": "YES" if fp > 0 else "NO",
-                            "count": int(fp.copy_abs()) if fp == int(fp) else float(fp.copy_abs()),
-                            "exposure": position_money(mp, "market_exposure_dollars"),
-                            "traded": position_money(mp, "total_traded_dollars"),
-                        })
-    except PageLimitReached:
-        read_errors.append("positions: page cap")
-    except Exception:
-        read_errors.append("positions: incomplete read")
-
+    positions = await read_positions(kalshi_client, read_errors, marked=marked)
     resting, order_ids = [], set()
     try:
         page_stream = iter_pages(kalshi_client.get_orders, "orders", status="resting")
@@ -379,6 +337,10 @@ async def account_brief(kalshi_client, governor=None) -> Dict[str, Any]:
     if builtin:
         current = None if "balance" in read_errors else cash + pv
         summary = governor_preview(gov, before, current)
+        if current is not None and read_errors:
+            # Keep any actual risk warnings. This additional stop is preview-only.
+            summary["halted"] = True
+            summary["reasons"] = [*summary["reasons"], "SNAPSHOT_INCOMPLETE"]
         if current is not None and summary["daily_pnl_cents"] is None:
             read_errors.append("governor")
     else:

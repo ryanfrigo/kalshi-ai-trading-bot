@@ -19,12 +19,13 @@ class FakeGovernor:
 
 
 class FakeClient:
-    def __init__(self, pages=(), orders=(), orders_fail=False, orders_cursor=""):
+    def __init__(self, pages=(), orders=(), orders_fail=False, orders_cursor="", mark=0):
         self.pages, self.orders, self.orders_fail, self.cursors = list(pages), list(orders), orders_fail, []
         self.orders_cursor = orders_cursor
+        self.mark = mark
 
     async def get_balance(self):
-        return {"balance": 1000, "portfolio_value": 250}
+        return {"balance": 1000, "portfolio_value": self.mark}
 
     async def get_positions(self, **params):
         self.cursors.append(params.get("cursor"))
@@ -37,7 +38,9 @@ class FakeClient:
 
 
 def _pos(ticker, fp="3.00"):
-    return {"ticker": ticker, "position_fp": fp, "market_exposure_dollars": "2.70", "total_traded_dollars": "2.70"}
+    # Turnover includes past trades. A flat market has no remaining cost.
+    cost = "0.00" if fp == "0.00" else "0.10"
+    return {"ticker": ticker, "position_fp": fp, "market_exposure_dollars": cost, "total_traded_dollars": "2.70"}
 
 
 async def _brief(client):
@@ -45,7 +48,9 @@ async def _brief(client):
 
 
 async def test_a_clean_read_reports_no_errors_and_converts_cents():
-    b = await _brief(FakeClient(pages=[{"cursor": "", "market_positions": [_pos("A"), _pos("B", "-2.00")]}]))
+    b = await _brief(FakeClient(mark=250, pages=[{
+        "cursor": "", "market_positions": [_pos("A"), _pos("B", "-2.00")],
+    }]))
     assert b["read_errors"] == []
     assert (b["cash"], b["portfolio"], b["equity"]) == (10.0, 2.5, 12.5)
     assert [(p["ticker"], p["side"], p["count"]) for p in b["positions"]] == [("A", "YES", 3), ("B", "NO", 2)]
@@ -254,7 +259,8 @@ class CountingClient(FakeClient):
 
 async def test_the_governor_gets_the_same_balance_reply_as_the_brief():
     gov = FakeGovernor()
-    c = CountingClient([{"balance": 1000, "portfolio_value": 250}], pages=[{"cursor": "", "market_positions": []}])
+    c = CountingClient([{"balance": 1000, "portfolio_value": 250}],
+                       pages=[{"cursor": "", "market_positions": [_pos("A")]}])
     b = await account_brief(c, governor=gov)
     assert gov.equity == 1250 and b["equity"] == 12.5 and c.bals == []
 
@@ -288,7 +294,7 @@ async def test_a_partial_balance_reaches_the_governor_as_unreadable():
 async def test_fixed_point_only_read_used_for_both_governor_and_display():
     gov = FakeGovernor()
     c = CountingClient([{"balance_dollars": "10.0000", "portfolio_value_dollars": "2.5099"}],
-                       pages=[{"cursor": "", "market_positions": []}])
+                       pages=[{"cursor": "", "market_positions": [_pos("A")]}])
     b = await account_brief(c, governor=gov)
     assert gov.equity == 1250 and b["read_errors"] == []
     assert (b["cash"], b["portfolio"], b["equity"]) == (10.0, 2.5, 12.5)

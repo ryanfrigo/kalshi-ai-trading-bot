@@ -1,0 +1,109 @@
+"""Private, partial account views. Retain verified rows and flag any missing evidence."""
+
+from contextlib import aclosing
+from decimal import Decimal
+
+from kalshi_toolbox.utils.balances import fixed_amount
+from kalshi_toolbox.utils.exposure import holding_cost
+from kalshi_toolbox.utils.order_evidence import position_size
+from kalshi_toolbox.utils.pagination import PageLimitReached, iter_pages
+from kalshi_toolbox.utils.position_book import check_event_coverage, unique_ticker
+
+
+def _number(amount: Decimal) -> float:
+    """Keep the display API numeric without silently rounding an exchange value."""
+    value = float(amount)
+    if Decimal(str(value)) != amount:
+        raise ValueError("Amount cannot be displayed exactly")
+    return value
+
+
+def _position(row: dict, ticker: str, errors: list[str]) -> dict | None:
+    try:
+        size = position_size(row, ticker)
+        absolute = size.copy_abs()
+        count = int(absolute) if absolute == int(absolute) else _number(absolute)
+    except ValueError:
+        errors.append(f"position {ticker}")
+        return None
+
+    try:
+        # A missing basis may be charged at face value for risk checks.
+        # Only report an actual dollar value here, never the fallback estimate.
+        _, cost = holding_cost(row, ticker)
+        if size and "market_exposure_dollars" not in row:
+            raise ValueError("Missing cost")
+        exposure = _number(cost)
+    except ValueError:
+        exposure = None
+        errors.append("position: unreadable dollar field")
+
+    if not size:
+        return None  # Historical turnover on a flat position is allowed.
+    try:
+        traded = _number(fixed_amount(row.get("total_traded_dollars")))
+    except ValueError:
+        traded = None
+        errors.append("position: unreadable dollar field")
+    return {
+        "ticker": ticker,
+        "side": "YES" if size > 0 else "NO",
+        "count": count,
+        "exposure": exposure,
+        "traded": traded,
+    }
+
+
+async def read_positions(client, errors: list[str], *, marked: bool) -> list[dict]:
+    """Read each page once. Older adapters may omit event totals throughout."""
+    positions, tickers, events = [], set(), set()
+    has_events = None
+    absent = object()
+    totals = absent
+
+    async def position_page(**params):
+        nonlocal totals
+        response = await client.get_positions(**params)
+        if not isinstance(response, dict):
+            raise ValueError
+        totals = response.get("event_positions", absent)
+        if not isinstance(response.get("market_positions"), list):
+            errors.append("positions: no list")
+            return {**response, "market_positions": []}
+        return response
+
+    try:
+        pages = iter_pages(position_page, "market_positions", max_pages=30)
+        async with aclosing(pages):
+            async for rows in pages:
+                start = len(positions)
+                for row in rows:
+                    if not isinstance(row, dict):
+                        errors.append("positions: bad row")
+                        continue
+                    try:
+                        ticker = unique_ticker(row, "ticker", tickers)
+                    except ValueError:
+                        errors.append("positions: missing or duplicate ticker")
+                        continue
+                    position = _position(row, ticker, errors)
+                    if position is not None:
+                        positions.append(position)
+
+                if has_events is None:
+                    has_events = totals is not absent
+                if has_events != (totals is not absent):
+                    errors.append("positions: inconsistent event coverage")
+                if totals is not absent:
+                    try:
+                        check_event_coverage(totals, len(positions) - start, events)
+                    except ValueError:
+                        errors.append("positions: inconsistent event coverage")
+    except PageLimitReached:
+        errors.append("positions: page cap")
+    except Exception:
+        errors.append("positions: incomplete read")
+
+    if marked and not positions and not any(e.startswith("position") for e in errors):
+        errors.append("positions: unexplained portfolio value")
+    return positions

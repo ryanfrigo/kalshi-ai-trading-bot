@@ -25,18 +25,37 @@ class Portfolio:
     events: tuple[dict, ...]
 
 
-def _unique_ticker(row: dict, field: str, seen: set[str]) -> str:
+def checked_ticker(value: object) -> str:
+    """Accept bounded market and event labels without control or markup characters."""
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", value):
+        raise ValueError("Invalid ticker")
+    return value
+
+
+def unique_ticker(row: dict, field: str, seen: set[str]) -> str:
     if not isinstance(row, dict):
         raise ValueError("Invalid position")
-    ticker = row.get(field)
-    if (
-        not isinstance(ticker, str)
-        or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", ticker)
-        or ticker in seen
-    ):
-        raise ValueError("Invalid or repeated position")
+    ticker = checked_ticker(row.get(field))
+    if ticker in seen:
+        raise ValueError("Repeated position")
     seen.add(ticker)
     return ticker
+
+
+def check_event_coverage(totals: object, open_here: int, events: set[str]) -> None:
+    """Check the supplied event summaries against this page of unfiltered positions."""
+    if not isinstance(totals, list):
+        raise ValueError("Missing event positions")
+    positive = 0
+    for row in totals:
+        unique_ticker(row, "event_ticker", events)
+        require_primary(row)
+        cost = fixed_amount(row.get("event_exposure_dollars"))
+        require_whole_alias(row, "event_exposure", cost, 100)
+        if cost:
+            positive += 1
+    if (open_here and not totals) or positive > open_here:
+        raise ValueError("Unconfirmed event coverage")
 
 
 async def read_portfolio(client, *, allow_cash_only: bool = False) -> Portfolio:
@@ -70,28 +89,17 @@ async def read_portfolio(client, *, allow_cash_only: bool = False) -> Portfolio:
         ):
             return {**page, "event_positions": []}
         totals = page.get("event_positions")
-        if not isinstance(totals, list):
-            raise ValueError("Missing event positions")
 
         open_here = 0
         for row in rows:
-            ticker = _unique_ticker(row, "ticker", markets)
+            ticker = unique_ticker(row, "ticker", markets)
             if "position_fp" not in row:
                 raise ValueError("Missing position count")
             size, _ = holding_cost(row, ticker)
             if size:
                 open_here += 1
 
-        positive = 0
-        for row in totals:
-            _unique_ticker(row, "event_ticker", events)
-            require_primary(row)
-            cost = fixed_amount(row.get("event_exposure_dollars"))
-            require_whole_alias(row, "event_exposure", cost, 100)
-            if cost:
-                positive += 1
-        if (open_here and not totals) or positive > open_here:
-            raise ValueError("Unconfirmed event coverage")
+        check_event_coverage(totals, open_here, events)
         held += open_here
         return {**page, "event_positions": [dict(row) for row in totals]}
 
