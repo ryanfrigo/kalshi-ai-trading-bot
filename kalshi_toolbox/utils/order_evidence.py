@@ -10,6 +10,7 @@ from kalshi_toolbox.utils.account_scope import (
     require_primary_subaccount as require_primary_subaccount,
 )
 from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_count, signed_count
+from kalshi_toolbox.utils.order_values import execution_prices, require_order_units
 from kalshi_toolbox.utils.pagination import iter_pages, successful_read
 from kalshi_toolbox.utils.records import same_records
 
@@ -116,6 +117,7 @@ def verify_identity(order: dict, ticker: str, side: str, action: str) -> str:
 @exact_amounts()
 def verify_quantity(order: dict, maximum: Decimal, *, allow_resting: bool = False) -> Decimal:
     """Reject inconsistent terminal states. A canceled order may have a partial fill."""
+    require_order_units(order)
     status = order["status"]
     if status not in TERMINAL and not (allow_resting and status == "resting"):
         raise ValueError("unverified order status")
@@ -144,10 +146,12 @@ def verify_quantity(order: dict, maximum: Decimal, *, allow_resting: bool = Fals
 @exact_amounts()
 def side_limit(order: dict, side: str) -> Decimal:
     """Limit on the original leg, excluding fills with contradictory leg prices."""
-    price = fixed_amount(order[f"{side}_price_dollars"])
-    other = "no_price_dollars" if side == "yes" else "yes_price_dollars"
-    if not 0 < price < 1 or (other in order and fixed_amount(order[other]) + price != 1):
-        raise ValueError("unverified order price")
+    if side not in ("yes", "no") or f"{side}_price_dollars" not in order:
+        raise ValueError("missing order price")
+    yes, no = execution_prices(order)
+    price = yes if side == "yes" else no
+    if price is None:
+        raise ValueError("missing order price")
     return price
 
 
@@ -226,6 +230,8 @@ def verify_submission(order: dict, submitted: dict) -> None:
 @exact_amounts()
 def verify_progress(listing: dict, detail: dict, maximum: Decimal, total: Decimal, side: str) -> None:
     """A detail read can advance a resting order. It cannot rewrite a terminal one."""
+    require_order_units(listing)
+    require_order_units(detail)
     prior_status = listing.get("status")
     if "status" in listing and prior_status not in (*TERMINAL, "resting"):
         raise ValueError("unverified earlier status")

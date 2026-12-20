@@ -17,12 +17,12 @@ from kalshi_toolbox.utils.balances import (
     fixed_count,
     require_whole_alias,
 )
-from kalshi_toolbox.utils.exposure import resting_prices
 from kalshi_toolbox.utils.order_evidence import (
     direction,
     identifier,
     require_primary_subaccount,
 )
+from kalshi_toolbox.utils.order_values import execution_prices
 from kalshi_toolbox.utils.pagination import successful_read
 
 
@@ -70,11 +70,7 @@ def read_fill(row: dict) -> Fill:
     request = identifier(row["client_order_id"]) if "client_order_id" in row else None
     trade = identifier(row["trade_id"]) if "trade_id" in row else None
     fee = fixed_amount(row["fee_cost"]) if "fee_cost" in row else None
-    # Check the original strings before a whole-cent alias can reduce precision.
-    for field in ("yes_price_dollars", "no_price_dollars"):
-        if field in row and fixed_amount(row[field]).as_tuple().exponent < -4:
-            raise ValueError("invalid fill price")
-    yes, no = resting_prices(row)
+    yes, no = execution_prices(row)
     if yes is None and no is not None:
         yes = 1 - no
     created = execution_time(row["created_time"]) if "created_time" in row else None
@@ -165,7 +161,7 @@ def check_execution(record: dict, parts: list[Fill]) -> Decimal:
     side = record["side"]
     buy = record["action"] == "buy"
     # A legacy price could be an average. Only use a stated limit.
-    yes, no = resting_prices(receipt)
+    yes, no = execution_prices(receipt)
     limit = yes if side == "yes" else no
     if limit is None and ("order_type" in record or "requested_price" in record):
         limit = fixed_amount(str(record.get("requested_price", record["price"])))

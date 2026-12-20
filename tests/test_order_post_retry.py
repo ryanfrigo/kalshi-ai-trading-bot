@@ -78,6 +78,8 @@ async def test_timeout_then_found_returns_order_without_resend():
     {"yes_price_dollars": "0.4500", "no_price_dollars": "0.5500"},
     {"no_price_dollars": "0.4400"}, {"time_in_force": "immediate_or_cancel"},
     {"reduce_only": True},
+    {"no_price": 56}, {"yes_price": 45}, {"no_price_dollars": "0.54000"},
+    {"initial_count": 2}, {"fill_count": True}, {"remaining_count": 1},
 ])
 async def test_timeout_does_not_recover_a_different_or_incomplete_order(bad):
     h, trace = _router([httpx.ReadTimeout("private")], [receipt(**bad)])

@@ -12,6 +12,11 @@ from kalshi_toolbox.utils.order_evidence import (
     position_size,
     require_primary,
 )
+from kalshi_toolbox.utils.order_values import (
+    reported_contracts as reported_contracts,
+    reported_limit as reported_limit,
+    resting_prices as resting_prices,
+)
 from kalshi_toolbox.utils.pagination import fetch_all_pages
 
 
@@ -60,20 +65,6 @@ def holding_cost(row: dict, ticker: str) -> tuple[Decimal, Decimal]:
     return size, basis
 
 
-def reported_contracts(row: dict, key: str) -> Decimal | None:
-    """Read an optional order quantity, checking agreement of both unit formats."""
-    value = fixed_count(row[key + "_fp"]) if key + "_fp" in row else None
-    if key in row:
-        raw = row[key]
-        if type(raw) not in (str, int):
-            raise ValueError("invalid contract count")
-        legacy = fixed_count(str(raw))
-        if value is not None and value != legacy:
-            raise ValueError("conflicting contract counts")
-        return legacy
-    return value
-
-
 def resting_terms(row: dict) -> tuple[str | None, Decimal]:
     """Both canonical directions must agree. Legacy rows may have no direction."""
     require_primary(row)
@@ -90,31 +81,6 @@ def resting_terms(row: dict) -> tuple[str | None, Decimal]:
         return direction(row), left
     except (TypeError, KeyError):
         raise ValueError("invalid order direction") from None
-
-
-def reported_limit(row: dict, side: str) -> Decimal | None:
-    """Validate a reported price leg, including whole-cent aliases when supplied."""
-    key = side + "_price"
-    raw = key + "_dollars"
-    price = fixed_amount(row[raw]) if raw in row else None
-    if key in row:
-        cents = row[key]
-        if type(cents) is not int or not 0 < cents < 100:
-            raise ValueError("invalid legacy limit")
-        if price is not None and money_math().multiply(price, 100) != cents:
-            raise ValueError("conflicting limits")
-        price = money_math().divide(cents, 100)
-    if price is not None and not 0 < price < 1:
-        raise ValueError("invalid order limit")
-    return price
-
-
-def resting_prices(row: dict) -> tuple[Decimal | None, Decimal | None]:
-    """Check every reported price without inventing an absent leg."""
-    yes, no = reported_limit(row, "yes"), reported_limit(row, "no")
-    if yes is not None and no is not None and money_math().add(yes, no) != 1:
-        raise ValueError("conflicting price legs")
-    return yes, no
 
 
 def resting_cost(row: dict) -> tuple[Decimal, Decimal]:

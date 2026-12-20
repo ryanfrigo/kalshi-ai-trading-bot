@@ -16,6 +16,7 @@ from kalshi_toolbox.utils.order_evidence import (
     require_primary,
     requested_direction,
 )
+from kalshi_toolbox.utils.order_values import reported_contracts
 
 
 @dataclass(frozen=True)
@@ -29,16 +30,7 @@ class Acknowledgement:
 
 def reported_count(row: dict, name: str) -> Decimal | None:
     """A legacy integer may corroborate a fixed-point string. Never choose between them."""
-    values = set()
-    for field in (name, name + "_fp"):
-        if field in row:
-            value = row[field]
-            if field == name and type(value) is int:
-                value = str(value)
-            values.add(fixed_count(value))
-    if len(values) > 1:
-        raise ValueError("conflicting quantities")
-    return next(iter(values), None)
+    return reported_contracts(row, name)
 
 
 def _terms(row: dict, sent: dict, oid: str, count: Decimal, price: Decimal) -> None:
