@@ -2,6 +2,10 @@
 
 Start with the [offline study](PAPER_STUDY.md). It needs no account. The portfolio bot is a separate application and can spend money.
 
+## CLI confirmations
+
+Spell out long options on `run`, `daily`, `trade`, `close` and `close-all`. The parser rejects abbreviated confirmations, policy overrides and strategy flags before opening a client. Update any local scripts that used prefixes. The [custom example](../examples/06_custom_bot.py) permits repeated previews only. Run its fictional mode with `python3 -SB -m examples.06_custom_bot --demo 1` from the checkout.
+
 ## Python and MCP previews
 
 The Python helpers `place_guarded_order` and `close_position` default to `dry=True`. The MCP tools `trade` and `close` default to `confirm=false`. Use literal booleans for confirmation, preview and policy flags. Strings such as `"false"`, numbers and null are invalid. Use JSON integers for contract counts and numbers for limit prices in dollars. A malformed request can raise an MCP validation error or return `ok=false`. Stop on either result.

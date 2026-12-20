@@ -1657,6 +1657,7 @@ def build_parser() -> argparse.ArgumentParser:
     # --- run ---
     p_run = subparsers.add_parser(
         "run",
+        allow_abbrev=False,
         help="Start the trading bot (lower-risk settings by default)",
         description=(
             "Launch one of the example trading strategies. Default is the AI "
@@ -1714,6 +1715,7 @@ def build_parser() -> argparse.ArgumentParser:
     # --- daily ---
     p_daily = subparsers.add_parser(
         "daily",
+        allow_abbrev=False,
         help="Bounded once-through daily run (governor + governed trade + snapshot)",
         description=(
             "Run a single governed trading cycle and exit — the right shape for a "
@@ -1743,6 +1745,7 @@ def build_parser() -> argparse.ArgumentParser:
     # --- trade (agent's guarded order tool) ---
     p_trade = subparsers.add_parser(
         "trade",
+        allow_abbrev=False,
         help="Place ONE guarded, journaled order (the agent's hands). Dry by default.",
         description=(
             "Place a single order through the full guard stack (risk governor, "
@@ -1773,6 +1776,7 @@ def build_parser() -> argparse.ArgumentParser:
     # --- close (agent's guarded sell/exit tool) ---
     p_close = subparsers.add_parser(
         "close",
+        allow_abbrev=False,
         help="Close (sell) ONE position with a marketable limit. Dry by default.",
         description=(
             "Sell the side actually held for a ticker (capped to held count) at "
@@ -2049,6 +2053,7 @@ def build_parser() -> argparse.ArgumentParser:
     # --- close-all ---
     p_close = subparsers.add_parser(
         "close-all",
+        allow_abbrev=False,
         help="Place limit sell orders to close every open position on Kalshi",
         description=(
             "Best-effort liquidation: query Kalshi for open positions and place "
