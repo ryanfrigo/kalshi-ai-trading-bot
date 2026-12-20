@@ -547,7 +547,8 @@ def test_agent_files_follow_runtime_override(tmp_path, monkeypatch):
     assert len(load_settlements()) == len(load_learnings()) == 1
     assert len([p for p in runtime.iterdir() if p.suffix != ".lock"]) == 4
     assert {p.name for p in runtime.glob("*.lock")} == {
-        "decision_journal.jsonl.lock", "settlements.jsonl.lock", "edge_policy.json.lock"
+        "decision_journal.jsonl.lock", "settlements.jsonl.lock", "edge_policy.json.lock",
+        "learnings.jsonl.lock",
     }
     monkeypatch.setenv("KALSHI_RUNTIME_DIR", "relative")
     with pytest.raises(ValueError, match="absolute"):

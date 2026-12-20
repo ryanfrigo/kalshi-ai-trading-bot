@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 from collections import Counter, defaultdict
 from fractions import Fraction
+from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 from kalshi_toolbox.agent.journal import compatible_with_account, is_pending
@@ -40,7 +41,8 @@ from kalshi_toolbox.utils.balances import fixed_count
 from kalshi_toolbox.utils.order_evidence import (
     direction, identifier, requested_direction, require_primary,
 )
-from kalshi_toolbox.utils.records import RecordError
+from kalshi_toolbox.utils.records import RecordError, append_locked, read_records, writer_lock
+from kalshi_toolbox.utils.strict_json import loads
 
 DEFAULT_LEARNINGS_PATH = "data/runtime/learnings.jsonl"
 
@@ -471,47 +473,56 @@ def flag_rules(
 # 5. Learnings store — append-only audit trail (IO layer)
 # ---------------------------------------------------------------------------
 
-def load_learnings(path: str = DEFAULT_LEARNINGS_PATH) -> List[Dict[str, Any]]:
-    p = runtime_file(DEFAULT_LEARNINGS_PATH, path)
-    if not p.exists():
-        return []
-    out: List[Dict[str, Any]] = []
-    for line in p.read_text().splitlines():
-        line = line.strip()
-        if line:
-            try:
-                out.append(json.loads(line))
-            except ValueError:
-                continue
-    return out
+def _dedup_key(rec: dict) -> tuple[str, str]:
+    if isinstance(rec, dict):
+        kind, claim = rec.get("kind"), rec.get("claim")
+        if isinstance(kind, str) and kind.strip() and isinstance(claim, str) and claim.strip():
+            return kind, claim
+    raise RecordError("Invalid learning. Preserve the records and review a copy.")
 
 
-def _dedup_key(rec: Dict[str, Any]) -> Tuple[Any, Any]:
-    return (rec.get("kind"), rec.get("claim"))
+def _read_learnings(path: Path, strict: bool) -> list[dict]:
+    rows = read_records(path, strict=strict)
+    if strict and len({_dedup_key(row) for row in rows}) != len(rows):
+        raise RecordError("Duplicate learning. Review the original records.")
+    return rows
+
+
+def load_learnings(path: str = DEFAULT_LEARNINGS_PATH, *, strict: bool = False) -> list[dict]:
+    """Use strict reads for decisions. Allow partial recovery only for inspection."""
+    return _read_learnings(runtime_file(DEFAULT_LEARNINGS_PATH, path), strict)
+
+
+def pending_learnings(candidates: list[dict], previous: list[dict]) -> list[dict]:
+    """Validate the whole batch and show each new claim only once."""
+    known = {_dedup_key(row) for row in previous}
+    new = []
+    for row in candidates:
+        key = _dedup_key(row)
+        if key not in known:
+            known.add(key)
+            new.append(row)
+    try:
+        # Prevent a malformed candidate from making the next strict read fail.
+        encoded = json.dumps(candidates, allow_nan=False)
+        if loads(encoded, exact_numbers=True) != candidates:
+            raise ValueError
+    except (ValueError, TypeError, RecursionError):
+        raise RecordError("Invalid learning evidence. Review the candidates.") from None
+    return new
 
 
 def append_learnings(
     candidates: List[Dict[str, Any]],
     path: str = DEFAULT_LEARNINGS_PATH,
 ) -> List[Dict[str, Any]]:
-    """Append only NEW candidate learnings, deduped by (kind, claim).
-
-    Dedup is against both the existing file and within this batch, so a single
-    call never writes the same learning twice. Returns the records actually
-    written (the genuinely new ones).
-    """
-    existing = {_dedup_key(r) for r in load_learnings(path)}
-    new: List[Dict[str, Any]] = []
-    for c in candidates:
-        key = _dedup_key(c)
-        if key in existing:
-            continue
-        existing.add(key)
-        new.append(c)
-    if new:
-        p = runtime_file(DEFAULT_LEARNINGS_PATH, path)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        with p.open("a") as f:
-            for c in new:
-                f.write(json.dumps(c) + "\n")
-    return new
+    """Deduplicate and append under one private lock shared by cooperating writers."""
+    p = runtime_file(DEFAULT_LEARNINGS_PATH, path)
+    if not candidates:
+        _read_learnings(p, strict=True)
+        return []
+    with writer_lock(p):
+        new = pending_learnings(candidates, _read_learnings(p, strict=True))
+        if new:
+            append_locked(p, new)
+        return new
