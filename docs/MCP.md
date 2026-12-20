@@ -65,6 +65,22 @@ For example, a fictional holding of 8.50 YES with an earlier order able to consu
 
 Always inspect `ok`, `dry`, `journaled`, warnings and `fill_count`. Even with `ok=true`, a live request can leave every contract open. The journal records `reduce_only_ioc` with the request **before** dispatch. Adapters must forward `reduce_only=True` and confirm those submitted terms with `reduce_only_ioc=true` on the outer reply. A conflicting response keeps the request pending. Preserve the journal and reconcile actual [orders](https://docs.kalshi.com/api-reference/orders/get-order) and [fills](https://docs.kalshi.com/api-reference/portfolio/get-fills) by exact IDs. Never retry automatically.
 
+### If an order times out
+
+Pause submissions. A timeout can hide a fill. Never resend to find out. Reconcile the original request and order IDs with open orders, fills and manual activity in the exchange.
+
+New guarded account requests use two local files, `decision_journal.jsonl` and `decision_journal.jsonl.requests.jsonl` by default. Make both accessible only to their owner. Pause writers and back up the whole runtime together. Preserve the originals on any mismatch. Deleting or recreating the index can hide evidence.
+
+Practice without keys or an account. This terminal command uses temporary fictional files and returns `pending` with exit code 1.
+
+```sh
+python -B -m kalshi_toolbox.agent.journal_check --example timeout
+```
+
+Try `accepted` for an acknowledgement without a final receipt, `partial` for a matching partial fill, or `lost` for a missing journal. To check an inactive backup, replace `--example timeout` with the path to the journal copy and keep its index alongside it. The [offline checker](../kalshi_toolbox/agent/journal_check.py) reports fixed messages and leaves the copies untouched.
+
+A check exits with 1 for review or 0 when the local evidence agrees. It cannot establish ownership, verify exchange activity or detect both files restored to the same older state. Records written before indexing require separate review. Keep files and private output out of issues.
+
 ### When a market check refuses
 
 The CLI and MCP `trade` and `close` helpers require a matching [market response](https://docs.kalshi.com/api-reference/market/get-market) even with an explicit limit. A missing ticker, an inactive or expired contract, an inconsistent book or a conflicting legacy field can return `market_not_tradeable`. Check that the requested side has a visible bid for a sale or an ask for a purchase. The helpers accept whole-cent limits only. They never round a sub-cent price into a different order.
