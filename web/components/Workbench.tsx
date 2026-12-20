@@ -1,7 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { defaultRule, ledger, preset, python, orderCap, ruleJson, run, sourceRevision, totals, type Rule } from "@/lib/workbench";
+import {
+  defaultRule, ledger, maxRuleBytes, orderCap, parseRule, preset, python,
+  ruleJson, run, sourceRevision, totals, type Rule,
+} from "@/lib/workbench";
 import { downloadText } from "@/lib/download";
 import { money } from "@/lib/quotes";
 import { GITHUB_URL } from "@/lib/site";
@@ -26,13 +29,62 @@ function Slider({ name, value, min, max, unit = "¢", change }: {
   </label>;
 }
 
-function Controls({ rule, pinned, pin, change, reset }: {rule: Rule; pinned: Rule | null; pin: () => void; change: (patch: Partial<Rule>) => void; reset: () => void}) {
-  const forecast = rule.method === "forecast";
-  return <section className={ui.controls} aria-label="Entry rule">
+function RuleHeader({ rule, open, reset }: {rule: Rule; open: (next: Rule) => void; reset: () => void}) {
+  const chooser = useRef<HTMLInputElement>(null);
+  const request = useRef(0);
+  const [notice, setNotice] = useState<{rule: Rule; text: string; error?: boolean} | null>(null);
+  // A slow local read must never undo a newer edit, reset or file choice.
+  useEffect(() => () => { request.current++; }, [rule]);
+
+  async function read(input: HTMLInputElement) {
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    const id = ++request.current;
+    let next: Rule | null = null;
+    if (file.size <= maxRuleBytes) {
+      try {
+        const bytes = await file.arrayBuffer();
+        next = parseRule(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
+      } catch {
+        // Keep the current rule. Do not display file names or OS diagnostics.
+      }
+    }
+    if (id !== request.current) return;
+    if (!next) {
+      setNotice({ rule, text: "Rule unchanged. Open a saved JSON rule up to 16 KB.", error: true });
+      return;
+    }
+    open(next);
+    setNotice({ rule: next, text: "Opened rule on sample " + next.sample + "." });
+  }
+
+  return <div>
     <div className={ui.ruleHeader}>
       <h2>Entry rule</h2>
-      <button type="button" className={ui.reset} onClick={reset}><Icon name="replay" size={14}/> Reset</button>
+      <div className={ui.fileActions}>
+        <input hidden ref={chooser} type="file" accept=".json,application/json" aria-label="Rule JSON"
+          onChange={event => void read(event.currentTarget)}/>
+        <button type="button" className={ui.reset} aria-label="Open rule file" title="Open a local JSON rule"
+          onClick={() => chooser.current?.click()}>Open</button>
+        <button type="button" className={ui.reset} aria-label="Save rule file" title="Save rule.json"
+          onClick={() => downloadText("rule.json", ruleJson(rule), "application/json")}>Save</button>
+        <button type="button" className={ui.reset} onClick={reset}><Icon name="replay" size={14}/> Reset</button>
+      </div>
     </div>
+    <p role="status" className={ui.fileNotice} data-error={notice?.error}>
+      {notice?.rule === rule && notice.text}
+    </p>
+  </div>;
+}
+
+function Controls({ rule, pinned, pin, change, open, reset }: {
+  rule: Rule; pinned: Rule | null; pin: () => void;
+  change: (patch: Partial<Rule>) => void; open: (next: Rule) => void; reset: () => void;
+}) {
+  const forecast = rule.method === "forecast";
+  return <section className={ui.controls} aria-label="Entry rule">
+    <RuleHeader rule={rule} open={open} reset={reset}/>
     <div role="group" aria-label="Choose a strategy" className={ui.switch}>
       {(["yes", "no", "forecast"] as const).map(method => (
         <button type="button" key={method} aria-pressed={method === rule.method} onClick={() => change({method})}>
@@ -149,6 +201,7 @@ export default function Workbench() {
     <noscript>Enable JavaScript to edit the rule or <a href={GITHUB_URL + "/blob/" + sourceRevision + "/kalshi_toolbox/workbench.py"}>open the standalone Python file</a>.</noscript>
     <div className={ui.board}>
       <Controls rule={rule} pinned={pinned} change={change} pin={() => setPinned(pinned ? null : rule)}
+        open={next => { setRule(next); setJump({market: 0, count: 0}); setExpanded(0); }}
         reset={() => { change(defaultRule); setView("performance"); setPinned(null); setExpanded(0); }}/>
       <section className={ui.results} aria-label="Simulation results">
         <div className={ui.toolbar}>
@@ -191,6 +244,7 @@ export default function Workbench() {
         <pre><code>{preset(rule)}</code></pre>
         <p>The Python download includes the simulator. Run <code>python3 strategy.py --csv</code> to print your decisions.</p>
         <h3>Use the repository</h3>
+        <p>Open a saved JSON file under Entry rule to restore its controls and sample. Pin a baseline first to compare the two. The browser reads the file locally.</p>
         <p>Save the files in a private folder called <code>paper-inputs</code> beside your checkout. From the repository root, run with Python 3.12+.</p>
         <div className={ui.saveRules}>
           <button type="button" onClick={() => downloadText("rule.json", ruleJson(rule), "application/json")}><Icon name="download" size={14}/> rule.json</button>
@@ -200,7 +254,7 @@ export default function Workbench() {
         </div>
         <pre><code>python3 -SB -m kalshi_toolbox.paper --demo --rule ../paper-inputs/rule.json{pinned && " --compare ../paper-inputs/baseline.json"}{view === "stress" && " --holdout-pct 25 --explain"}</code></pre>
         <p><a href="/tools/forecast-lab#timing">Test response time <Icon name="arrow" size={13}/></a></p>
-        <p><a href={GITHUB_URL + "/blob/cfd0fa75a1fdc9c37aa919ca1c1cde7715dce853/docs/PAPER_STUDY.md"}
+        <p><a href={GITHUB_URL + "/blob/e8d2154d801210c0418f5d00cdfe0d2a62e4c908/docs/PAPER_STUDY.md"}
           target="_blank" rel="noopener noreferrer">Test your own books and forecasts <Icon name="northeast" size={13}/></a></p>
       </details>
     </div>

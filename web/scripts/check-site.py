@@ -474,6 +474,47 @@ def return_to_bill(page, direct=True):
     page.emulate_media(reduced_motion="reduce")
 
 
+def reopen_rule(page, board, results):
+    """Exercise local file choice without passing a user path or any outside file."""
+    save = board.get_by_role("button", name="Save rule file")
+    with page.expect_download() as first:
+        save.press("Enter")
+    assert first.value.suggested_filename == "rule.json"
+    data = first.value.path().read_bytes()
+    assert json.loads(data)["sample"] == 3
+    assert json.loads(data)["rule"]["cost"] == 1
+
+    board.get_by_role("button", name="Buy NO", exact=True).click()
+    results.get_by_role("combobox").select_option("2")
+    open_rule = board.get_by_role("button", name="Open rule file")
+    opened_url = page.url
+
+    def choose(content):
+        with page.expect_file_chooser() as chooser:
+            open_rule.press("Enter")
+        chooser.value.set_files({"name": "local-only.json", "mimeType": "application/json",
+                                 "buffer": content})
+
+    for bad in (b'{"notes":"omit-this"}', data.ljust(16385)):
+        choose(bad)
+        expect(board).to_contain_text("Rule unchanged")
+        expect(board).not_to_contain_text("omit-this")
+        expect(board).not_to_contain_text("local-only")
+        expect(results.get_by_role("combobox")).to_have_value("2")
+        expect(board.get_by_role("button", name="Buy NO", exact=True)).to_have_attribute("aria-pressed", "true")
+    choose(data)
+    expect(board).to_contain_text("Opened rule on sample 3.")
+    expect(results.get_by_role("combobox")).to_have_value("3")
+    expect(board.get_by_role("slider", name="Cost per forecast")).to_have_value("1")
+    expect(board.get_by_role("button", name="Clear baseline")).to_be_visible()
+    expect(results.get_by_role("button", name=re.compile("^Sample 1"))).to_contain_text("-$0.60")
+    with page.expect_download() as second:
+        save.press("Enter")
+    assert second.value.path().read_bytes() == data and page.url == opened_url
+    assert board.get_by_label("Rule JSON").input_value() == ""
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 def strategy_builder(page, javascript):
     visit(page, "/")
     board = page.get_by_role("region", name="Paper trading simulator")
@@ -558,7 +599,9 @@ def strategy_builder(page, javascript):
         assert plan["format"] == "kalshibot.rule.v1"
         assert plan["sample"] == 3 and plan["rule"]["method"] == method
     local.press("Enter")
+    reopen_rule(page, board, results)
     board.get_by_role("button", name="Reset").click()
+    expect(board).not_to_contain_text("Opened rule")
     log = board.get_by_role("region", name="Decision log")
     expect(log).not_to_contain_text("-$0.00")
     log.get_by_role("button", name="Explain market 1", exact=True).press("Enter")

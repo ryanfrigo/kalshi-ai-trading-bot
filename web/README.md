@@ -11,6 +11,12 @@
 
 The [replay](https://kalshi-community.vercel.app/replay) runs a different two-bot exercise with a synthetic signal advantage. Some reference tools use the public preview revision in [lib/quickstart.ts](lib/quickstart.ts). Their setup commands include that revision. No performance example here is a live result.
 
+### Reopen a rule
+
+Select **Save** under Entry rule. The JSON contains one rule and its sample. To compare two files, **Open** the first, **Pin as baseline**, then **Open** the second. Both run on the second file's sample. The pinned settings survive a successful import. Reset clears both. **Run locally** can save both files on the same sample for Python.
+
+Files are read on this device. The builder accepts only the [same JSON settings as Python](../docs/PAPER_STUDY.md#run-a-second-rule), up to 16 KiB. Opening an invalid file leaves the current controls and baseline alone. No code is executed from a file. Keep private settings off shared devices.
+
 ### Why did worse prices help?
 
 [Open sample 5 at +2¢](https://kalshi-community.vercel.app/#missed-fill). In the final 12 fictional markets, the forecast rule buys 15 contracts instead of 19. It spends 30¢ more on the 15 it keeps, avoids a $1.84 loss on four contracts and pays 6¢ less in fees. Forecast costs are unchanged. The result improves by $1.60.

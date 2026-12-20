@@ -22,6 +22,12 @@
 .builder noscript a { text-decoration: underline; }
 .board { background: white; display: grid; grid-template-columns: clamp(305px,29.5%,360px) minmax(0,1fr); overflow: hidden; border: 1px solid #dedfd9; border-radius: 16px; box-shadow: 0 3px 8px #30301d05, 0 1px 2px #302c1310; }
 .controls { display: flex; flex-direction: column; padding: calc(var(--pad) - 3px) var(--pad) var(--pad); border-right: 1px solid var(--line); background: #fdfdfc; }
+.ruleHeader { gap: 5px; flex-wrap: wrap; }
+.fileActions { display: flex; align-items: center; gap: 14px; }
+.fileActions button:last-child::before { content: ""; width: 1px; height: 14px; background: var(--line); margin-right: 7px; }
+.fileNotice { font-size: 13px; color: var(--grey); line-height: 1.5; }
+.fileNotice:not(:empty) { margin-top: 7px; }
+.fileNotice[data-error=true] { color: #9e3213; }
 .reset { min-height: 32px; gap: 5px; color: var(--grey); font-size: 13px; }
 .switch { gap: 2px; margin: 15px 0 26px; background: #efefeb; padding: 4px; border-radius: 9px; }
 .switch button { flex: 1; font-size: 13px; font-weight: 525; min-height: 34px; text-align: center; color: #565852; border: 1px solid transparent; border-radius: 6px; }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import bundle from "../lib/workbench-source.json" with { type: "json" };
-import { defaultRule, run, comparison, stressTest, ruleJson, ledger, python, orderCap, totals } from "../lib/workbench.ts";
+import { defaultRule, run, comparison, stressTest, ruleJson, parseRule, ledger, python, orderCap, totals } from "../lib/workbench.ts";
 
 test("default display explains a gross win that became a loss", () => {
   const rows = run(defaultRule);
@@ -25,6 +25,58 @@ test("skipped forecasts still cost money, a price rule never pays for one", () =
   assert.equal(totals(run(common)).net, 0);
   const paid = totals(run({ ...common, method: "forecast" }));
   assert.deepEqual([paid.fills, paid.net, paid.drawdown, paid.cost], [0, -240, 240, 240]);
+});
+
+test("restore every control, sample and generated file from a saved rule", () => {
+  for (const method of ["yes", "no", "forecast"]) {
+    for (let sample = 1; sample <= 6; sample++) {
+      for (const choices of [
+        defaultRule, { limit: 99, size: 20, min_edge: 20, cost: 100, move: 10 },
+        { limit: 1, size: 1, min_edge: 1, cost: 0, move: 0 },
+      ]) {
+        const rule = { ...choices, method, sample };
+        const saved = ruleJson(rule);
+        const restored = parseRule(saved);
+        assert.deepEqual(restored, rule);
+        assert.equal(python(restored), python(rule));
+        assert.equal(ruleJson(restored), saved);
+      }
+    }
+  }
+  const reordered = '{"sample":4,"rule":{"cost":0,"move":2,"min_edge":1,"size":1,"limit":33,"method":"no"},"format":"kalshibot.rule.v1"}';
+  assert.equal(parseRule(reordered.padEnd(16_384)).sample, 4);
+  assert.equal(parseRule(reordered.padEnd(16_385)), null);
+});
+
+test("reject ambiguous or unsupported JSON before it can reach generated Python", () => {
+  const saved = ruleJson(defaultRule);
+  for (const raw of [
+    "", "{}", "null", "[]", "1", "true", "print('not a rule')", saved + saved,
+    saved.replace(".v1", ".v2"),
+    saved.replace('"rule": {', '"extra": true, "rule": {'),
+    saved.replace('"rule": {', '"rule": {"note": 0,'),
+    saved.replace('"rule": {', '"rule": {"__proto__": {},'),
+    saved.replace('"rule": {', '"rule": {"limit": 99,'),
+    saved.replace('"rule": {', '"rule": {"\\u006cimit": 99,'),
+    saved.replace('"rule": {', '"sample": 2, "rule": {'),
+    saved.replace('"limit": 60,', ''),
+    saved.replace('"limit": 60', '"size": 2'),
+    saved.replace('"size": 5', '"size": 5e0'),
+    saved.replace('"size": 5', '"size": 5.0'),
+    saved.replace('"cost": 0', '"cost": 0.00000000000000000000000001'),
+    saved.replace('"sample": 1', '"sample": 6.000000000000000000000001'),
+    saved.replace('"yes"', '"yes\\nprint(12)"'),
+    saved.replace('"yes"', '["yes"]'),
+    saved.replace('"move": 0', '"move": false'),
+    saved.replace('"limit": 60', '"limit": "60"'),
+  ]) assert.equal(parseRule(raw), null);
+  for (const key of Object.keys(defaultRule)) {
+    for (const value of [-1, null, 999, false, {}, "bad"]) {
+      const input = JSON.parse(saved);
+      (key === "sample" ? input : input.rule)[key] = value;
+      assert.equal(parseRule(JSON.stringify(input)), null);
+    }
+  }
 });
 
 test("out of range or untrusted controls never enter generated Python", () => {

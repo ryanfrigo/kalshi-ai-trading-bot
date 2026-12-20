@@ -28,6 +28,29 @@ export function ruleJson(rule: Rule) {
   }, null, 2) + "\n";
 }
 
+export const maxRuleBytes = 16_384;
+
+// Only the fixed rule schema is accepted. Never retain the input text or
+// interpolate it into the downloaded Python, the DOM or an error message.
+export function parseRule(text: string): Rule | null {
+  if (text.length > maxRuleBytes) return null;
+  try {
+    const data = JSON.parse(text);
+    if (data?.format !== "kalshibot.rule.v1" || Object.keys(data).length !== 3 ||
+        !data.rule || Object.keys(data.rule).length !== 6) return null;
+    // JSON.parse silently keeps the last duplicate key and rounds some
+    // fractions to integers. Python rejects both. All valid keys and strings
+    // are colon-free, with three fields at the root and six inside "rule".
+    if (text.split(":").length - 1 !== 9 || /:\s*-?[0-9]+[.eE]/.test(text)) return null;
+    const { method, limit, size, min_edge, cost, move } = data.rule;
+    const rule: Rule = { method, limit, size, min_edge, cost, move, sample: data.sample };
+    check(rule);
+    return rule;
+  } catch {
+    return null;
+  }
+}
+
 export function comparison(current: Rule, pinned: Rule | null) {
   return Array.from({ length: 6 }, (_, n) => {
     const sample = n + 1;

@@ -40,6 +40,8 @@ Keep the printed SHA-256 separately. Follow [scoring a private receipt](#use-a-p
 
 ## Run a second rule
 
+To compare in a browser, open the [builder](https://kalshi-community.vercel.app/) and choose **Open** under Entry rule. Select the JSON file. To compare two rules, open the baseline first, pin it, then open the challenger. Both use the challenger's sample. Choose **Save** to keep the active rule or **Run locally** to download both. The browser reads the files locally and accepts only a single rule in the format below, up to 16 KiB.
+
 Use the included [forecast example](../examples/forecast.json) or save a modified copy outside the checkout. The runner accepts data only and rejects extra fields or executable code.
 
 ```json
