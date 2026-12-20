@@ -13,6 +13,7 @@ import logging
 import math
 import re
 import uuid
+from contextlib import aclosing
 from decimal import Decimal
 from fractions import Fraction
 from functools import partial
@@ -241,29 +242,31 @@ async def account_brief(kalshi_client, governor=None) -> Dict[str, Any]:
 
     positions, tickers = [], set()
     try:
-        async for rows in iter_pages(position_page, "market_positions", max_pages=30):
-            for mp in rows:
-                if not isinstance(mp, dict):
-                    read_errors.append("positions: bad row")
-                    continue
-                ticker = mp.get("ticker")
-                if not isinstance(ticker, str) or not ticker.strip() or ticker in tickers:
-                    read_errors.append("positions: missing or duplicate ticker")
-                    continue
-                tickers.add(ticker)
-                try:
-                    fp = position_size(mp, ticker)
-                except (KeyError, ValueError):
-                    read_errors.append(f"position {ticker}")
-                    continue
-                if fp:
-                    positions.append({
-                        "ticker": ticker,
-                        "side": "YES" if fp > 0 else "NO",
-                        "count": int(fp.copy_abs()) if fp == int(fp) else float(fp.copy_abs()),
-                        "exposure": position_money(mp, "market_exposure_dollars"),
-                        "traded": position_money(mp, "total_traded_dollars"),
-                    })
+        page_stream = iter_pages(position_page, "market_positions", max_pages=30)
+        async with aclosing(page_stream):
+            async for rows in page_stream:
+                for mp in rows:
+                    if not isinstance(mp, dict):
+                        read_errors.append("positions: bad row")
+                        continue
+                    ticker = mp.get("ticker")
+                    if not isinstance(ticker, str) or not ticker.strip() or ticker in tickers:
+                        read_errors.append("positions: missing or duplicate ticker")
+                        continue
+                    tickers.add(ticker)
+                    try:
+                        fp = position_size(mp, ticker)
+                    except (KeyError, ValueError):
+                        read_errors.append(f"position {ticker}")
+                        continue
+                    if fp:
+                        positions.append({
+                            "ticker": ticker,
+                            "side": "YES" if fp > 0 else "NO",
+                            "count": int(fp.copy_abs()) if fp == int(fp) else float(fp.copy_abs()),
+                            "exposure": position_money(mp, "market_exposure_dollars"),
+                            "traded": position_money(mp, "total_traded_dollars"),
+                        })
     except PageLimitReached:
         read_errors.append("positions: page cap")
     except Exception:
@@ -271,35 +274,37 @@ async def account_brief(kalshi_client, governor=None) -> Dict[str, Any]:
 
     resting, order_ids = [], set()
     try:
-        async for rows in iter_pages(kalshi_client.get_orders, "orders", status="resting"):
-            for order in rows:
-                if not isinstance(order, dict):
-                    read_errors.append("resting_orders: bad row")
-                    continue
-                identity = order.get("order_id")
-                if not isinstance(identity, str) or not identity.strip() or identity in order_ids:
-                    read_errors.append("resting_orders: missing or duplicate ID")
-                    continue
-                order_ids.add(identity)
-                remaining = order.get("remaining_count_fp")
-                try:
-                    if not fixed_count(remaining):
-                        raise ValueError
-                    resting_terms(order)
-                except ValueError:
-                    remaining = None
-                    read_errors.append("resting_orders: unreadable count")
-                ticker = order.get("ticker")
-                if not isinstance(ticker, str) or not ticker.strip():
-                    ticker = None
-                    read_errors.append("resting_orders: missing ticker")
-                resting.append({
-                    "ticker": ticker,
-                    "outcome_side": order.get("outcome_side"),
-                    "no_price": order.get("no_price_dollars"),
-                    "remaining": remaining,
-                    "order_id": identity,
-                })
+        page_stream = iter_pages(kalshi_client.get_orders, "orders", status="resting")
+        async with aclosing(page_stream):
+            async for rows in page_stream:
+                for order in rows:
+                    if not isinstance(order, dict):
+                        read_errors.append("resting_orders: bad row")
+                        continue
+                    identity = order.get("order_id")
+                    if not isinstance(identity, str) or not identity.strip() or identity in order_ids:
+                        read_errors.append("resting_orders: missing or duplicate ID")
+                        continue
+                    order_ids.add(identity)
+                    remaining = order.get("remaining_count_fp")
+                    try:
+                        if not fixed_count(remaining):
+                            raise ValueError
+                        resting_terms(order)
+                    except ValueError:
+                        remaining = None
+                        read_errors.append("resting_orders: unreadable count")
+                    ticker = order.get("ticker")
+                    if not isinstance(ticker, str) or not ticker.strip():
+                        ticker = None
+                        read_errors.append("resting_orders: missing ticker")
+                    resting.append({
+                        "ticker": ticker,
+                        "outcome_side": order.get("outcome_side"),
+                        "no_price": order.get("no_price_dollars"),
+                        "remaining": remaining,
+                        "order_id": identity,
+                    })
     except Exception:
         read_errors.append("resting_orders")
 

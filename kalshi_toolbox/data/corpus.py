@@ -19,6 +19,7 @@ import gzip
 import json
 import os
 import tempfile
+from contextlib import aclosing
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -69,10 +70,11 @@ async def fetch_snapshot(started_at: datetime, *, clock=_now, transport=None, ma
             try:
                 response.raise_for_status()
                 data = bytearray()
-                async for block in response.aiter_bytes():
-                    if len(data) + len(block) > _MAX_PAGE_BYTES:
-                        raise SnapshotError("oversize")
-                    data.extend(block)
+                async with aclosing(response.aiter_bytes()) as blocks:
+                    async for block in blocks:
+                        if len(data) + len(block) > _MAX_PAGE_BYTES:
+                            raise SnapshotError("oversize")
+                        data.extend(block)
                 _check_age(response, clock())
                 try:
                     page = loads(data)
@@ -84,8 +86,10 @@ async def fetch_snapshot(started_at: datetime, *, clock=_now, transport=None, ma
             finally:
                 await response.aclose()
 
-        async for events in iter_pages(get_page, "events", page_size=100, max_pages=max_pages):
-            rows.extend(snapshot_rows(events, "", seen=seen))
+        page_stream = iter_pages(get_page, "events", page_size=100, max_pages=max_pages)
+        async with aclosing(page_stream):
+            async for events in page_stream:
+                rows.extend(snapshot_rows(events, "", seen=seen))
 
     finished = clock()
     if (started_at.utcoffset() is None or finished.utcoffset() is None

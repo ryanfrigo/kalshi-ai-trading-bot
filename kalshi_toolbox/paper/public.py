@@ -5,6 +5,7 @@ https://docs.kalshi.com/getting_started/orderbook_responses
 """
 import re
 import time
+from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -41,10 +42,11 @@ class PublicMarkets:
         try:
             response.raise_for_status()
             payload = bytearray()
-            async for chunk in response.aiter_bytes():
-                if len(payload) + len(chunk) > 1_048_576:
-                    raise ValueError("Oversize market response")
-                payload.extend(chunk)
+            async with aclosing(response.aiter_bytes()) as blocks:
+                async for chunk in blocks:
+                    if len(payload) + len(chunk) > 1_048_576:
+                        raise ValueError("Oversize market response")
+                    payload.extend(chunk)
             date = parsedate_to_datetime(response.headers.get("date", ""))
             if (date.utcoffset() is None or abs(time.time() - date.timestamp()) > FRESH_SECONDS
                     or time.monotonic() - start > FRESH_SECONDS

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import aclosing
 from copy import deepcopy
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -53,18 +54,20 @@ async def read_exit_order(oid: str, ticker: str, client) -> dict:
         if error.status_code != 404:
             raise
     found = None
-    async for rows in iter_pages(
+    page_stream = iter_pages(
         client.get_historical_orders,
         "orders",
         ticker=ticker,
         page_size=1000,
         max_pages=HISTORICAL_ORDER_PAGES,
-    ):
-        for row in rows:
-            if row.get("order_id") == oid:
-                if found is not None and row != found:
-                    raise LookupError("conflicting archived orders")
-                found = row
+    )
+    async with aclosing(page_stream):
+        async for rows in page_stream:
+            for row in rows:
+                if row.get("order_id") == oid:
+                    if found is not None and row != found:
+                        raise LookupError("conflicting archived orders")
+                    found = row
     if found is None:
         raise LookupError("missing archived exit order")
     return {"order": found}
@@ -115,22 +118,24 @@ class PrimaryHistory:
             (self._current_fills, {"order_id": oid}),
             (self._historical_fills, {}),
         ):
-            async for rows in iter_pages(
+            page_stream = iter_pages(
                 fetch, "fills", page_size=1000, max_pages=5, ticker=ticker, **filters
-            ):
-                now = datetime.now(timezone.utc)
-                for row in rows:
-                    fid = identifier(row["fill_id"])
-                    if row["ticker"] != ticker or row.get("market_ticker", ticker) != ticker:
-                        raise ValueError("outside market filter")
-                    if identifier(row["order_id"]) != oid:
-                        if filters:
-                            raise ValueError("outside order filter")
-                        other.add(fid)
-                        continue
-                    part = sale_fill(row, saved, oid, now)
-                    if seen.setdefault(fid, part) != part:
-                        raise ValueError("conflicting fill copies")
+            )
+            async with aclosing(page_stream):
+                async for rows in page_stream:
+                    now = datetime.now(timezone.utc)
+                    for row in rows:
+                        fid = identifier(row["fill_id"])
+                        if row["ticker"] != ticker or row.get("market_ticker", ticker) != ticker:
+                            raise ValueError("outside market filter")
+                        if identifier(row["order_id"]) != oid:
+                            if filters:
+                                raise ValueError("outside order filter")
+                            other.add(fid)
+                            continue
+                        part = sale_fill(row, saved, oid, now)
+                        if seen.setdefault(fid, part) != part:
+                            raise ValueError("conflicting fill copies")
         if other.intersection(seen):
             raise ValueError("multiple order IDs for a fill")
         return tuple(seen.values())

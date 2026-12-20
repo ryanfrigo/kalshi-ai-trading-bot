@@ -1,6 +1,7 @@
 """Bounded reads of cursor-paginated Kalshi lists."""
 
-from typing import Any, AsyncIterator, Callable
+from contextlib import aclosing
+from typing import Any, AsyncGenerator, Callable
 
 PAGE_LIMIT = 200
 MAX_PAGES = 50
@@ -22,11 +23,13 @@ async def iter_pages(
     page_size: int | None = PAGE_LIMIT,
     max_pages: int = MAX_PAGES,
     **kw,
-) -> AsyncIterator[list[dict[str, Any]]]:
+) -> AsyncGenerator[list[dict[str, Any]], None]:
     """Require an explicit list and exhaust the cursor or fail the read.
 
     Only callers with independent proof for every record (fills) may opt into
     treating a null list as empty. A short page can still have a successor.
+    Scope direct consumption with contextlib.aclosing so validation errors
+    finish the generator before the caller closes the event loop.
     """
     seen = set()
     if page_size is not None:
@@ -56,6 +59,7 @@ async def iter_pages(
 async def fetch_all_pages(fetch: Callable, key: str, **kw) -> list[dict[str, Any]]:
     """Return rows only after the final page. Use this for all exposure checks."""
     rows = []
-    async for page in iter_pages(fetch, key, **kw):
-        rows.extend(page)
+    async with aclosing(iter_pages(fetch, key, **kw)) as page_stream:
+        async for page in page_stream:
+            rows.extend(page)
     return rows

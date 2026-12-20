@@ -2,6 +2,7 @@
 
 import json
 import re
+from contextlib import aclosing
 from decimal import Decimal
 
 from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_count, signed_count
@@ -153,20 +154,22 @@ async def find_order_by_request(coid: str, ticker: str, client) -> dict | None:
         (client.get_orders, 200, 10),
         (client.get_historical_orders, 1000, HISTORICAL_ORDER_PAGES),
     ):
-        async for rows in iter_pages(fetch, "orders", ticker=ticker, page_size=size, max_pages=pages):
-            for order in rows:
-                if not isinstance(order, dict):
-                    raise ValueError("invalid order row")
-                if order.get("client_order_id") != coid:
-                    # Manual orders may have no request ID. The same exchange
-                    # order may not double as evidence for our request.
-                    if order.get("order_id") is not None:
-                        elsewhere.add(identifier(order["order_id"]))
-                    continue
-                identifier(order["order_id"])
-                if found is not None and json.dumps(order, sort_keys=True) != json.dumps(found, sort_keys=True):
-                    raise LookupError("conflicting order receipts")
-                found = order
+        page_stream = iter_pages(fetch, "orders", ticker=ticker, page_size=size, max_pages=pages)
+        async with aclosing(page_stream):
+            async for rows in page_stream:
+                for order in rows:
+                    if not isinstance(order, dict):
+                        raise ValueError("invalid order row")
+                    if order.get("client_order_id") != coid:
+                        # Manual orders may have no request ID. The same exchange
+                        # order may not double as evidence for our request.
+                        if order.get("order_id") is not None:
+                            elsewhere.add(identifier(order["order_id"]))
+                        continue
+                    identifier(order["order_id"])
+                    if found is not None and json.dumps(order, sort_keys=True) != json.dumps(found, sort_keys=True):
+                        raise LookupError("conflicting order receipts")
+                    found = order
     if found is not None and found["order_id"] in elsewhere:
         raise LookupError("conflicting order ownership")
     return found
