@@ -6,7 +6,15 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Iterable
 
-from kalshi_toolbox.paper.study import Forecast, Limits, Outcome, Snapshot, _validate, evaluate
+from kalshi_toolbox.paper.study import (
+    Forecast,
+    Limits,
+    Outcome,
+    Snapshot,
+    _validate,
+    compare_forecasts,
+    evaluate,
+)
 from kalshi_toolbox.workbench import Rule
 
 
@@ -26,13 +34,20 @@ def _boundary(first: dict[str, datetime], percent: int | None, cutoff: datetime 
         raise ValueError("Invalid holdout timestamp") from None
 
 
-def _pair(inputs, rule: Rule, other: Rule | None, limits: Limits) -> dict:
+def _pair(inputs, rule: Rule, other: Rule | None, limits: Limits, *, score=True) -> dict:
     """Each rule starts fresh. Only one common event is removed for paired stress."""
-    left = evaluate(*inputs, rule=rule, limits=limits)
+    books, forecasts, outcomes, alternate = inputs
+    left = evaluate(books, forecasts, outcomes, rule=rule, limits=limits)
     result = {"summary": left.summary}
     if other is None:
         return result
-    right = evaluate(*inputs, rule=other, limits=limits)
+    if alternate is not None and score:
+        result["paired_forecasts"] = compare_forecasts(
+            books, forecasts, alternate, outcomes, limits=limits
+        )
+    right = evaluate(
+        books, forecasts if alternate is None else alternate, outcomes, rule=other, limits=limits
+    )
     result["comparison"] = right.summary
     a, b = left.summary["net_cents"], right.summary["net_cents"]
     difference = adjusted = None
@@ -53,6 +68,7 @@ def check_holdout(
     *,
     rule: Rule,
     other: Rule | None = None,
+    other_forecasts: Iterable[Forecast] | None = None,
     percent: int | None = None,
     cutoff: datetime | None = None,
     limits: Limits = Limits(),
@@ -65,6 +81,11 @@ def check_holdout(
     """
     books, forecasts, outcomes = list(books), list(forecasts), list(outcomes)
     _validate(books, forecasts, outcomes)
+    if other_forecasts is not None:
+        if not other or rule.method != "forecast" or other.method != "forecast":
+            raise ValueError("Two sources require two forecast rules")
+        other_forecasts = list(other_forecasts)
+        _validate(books, other_forecasts, outcomes)
     first: dict[str, datetime] = {}
     for item in books:
         first.setdefault(item.event, item.at)
@@ -76,10 +97,15 @@ def check_holdout(
 
     def evidence(items, *, before):
         tickers = {item.ticker for item in items}
+
+        def within(rows):
+            return [p for p in rows if p.ticker in tickers and (p.at < cut) == before]
+
         return (
             items,
-            [p for p in forecasts if p.ticker in tickers and (p.at < cut) == before],
-            [o for o in outcomes if o.ticker in tickers and (o.at < cut) == before],
+            within(forecasts),
+            within(outcomes),
+            within(other_forecasts) if other_forecasts is not None else None,
         )
 
     held = evidence(later, before=False)
@@ -100,5 +126,7 @@ def check_holdout(
             continue
         left = replace(rule, move=rule.move + extra)
         right = replace(other, move=other.move + extra) if other else None
-        results["stress"].append({"extra_move_cents": extra, **_pair(held, left, right, limits)})
+        results["stress"].append(
+            {"extra_move_cents": extra, **_pair(held, left, right, limits, score=False)}
+        )
     return results

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from kalshi_toolbox.paper import records
 from kalshi_toolbox.paper.holdout import check_holdout
-from kalshi_toolbox.paper.study import Limits, evaluate, synthetic
+from kalshi_toolbox.paper.study import Limits, compare_forecasts, evaluate, synthetic
 from kalshi_toolbox.workbench import RULE, SAMPLE
 
 
@@ -27,6 +27,11 @@ def _parser():
     parser.add_argument("--outcomes", type=Path, help="binary settlements for local books")
     parser.add_argument("--rule", type=Path, help="JSON rule from the builder (default Buy YES)")
     parser.add_argument("--compare", type=Path, help="second rule for the same input")
+    parser.add_argument(
+        "--compare-forecasts",
+        type=Path,
+        help="local forecasts for B, using A's forecast rule unless --compare is set",
+    )
     split = parser.add_mutually_exclusive_group()
     split.add_argument(
         "--holdout-pct",
@@ -65,7 +70,7 @@ def _parser():
 
 
 def run(args) -> dict:
-    if args.demo and (args.forecasts or args.outcomes):
+    if args.demo and (args.forecasts or args.compare_forecasts or args.outcomes):
         raise ValueError("Local records require --books")
     if args.books and args.sample:
         raise ValueError("Use --sample only with --demo")
@@ -88,6 +93,14 @@ def run(args) -> dict:
         second, other_sample = records.load_rule(args.compare)
         if sample and not args.sample and sample != other_sample:
             raise ValueError("The demo samples differ. Pick one for both with --sample")
+    alternate = None
+    if args.compare_forecasts:
+        second = second or rule
+        if not args.forecasts or rule.method != "forecast" or second.method != "forecast":
+            raise ValueError(
+                "Use --compare-forecasts with --forecasts and forecast rules for A and B"
+            )
+        alternate = records.load_rows(args.compare_forecasts, records.forecast)
     if args.holdout_pct is not None or args.holdout_from is not None:
         if args.decisions:
             raise ValueError("Holdout checks produce aggregates only. Omit --decisions")
@@ -100,6 +113,7 @@ def run(args) -> dict:
                 *inputs,
                 rule=rule,
                 other=second,
+                other_forecasts=alternate,
                 percent=args.holdout_pct,
                 cutoff=cutoff,
                 limits=limits,
@@ -115,8 +129,15 @@ def run(args) -> dict:
     }
     if args.decisions:
         report["rows"] = result.rows
-    if args.compare:
-        other = evaluate(*inputs, rule=second, limits=limits)
+    if second is not None:
+        right_inputs = inputs
+        if alternate is not None:
+            books, forecasts, outcomes = inputs
+            report["paired_forecasts"] = compare_forecasts(
+                books, forecasts, alternate, outcomes, limits=limits
+            )
+            right_inputs = books, alternate, outcomes
+        other = evaluate(*right_inputs, rule=second, limits=limits)
         left, right = result.summary["net_cents"], other.summary["net_cents"]
         report["comparison_rule"] = asdict(second)
         report["comparison"] = other.summary
@@ -157,6 +178,25 @@ def _print_summary(title: str, summary: dict):
         )
 
 
+def _print_pair(report: dict):
+    if "paired_forecasts" not in report:
+        return
+    scores = report["paired_forecasts"]
+    print(
+        f"  Matched {scores['matched_markets']} · A only {scores['a_only']} · "
+        f"B only {scores['b_only']} · different times {scores['different_times']} · "
+        f"neither {scores['neither']}"
+    )
+    if not scores["scored_markets"]:
+        print("  No settled matches. Paired scores withheld.")
+        return
+    print(
+        f"  Matched Brier on {_count(scores['scored_markets'], 'market')} in "
+        f"{_count(scores['scored_events'], 'event')} (lower is better) · "
+        f"A {scores['a_brier']} · B {scores['b_brier']} · midpoint {scores['midpoint_brier']}"
+    )
+
+
 def _print_holdout(report: dict):
     split = report["split"]
     print(f"Cutoff {split['cutoff']} · fresh paper cash for each run")
@@ -182,6 +222,7 @@ def _print_holdout(report: dict):
                 f"  A minus B {_amount(item['net_difference_cents'])} · "
                 f"without best event for A minus B {_amount(item['difference_without_best_event_cents'])}"
             )
+        _print_pair(item)
     for extra in report["skipped_extra_moves_cents"]:
         print(f"Holdout +{extra}¢ skipped because a total move would exceed 10¢")
 
@@ -205,6 +246,7 @@ def main():
     if "comparison" in report:
         _print_summary("B", report["comparison"])
         print(f"A minus B {_amount(report['net_difference_cents'])}")
+        _print_pair(report)
 
 
 if __name__ == "__main__":

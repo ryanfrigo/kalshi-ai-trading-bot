@@ -28,6 +28,33 @@ A is the default price rule. B uses simulated probabilities and charges 1¢ per 
 
 The `method` can be `yes`, `no` or `forecast`. Set `limit` from 1 to 99, `size` from 1 to 20, adverse `move` from 0 to 10, required after-fee `min_edge` from 1 to 20 and `cost` from 0 to 100. Price rules ignore the last two fields.
 
+## Compare forecast sources on identical quotes
+
+Try two copies of the same 70% forecast. In this [four-market fictional example](../examples/forecast_pair), B's final estimate arrives one second after the last quote. No external service is involved.
+
+```sh
+python3 -SB -m kalshi_toolbox.paper \
+  --books examples/forecast_pair/books.jsonl --outcomes examples/forecast_pair/outcomes.jsonl \
+  --rule examples/forecast.json \
+  --forecasts examples/forecast_pair/a.jsonl --compare-forecasts examples/forecast_pair/b.jsonl
+```
+
+| Observation | A | B |
+| --- | ---: | ---: |
+| Markets scored individually | 4 | 3 |
+| Individual Brier score | 0.19 | 0.09 |
+| Brier score on the three shared quotes | 0.09 | 0.09 |
+| Net after fees and four forecast charges | $6.60 | $8.69 |
+
+Lower Brier scores indicate smaller squared probability errors. B missed a loss. The two estimates agree on every shared quote. Swap the two filenames to check that the $2.09 difference reverses. Change the last time in a private copy of B to match A and rerun. Both ledgers should agree.
+
+For a rule-based model, human estimates or AI, keep one timestamped file per source. Use `--compare-forecasts` to reuse A's forecast rule with B's estimates. Optionally add `--compare` with another forecast rule to change B's cost or entry settings.
+
+- Trading replays use every quote independently, including missing or late responses. A missed opportunity still incurs the configured evaluation cost on an eligible book.
+- **Matched** counts the first two-sided snapshot for each market with fresh answers from both sources, before cash, size or entry filters. It uses the latest available answer from each source at that instant. Both Brier scores and the midpoint use that same snapshot. Only settled matches enter the scores. Check the event count for correlated markets.
+- **A only** and **B only** count markets with a usable answer from just one source. **Different times** means both supplied an eligible answer but never on a common quote. **Neither** includes markets without a usable two-sided book. Small or selective overlap limits what this comparison can establish.
+- Try `--holdout-from 2031-03-03T00:59:00Z`. The last two markets have one shared forecast. With `--holdout-pct 50` the cutoff lands on the third quote, one second **after** that market's two forecasts. Neither estimate enters the holdout. The last market has just one timely answer, so the paired scores are withheld. Extra price moves affect trades while the shared accuracy scores stay fixed.
+
 ## Test later events and worse prices
 
 Freeze the two rules first. Run a chronological split with the last quarter of new events held out.

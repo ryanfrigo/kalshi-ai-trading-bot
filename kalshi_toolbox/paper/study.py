@@ -202,6 +202,78 @@ def _scores(scored: dict[str, tuple[int, int]], outcomes: list[Outcome]) -> dict
     }
 
 
+def _answers(books: list[Snapshot], forecasts: list[Forecast], limits: Limits):
+    """Yield the latest eligible percentage and a stale flag at every snapshot."""
+    pending = iter(sorted(forecasts, key=lambda f: f.at))
+    next_answer = next(pending, None)
+    available: dict[str, Forecast] = {}
+    age = timedelta(seconds=limits.forecast_age)
+    for item in books:
+        while next_answer and next_answer.at <= item.at:
+            available[next_answer.ticker] = next_answer
+            next_answer = next(pending, None)
+        answer = available.get(item.ticker)
+        stale = bool(answer and item.at - answer.at > age)
+        yield (answer.yes_pct if answer and not stale else None), stale
+
+
+def _midpoint(book: Top) -> int:
+    # Keep the midpoint exact at 1/20000 dollar resolution.
+    return 10000 + book.yes_ticks - book.no_ticks
+
+
+def compare_forecasts(
+    books: Iterable[Snapshot],
+    first: Iterable[Forecast],
+    second: Iterable[Forecast],
+    outcomes: Iterable[Outcome] = (),
+    *,
+    limits: Limits = Limits(),
+) -> dict:
+    """Score the first usable common observation per market, before trading filters.
+
+    A single earlier answer, an unavailable book or predictions that never
+    overlap cannot earn either source a place in the matched denominator.
+    Settlement determines scoring only after the observation is fixed.
+    """
+    books, first, second, outcomes = list(books), list(first), list(second), list(outcomes)
+    _validate(books, first, outcomes)
+    _validate(books, second, outcomes)
+    seen_a, seen_b = set(), set()
+    events = {}
+    scores_a, scores_b = {}, {}
+    answers = zip(
+        books, _answers(books, first, limits), _answers(books, second, limits), strict=True
+    )
+    for item, (a, _), (b, _) in answers:
+        key = item.ticker
+        if item.book is None or key in events:
+            continue
+        if a is not None:
+            seen_a.add(key)
+        if b is not None:
+            seen_b.add(key)
+        if a is not None and b is not None:
+            events[key] = item.event
+            midpoint = _midpoint(item.book)
+            scores_a[key] = (a * 200, midpoint)
+            scores_b[key] = (b * 200, midpoint)
+    left = _scores(scores_a, outcomes)
+    right = _scores(scores_b, outcomes)
+    return {
+        "matched_markets": len(events),
+        "scored_markets": left["scored_markets"],
+        "scored_events": len({events[o.ticker] for o in outcomes if o.ticker in events}),
+        "a_only": len(seen_a - seen_b),
+        "b_only": len(seen_b - seen_a),
+        "different_times": len(seen_a & seen_b) - len(events),
+        "neither": len({s.ticker for s in books} - seen_a - seen_b),
+        "a_brier": left["forecast_brier"],
+        "b_brier": right["forecast_brier"],
+        "midpoint_brier": left["midpoint_brier"],
+    }
+
+
 def evaluate(
     books: Iterable[Snapshot],
     forecasts: Iterable[Forecast] = (),
@@ -217,25 +289,19 @@ def evaluate(
     even if the answer is missing, stale or later rejected by a cap.
     """
     books = list(books)
-    forecasts = sorted(forecasts, key=lambda p: p.at)
+    forecasts = list(forecasts)
     outcomes = sorted(outcomes, key=lambda p: p.at)
     _validate(books, forecasts, outcomes)
     ledger = _Ledger(limits)
     scores: dict[str, tuple[int, int]] = {}
-    available: dict[str, Forecast] = {}
+    answers = _answers(books, forecasts if rule.method == "forecast" else [], limits)
     settlements = [(at, list(group)) for at, group in groupby(outcomes, key=lambda p: p.at)]
-    f = o = 0
+    o = 0
     rows = []
-    for item in books:
+    for item, (pct, stale) in zip(books, answers, strict=True):
         while o < len(settlements) and settlements[o][0] <= item.at:
             ledger.settle(settlements[o][1])
             o += 1
-        while f < len(forecasts) and forecasts[f].at <= item.at:
-            available[forecasts[f].ticker] = forecasts[f]
-            f += 1
-        answer = available.get(item.ticker) if rule.method == "forecast" else None
-        stale = bool(answer and item.at - answer.at > timedelta(seconds=limits.forecast_age))
-        pct = answer.yes_pct if answer and not stale else None
         order = None
         prior_cost = ledger.cost
         if item.ticker in ledger.positions:
@@ -247,7 +313,7 @@ def evaluate(
         else:
             book = item.book
             if pct is not None:
-                scores.setdefault(item.ticker, (pct * 200, 10000 + book.yes_ticks - book.no_ticks))
+                scores.setdefault(item.ticker, (pct * 200, _midpoint(book)))
             order = decide(book.quote, rule, pct)
             reason = ledger.execute(item, order)
             if stale and reason == "missing":
