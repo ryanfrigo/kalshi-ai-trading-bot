@@ -78,7 +78,13 @@ def test_equivalent_directions_and_canonical_precedence(extra):
 
 
 def test_no_inference_from_market_method_client_id_trade_id_or_missing_journal():
-    other = dict(FILL, order_id="other", trade_id="private-1", client_order_id="private-1")
+    other = dict(
+        FILL,
+        fill_id="private-1",
+        order_id="other",
+        trade_id="private-1",
+        client_order_id="private-1",
+    )
     bare = {k: v for k, v in DECISION.items() if k != "order_id"}
     evidence = subject.review_sources([other], [DECISION, bare], [MANUAL])
     assert evidence["issues"] == ["journal_gap", "manual_gap", "unassigned"]

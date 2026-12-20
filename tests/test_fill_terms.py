@@ -36,7 +36,7 @@ def case(side="no", action="buy"):
             client_order_id="request",
             book_side=book,
             fill_id=f"f{n}",
-            trade_id=f"t{n}",
+            trade_id=f"f{n}",
             count_fp=count,
             yes_price_dollars=prices[n] if side == "yes" else other[n],
             fee_cost=fee,
@@ -175,7 +175,13 @@ def test_corrupt_supplied_evidence_cannot_corroborate_terminal_terms(field):
 def test_different_limits_for_different_orders_do_not_contaminate_each_other():
     rec, receipt, parts = case()
     other = [
-        dict(part, fill_id="x" + part["fill_id"], order_id="sibling", client_order_id="sibling")
+        dict(
+            part,
+            fill_id="x" + part["fill_id"],
+            trade_id="x" + part["fill_id"],
+            order_id="sibling",
+            client_order_id="sibling",
+        )
         for part in parts
     ]
     sibling = request(client_order_id="sibling")

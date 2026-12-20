@@ -138,7 +138,8 @@ async def test_invalid_rows_do_not_leave_the_collector(change):
 
 
 async def test_a_single_response_cannot_exceed_the_request_limit():
-    reader = Reader(archive=[[]], recent=[[dict(FULL, fill_id="f-" + str(n)) for n in range(201)]])
+    parts = [dict(FULL, fill_id=f"f-{n}", trade_id=f"f-{n}") for n in range(201)]
+    reader = Reader(archive=[[]], recent=[parts])
     with pytest.raises((ValueError, PaginationError)):
         await check(reader)
 

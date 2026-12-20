@@ -93,7 +93,7 @@ def test_404_then_archived_page_two_books_the_fill_once(tmp_path, present):
             assert dict(req.url.params) == {**required, "cursor": "f2"}
             fill = {
                 "order_id": "o1", "ticker": "RX-1", "book_side": "ask",
-                "fill_id": "f1", "trade_id": "t1", "count_fp": "10.00",
+                "fill_id": "f1", "trade_id": "f1", "count_fp": "10.00",
                 "yes_price_dollars": "0.62", "no_price_dollars": "0.38",
                 "fee_cost": "0.01", "is_taker": True, "created_time": "2026-01-01T00:00:01Z",
             }

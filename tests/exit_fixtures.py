@@ -32,7 +32,7 @@ def legacy_fills(*quantities, ticker="RX-1", oid="o1"):
             "fills": [
                 dict(
                     fill_id=f"f{i}",
-                    trade_id=f"t{i}",
+                    trade_id=f"f{i}",
                     order_id=oid,
                     ticker=ticker,
                     book_side="ask",

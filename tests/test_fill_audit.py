@@ -260,7 +260,7 @@ def test_reordering_a_page_or_deprecated_side_does_not_decide_identity():
         yes_price=40,
         no_price=60,
         ts=seconds(1),
-        trade_id="trade",
+        trade_id=item["fill_id"],
         is_taker=True,
     )
     check(items)

@@ -64,7 +64,7 @@ def fill(ident, qty, *, price="0.65", fee="0.02", side="YES", at=None, **extra):
     yes = Decimal(price) if side == "YES" else 1 - Decimal(price)
     row = dict(
         fill_id=ident,
-        trade_id="trade-" + ident,
+        trade_id=ident,
         order_id="fiction-order",
         ticker="FICTION",
         book_side="ask" if side == "YES" else "bid",
@@ -357,7 +357,9 @@ async def test_existing_fill_identity_cannot_be_replaced_by_an_equal_amount(tmp_
     assert held.quantity == 7 and held.exit_order_id == "fiction-order"
     assert await review(db, held, src) == "unchanged"
     src.order.update(status="executed", fill_count_fp="10.00", remaining_count_fp="0.00")
-    src.pages["portfolio/fills"] = [[dict(first, fill_id="different"), fill("b", 7)]]
+    src.pages["portfolio/fills"] = [
+        [dict(first, fill_id="different", trade_id="different"), fill("b", 7)]
+    ]
     await assert_held(db, held, src)
     [held] = await db.get_open_live_positions()
     src.pages["portfolio/fills"] = [[first, fill("b", 7)]]

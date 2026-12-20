@@ -49,12 +49,20 @@ def eligible_orders(records: list[dict], resting: set) -> list[dict]:
 
 def _by_id(rows: list[dict], key: str, claims: dict) -> tuple[dict, set]:
     """Match exact IDs. Repeated identical records count once, differing copies conflict."""
-    unique, blocked = {}, set()
+    unique: dict[str, dict] = {}
+    blocked: set[str] = set()
+    disputed_aliases: set[str] = set()
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("Expected an evidence record")
         k = identifier(row[key])
         oid = identifier(row["order_id"])
+        if key == "fill_id" and row.get("trade_id", k) != k:
+            # A disputed alias can name an execution on a different order,
+            # including one later in the export. Resolve both before grouping.
+            blocked.add(oid)
+            if isinstance(row["trade_id"], str):
+                disputed_aliases.add(row["trade_id"])
         if row.get("client_order_id") not in (None, ""):
             # Even a disputed copy can contradict a claim on another order.
             try:
@@ -65,6 +73,7 @@ def _by_id(rows: list[dict], key: str, claims: dict) -> tuple[dict, set]:
         previous = unique.setdefault(k, row)
         if previous is not row and not same_records([previous], [row]):
             blocked.update((oid, previous["order_id"]))
+    blocked.update(unique[k]["order_id"] for k in disputed_aliases if k in unique)
     return unique, blocked
 
 

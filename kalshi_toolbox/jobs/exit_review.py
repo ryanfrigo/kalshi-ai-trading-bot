@@ -6,6 +6,7 @@ from contextlib import aclosing
 from copy import deepcopy
 from datetime import datetime, timezone
 from decimal import Decimal
+from functools import partial
 from itertools import groupby
 
 from kalshi_toolbox.clients.kalshi_client import KalshiAPIError
@@ -98,13 +99,11 @@ class PrimaryHistory:
         seen: dict[str, SaleFill] = {}
         other = set()
         ticker = saved["market_id"]
-        for fetch, filters in (
-            (self._current_fills, {"order_id": oid}),
-            (self._historical_fills, {}),
+        for fetch, filtered in (
+            (partial(self._current_fills, order_id=oid), True),
+            (self._historical_fills, False),
         ):
-            page_stream = iter_pages(
-                fetch, "fills", page_size=1000, max_pages=5, ticker=ticker, **filters
-            )
+            page_stream = iter_pages(fetch, "fills", page_size=1000, max_pages=5, ticker=ticker)
             async with aclosing(page_stream):
                 async for rows in page_stream:
                     now = datetime.now(timezone.utc)
@@ -113,9 +112,12 @@ class PrimaryHistory:
                         if row["ticker"] != ticker or row.get("market_ticker", ticker) != ticker:
                             raise ValueError("outside market filter")
                         if identifier(row["order_id"]) != oid:
-                            if filters:
+                            if filtered:
                                 raise ValueError("outside order filter")
                             other.add(fid)
+                            if "trade_id" in row:
+                                # Neither name on another order may claim one of our fills.
+                                other.add(identifier(row["trade_id"]))
                             continue
                         part = sale_fill(row, saved, oid, now)
                         if seen.setdefault(fid, part) != part:
@@ -136,7 +138,7 @@ def _check_order(order: dict, saved: dict, intent: ExitIntent, oid: str) -> bool
         or order.get("type", "limit") != "limit"
     ):
         raise ValueError("conflicting exit order")
-    ioc = saved["ioc"] == 1
+    ioc: bool = saved["ioc"] == 1
     if saved["ioc"] is None:
         ioc = (
             order.get("reduce_only") is True and order.get("time_in_force") == "immediate_or_cancel"

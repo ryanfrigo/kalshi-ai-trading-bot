@@ -40,7 +40,8 @@ async def scenario(tmp_path, side="YES", prior=2):
         )
     ]
     src = History(order, [c, b])
-    src.pages["historical/fills"] = [[dict(a, order_id="other", fill_id="other"), b], [a]]
+    unrelated = dict(a, order_id="other", fill_id="other", trade_id="other")
+    src.pages["historical/fills"] = [[unrelated, b], [a]]
     return db, position, src
 
 
@@ -69,6 +70,7 @@ async def test_only_price_of_new_executions_counts_once(tmp_path, side, prior, q
         "no archive",
         "missing first",
         "duplicate mismatch",
+        "legacy name on another order",
         "prior boundary",
         "cut fill",
         "fill before order",
@@ -97,6 +99,8 @@ async def test_unproved_legacy_increment_stays_on_hold(tmp_path, issue):
         src.pages["historical/fills"][1] = []
     elif issue == "duplicate mismatch":
         src.pages["historical/fills"][0][1] = dict(b, fee_cost="0.01")
+    elif issue == "legacy name on another order":
+        src.pages["historical/fills"][0][0]["trade_id"] = a["fill_id"]
     elif issue == "prior boundary":
         a["created_time"] = b["created_time"]
     elif issue == "fill before order":

@@ -55,6 +55,7 @@ async def sale(tmp_path):
         (dict(is_taker="1"), {}),
         (dict(fill_id=""), {}),
         (dict(trade_id=" "), {}),
+        (dict(trade_id="other"), {}),
         (dict(created="1900-01-01T00:00:00+00:00"), {}),
         (dict(created="9999-01-01T00:00:00+00:00"), {}),
         (dict(created="not a date"), {}),

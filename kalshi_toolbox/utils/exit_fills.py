@@ -12,7 +12,12 @@ from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_cou
 from kalshi_toolbox.utils.direct_receipts import reported_count
 from kalshi_toolbox.utils.execution_time import execution_time
 from kalshi_toolbox.utils.exit_receipts import ExitReceipt, storage_text, stored_total
-from kalshi_toolbox.utils.order_evidence import identifier, side_limit, verify_identity
+from kalshi_toolbox.utils.order_evidence import (
+    checked_fill_id,
+    identifier,
+    side_limit,
+    verify_identity,
+)
 from kalshi_toolbox.utils.order_values import book_price
 
 
@@ -67,19 +72,19 @@ def sale_fill(row: dict, saved: dict, order_id: str, now: datetime) -> SaleFill:
         field = leg + "_price"
         if field in row and (type(row[field]) is not int or row[field] != value * 100):
             raise ValueError("price alias conflicts")
-    at = datetime.fromisoformat(row["created_time"])
-    if at.utcoffset() is None:
-        raise ValueError("unverified fill timestamp")
-    at = at.astimezone(timezone.utc)
+    at = execution_time(row["created_time"])
     start = datetime.strptime(saved["created_at"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
     if not start <= at <= now:
         raise ValueError("fill outside request window")
-    if "ts" in row and (type(row["ts"]) is not int or row["ts"] != int(at.timestamp())):
+    if "ts" in row and (
+        type(row["ts"]) is not int or row["ts"] != int(at.replace(microsecond=0).timestamp())
+    ):
         raise ValueError("conflicting fill timestamps")
+    fid = checked_fill_id(row["fill_id"], row["trade_id"])
     return SaleFill(
-        identifier(row["fill_id"]),
+        fid,
         order_id,
-        identifier(row["trade_id"]),
+        fid,
         at.isoformat(timespec="microseconds"),
         quantity,
         price,
@@ -99,8 +104,7 @@ def _fill_groups(saved: dict, fills: tuple[SaleFill, ...]) -> list[list[SaleFill
     for part in fills:
         if type(part) is not SaleFill or type(part.is_taker) is not bool:
             raise ValueError("invalid sale fill")
-        identifier(part.fill_id)
-        identifier(part.trade_id)
+        checked_fill_id(part.fill_id, part.trade_id)
         stamp = execution_time(part.created)
         count = fixed_count(storage_text(part.quantity))
         price = book_price(storage_text(part.price))

@@ -59,7 +59,7 @@ class FakeKalshi:
             return {"fills": [], "cursor": ""}
         assert path.endswith("/portfolio/fills") and params["order_id"] == "o1"
         return {"cursor": "", "fills": [
-            dict(fill_id="x", trade_id="t", order_id="o1", ticker=T, book_side="bid",
+            dict(fill_id="x", trade_id="x", order_id="o1", ticker=T, book_side="bid",
                  created_time="2026-01-01T00:00:01Z", count_fp="4.00", fee_cost="0",
                  yes_price_dollars="0.50", no_price_dollars="0.50", is_taker=True)
         ]}

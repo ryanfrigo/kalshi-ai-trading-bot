@@ -18,6 +18,7 @@ from kalshi_toolbox.utils.balances import (
 )
 from kalshi_toolbox.utils.execution_time import execution_time
 from kalshi_toolbox.utils.order_evidence import (
+    checked_fill_id,
     direction,
     identifier,
     order_path_id,
@@ -52,7 +53,8 @@ def read_fill(row: dict) -> Fill:
     qty = fixed_count(row["count_fp"])
     require_whole_alias(row, "count", qty, 1)
     request = identifier(row["client_order_id"]) if "client_order_id" in row else None
-    trade = identifier(row["trade_id"]) if "trade_id" in row else None
+    # Older local exports may omit the alias. A supplied alias must agree.
+    trade = checked_fill_id(row.get("fill_id"), row["trade_id"]) if "trade_id" in row else None
     fee = fixed_amount(row["fee_cost"]) if "fee_cost" in row else None
     yes, no = execution_prices(row)
     if yes is None and no is not None:

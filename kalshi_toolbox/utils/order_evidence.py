@@ -29,6 +29,18 @@ def identifier(value: object) -> str:
     return value
 
 
+def checked_fill_id(fill_id: object, trade_id: object) -> str:
+    """Both portfolio endpoints define trade_id as a legacy name for fill_id.
+
+    https://docs.kalshi.com/api-reference/portfolio/get-fills.md
+    https://docs.kalshi.com/api-reference/historical/get-historical-fills.md
+    """
+    key = identifier(fill_id)
+    if identifier(trade_id) != key:
+        raise ValueError("conflicting fill IDs")
+    return key
+
+
 def order_path_id(value: object) -> str:
     """A remote identifier must be one opaque URL path segment."""
     oid = identifier(value)
@@ -84,9 +96,14 @@ def direction(row: dict) -> str:
     # Read legacy fields only on exports without the canonical pair.
     if "outcome_side" not in row and "book_side" not in row:
         return requested_direction(row)
-    book = {"bid": "yes", "ask": "no"}.get(row.get("book_side"))
+    side = row.get("book_side")
+    book = {"bid": "yes", "ask": "no"}.get(side) if isinstance(side, str) else None
     outcome = row.get("outcome_side", book)
-    if outcome not in ("yes", "no") or ("book_side" in row and book != outcome):
+    if (
+        not isinstance(outcome, str)
+        or outcome not in ("yes", "no")
+        or ("book_side" in row and book != outcome)
+    ):
         raise ValueError("invalid direction")
     return outcome
 

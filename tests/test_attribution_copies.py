@@ -15,7 +15,7 @@ FULL = dict(
     FILL,
     fee_cost="0.001250",
     yes_price_dollars="0.4200",
-    trade_id="sample-trade",
+    trade_id=FILL["fill_id"],
     is_taker=True,
     created_time=CUTOFF,
 )
@@ -124,7 +124,7 @@ def test_legacy_and_equivalent_encodings_are_still_supported_without_rounding():
                     fee_cost="0.001251",
                     yes_price_dollars="0.4150",
                     is_taker=False,
-                    trade_id="partial",
+                    trade_id="second",
                 ),
             ]
         )
