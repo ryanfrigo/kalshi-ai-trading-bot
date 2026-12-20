@@ -15,6 +15,7 @@ import re
 from typing import Any, Dict, List, Tuple
 
 from kalshi_toolbox.agent.journal import is_pending
+from kalshi_toolbox.agent.journal_store import updated_rows
 from kalshi_toolbox.utils.account_pages import clean_response, hundredths
 from kalshi_toolbox.utils.order_lookup import find_order_by_request, order_outcome, valid_order_id
 
@@ -234,4 +235,4 @@ async def resolve_pending(
                     "change": change,
                 }
             )
-    return out, changes
+    return updated_rows(records, out), changes

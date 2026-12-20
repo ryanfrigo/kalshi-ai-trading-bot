@@ -406,7 +406,7 @@ def test_an_unverified_acknowledgment_stays_pending(tmp_path, order):
         governor=_Governor(), dry=False, journal_path=journal,
         policy_path=str(tmp_path / "none.json")))
     sell = asyncio.run(close_position(_FillClient(order), ticker="KXX-1", dry=False,
-                                      journal_path=journal))
+                                      journal_path=str(tmp_path / "sell.jsonl")))
     for result in (buy, sell):
         assert not result["ok"] and result["reason"] == "outcome_unknown"
         assert result["order_id"] is None and "fill_count" not in result
@@ -427,14 +427,14 @@ def test_outcome_unknown_is_reported_not_raised(tmp_path):
         governor=_Governor(), dry=False, journal_path=str(journal),
         policy_path=str(tmp_path / "none.json")))
     sell = asyncio.run(close_position(seller, ticker="KXX-1", dry=False,
-                                      journal_path=str(journal)))
+                                      journal_path=str(tmp_path / "sell.jsonl")))
     for res, client in ((buy, buyer), (sell, seller)):
         assert res["ok"] is False and res["reason"] == "outcome_unknown"
         assert len(client.placed) == 1  # sent once, never resent
         assert res["client_order_id"] == client.placed[0]["client_order_id"]
     assert sell["action"] == "sell"
     # journaled as pending, so the order is never invisible to the record
-    recs = [json.loads(line) for line in journal.read_text().splitlines()]
+    recs = [json.loads(path.read_text()) for path in (journal, tmp_path / "sell.jsonl")]
     assert len(recs) == 2
     for rec, res, action in zip(recs, (buy, sell), ("buy", "sell")):
         assert rec["status"] == "pending" and rec["order_outcome"] == "outcome_unknown"
@@ -446,11 +446,11 @@ def test_outcome_unknown_is_reported_not_raised(tmp_path):
 
 
 def _raising_journal(monkeypatch):
-    import kalshi_toolbox.agent.journal as journal_mod
+    import kalshi_toolbox.agent.journal_store as journal_mod
 
     def boom(*_a, **_k):
         raise OSError("disk full")
-    monkeypatch.setattr(journal_mod, "append_decision", boom)
+    monkeypatch.setattr(journal_mod, "finish_order", boom)
 
 
 def test_outcome_unknown_buy_survives_journal_failure(tmp_path, monkeypatch, caplog):
@@ -463,8 +463,9 @@ def test_outcome_unknown_buy_survives_journal_failure(tmp_path, monkeypatch, cap
             policy_path=str(tmp_path / "none.json")))
     assert res["ok"] is False and res["reason"] == "outcome_unknown"
     assert res["client_order_id"] == client.placed[0]["client_order_id"]
-    assert res["journal_error"] == "write_failed" and "disk full" not in caplog.text
-    assert res["journaled"] is False
+    assert res["journaled"] is True and "disk full" not in caplog.text
+    pending = json.loads((tmp_path / "j.jsonl").read_text())
+    assert pending["status"] == "pending" and pending["client_order_id"] == res["client_order_id"]
     assert res["client_order_id"] not in caplog.text
 
 
@@ -476,8 +477,9 @@ def test_outcome_unknown_sell_survives_journal_failure(tmp_path, monkeypatch, ca
                                          journal_path=str(tmp_path / "j.jsonl")))
     assert res["ok"] is False and res["reason"] == "outcome_unknown"
     assert res["client_order_id"] == client.placed[0]["client_order_id"]
-    assert res["journal_error"] == "write_failed" and "disk full" not in caplog.text
-    assert res["journaled"] is False
+    assert res["journaled"] is True and "disk full" not in caplog.text
+    pending = json.loads((tmp_path / "j.jsonl").read_text())
+    assert pending["status"] == "pending" and pending["client_order_id"] == res["client_order_id"]
     assert res["client_order_id"] not in caplog.text
 
 

@@ -39,6 +39,10 @@ class KalshiAPIError(Exception):
         self.status_code = status_code
 
 
+class KalshiOrderNotSent(KalshiAPIError):
+    """A local risk check refused the order before transport was invoked."""
+
+
 class KalshiOrderOutcomeUnknown(KalshiAPIError):
     """An order-creating POST may have landed but could not be confirmed.
 
@@ -671,7 +675,7 @@ class KalshiClient(TradingLoggerMixin):
             except Exception:
                 pass
         if gate_error:
-            raise KalshiAPIError(gate_error)
+            raise KalshiOrderNotSent(gate_error)
         if reduce_only:
             payload = build_order_v2_payload(
                 ticker, client_order_id, side, action, count, type_,

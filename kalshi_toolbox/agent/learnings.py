@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from kalshi_toolbox.agent.journal import is_pending
+from kalshi_toolbox.agent.journal_store import updated_rows
 from kalshi_toolbox.agent.settle import settlement_pnl
 
 DEFAULT_LEARNINGS_PATH = "data/runtime/learnings.jsonl"
@@ -169,7 +170,7 @@ def reconcile_outcomes(
         updated["outcome"] = outcome
         out.append(updated)
         newly += 1
-    return out, newly
+    return updated_rows(journal_records, out), newly
 
 
 # ---------------------------------------------------------------------------

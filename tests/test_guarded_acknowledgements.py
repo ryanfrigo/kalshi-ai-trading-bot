@@ -124,17 +124,24 @@ async def test_ioc_sell_books_only_the_final_quantity(ex, monkeypatch, filled):
         assert record["original_count"] == 3
 
 
-async def test_exchange_reply_survives_a_local_journal_error(ex, monkeypatch, caplog):
-    from kalshi_toolbox.agent import journal
+@pytest.mark.parametrize("tool", ["trade", "close"])
+async def test_exchange_reply_survives_a_local_journal_error(ex, monkeypatch, caplog, tool):
+    from kalshi_toolbox.agent import journal_store
 
     def fail(*args):
         raise OSError("private-journal-path")
 
-    monkeypatch.setattr(journal, "append_decision", fail)
-    out = await server.trade("T-A", "yes", 1, confirm=True)
+    monkeypatch.setattr(journal_store, "finish_order", fail)
+    ex.positions["T-A"] = "3.00"
+    if tool == "trade":
+        out = await server.trade("T-A", "yes", 1, confirm=True)
+    else:
+        out = await server.close("T-A", count=1, confirm=True)
     assert not out["ok"] and not out["journaled"] and out["reason"] == "journal_failure"
     assert out["order_id"] == "O-1" and out["client_order_id"] == ex.posts[0]["client_order_id"]
     assert len(ex.posts) == 1 and "private-journal-path" not in str(out) + caplog.text
+    pending, = map(json.loads, exchange._journal_lines())
+    assert pending["status"] == "pending" and pending["client_order_id"] == out["client_order_id"]
 
 
 async def test_a_quantity_only_update_cannot_erase_a_confirmed_fill(ex, monkeypatch):

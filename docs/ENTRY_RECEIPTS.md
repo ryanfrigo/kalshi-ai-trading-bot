@@ -24,6 +24,7 @@ A successful submission can leave an order resting. Check `order_state`, `fill_c
 
 | `order_state` | Interpretation | Journal action |
 | --- | --- | --- |
+| `not_sent` | This call could not reserve a request | Inspect `reason` for a prior pending order or a journal error |
 | `resting` or `partial_resting` | A remainder is still working | Keep pending with its exchange ID and any confirmed partial fill |
 | `filled` or `partial` | A final quantity is known | Record only that quantity at its acknowledged average |
 | `unfilled` | Immediate order ended with zero fills | Void the entry |
@@ -31,7 +32,20 @@ A successful submission can leave an order resting. Check `order_state`, `fill_c
 
 A resting limit requires the filled and remaining quantities to add up to the request. Immediate-or-cancel orders require zero remaining. For new records the [read-only lookup](https://docs.kalshi.com/api-reference/orders/get-orders) checks terminal order terms, quantities, directions and reported fill costs. It preserves a pending record on a conflict, including a mismatch with a previous partial fill. Aggregate order costs only give a price estimate. For accounting, reconcile the individual fills, fees and any corrections separately.
 
-Stop on a journal error even if the order was acknowledged. Preserve the returned identifiers privately and reconcile the account before considering any further order. Never retry an uncertain submission. The journal alone cannot recover every process interruption. New entries from these helpers use `unassigned` because the interface cannot identify the strategy or operator. Older entries retain their original labels.
+New entries from these helpers use `unassigned` because the interface cannot identify the strategy or operator. Older entries retain their original labels.
+
+### Recover a Python or MCP request
+
+Confirmed calls using these helpers now write the client request ID, terms and a pending status **before** calling the order client. The default file is `data/runtime/decision_journal.jsonl`. A preview never creates a reservation. A pending entry means a request might have been sent. An interrupted process can also leave an entry for a request that never reached the exchange.
+
+1. Stop writers. Keep the original directory private. Preserve any IDs returned by the caller, even if `journaled` is false. A later write can fail after the exchange has acknowledged the request.
+2. For the default journal, an authorized operator can preview account reconciliation with `kalshi-bot fills --dry`. This command uses authenticated reads. Inspect the proposed changes privately. A local submission record alone proves neither a fill nor ownership.
+3. Match the request against recent and historical orders, fills and fees. The read-only resolver requires matching terminal evidence. A missing order, failed lookup or contradictory quantity leaves the record pending. Do not infer rejection from elapsed time, retry an uncertain order or switch journals to clear a hold.
+4. After verification, `kalshi-bot fills` can apply supported corrections to the default local journal. Reload and repeat the preview if another writer changed it. Preserve unresolved cases for independent review. No timeout clears the hold.
+
+**Compatibility.** While an order is pending, including a resting limit, further confirmed calls using that journal stop with `pending_order` if they reach the submission check. Use one private, local journal for the controlled process. This lock cannot coordinate other order paths, other journals or a phone. It cannot reserve account funds.
+
+The journal uses a sibling writer lock and atomic replacement. `load_journal` keeps readable rows for diagnosis. Writers refuse an incomplete or stale snapshot, linked files and storage failures. When using the library, pass the snapshot through the supplied reconciliation functions to `write_journal`. A plain list can initialize a missing journal only. These changes cover the Python helpers and MCP tools. The directional bot below has a separate database.
 
 ## Which records count
 

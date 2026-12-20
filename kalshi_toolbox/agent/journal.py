@@ -5,14 +5,15 @@ edge, rationale). When the underlying market settles, `settle` attaches an
 `outcome` ({won, pnl}). `summarize_journal` then computes realized win-rate,
 P&L, and per-category performance — turning 'profitable' into a measurement.
 
-Stored as append-only JSONL under the git-ignored runtime dir (never committed).
+Stored as JSONL under the ignored runtime directory. Updates replace a checked snapshot.
 """
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from kalshi_toolbox.agent import journal_store
 
 DEFAULT_JOURNAL_PATH = "data/runtime/decision_journal.jsonl"
 
@@ -88,41 +89,17 @@ def is_pending(record: Dict[str, Any]) -> bool:
 
 
 def append_decision(record: Dict[str, Any], path: str = DEFAULT_JOURNAL_PATH) -> None:
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    with p.open("a") as f:
-        f.write(json.dumps(record) + "\n")
+    journal_store.append(record, Path(path))
 
 
 def write_journal(records: List[Dict[str, Any]], path: str = DEFAULT_JOURNAL_PATH) -> None:
-    """Rewrite the whole journal file from ``records`` (one JSON object per line).
-
-    Used by the learnings reconciliation step to persist filled ``outcome``
-    fields back onto existing entries. Writes atomically via a temp file + rename
-    so a crash mid-write can't truncate the journal.
-    """
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(p.suffix + ".tmp")
-    with tmp.open("w") as f:
-        for r in records:
-            f.write(json.dumps(r) + "\n")
-    tmp.replace(p)
+    """Create a journal or persist a reconciliation of its unchanged snapshot."""
+    journal_store.save(records, Path(path))
 
 
 def load_journal(path: str = DEFAULT_JOURNAL_PATH) -> List[Dict[str, Any]]:
-    p = Path(path)
-    if not p.exists():
-        return []
-    out = []
-    for line in p.read_text().splitlines():
-        line = line.strip()
-        if line:
-            try:
-                out.append(json.loads(line))
-            except ValueError:
-                continue
-    return out
+    """Return readable records. Incomplete snapshots cannot be written back."""
+    return journal_store.read(Path(path))
 
 
 def reconcile_fills(
@@ -188,7 +165,7 @@ def reconcile_fills(
             changes.append({"ticker": rec.get("ticker"), "order_id": oid,
                             "change": f"count {rec.get('count')} -> {updated['count']} (partial fill)"})
         out.append(updated)
-    return out, changes
+    return journal_store.updated_rows(records, out), changes
 
 
 def summarize_journal(records: List[Dict[str, Any]]) -> Dict[str, Any]:

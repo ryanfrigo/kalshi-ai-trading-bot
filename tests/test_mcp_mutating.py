@@ -570,13 +570,16 @@ def test_toolbelt_mutating_calls_are_place_order_only():
             assert isinstance(n.args[0], ast.Constant) and n.args[0].value == "GET"
 
 
-async def test_every_live_post_passes_through_the_client_gate(ex):
+@pytest.mark.parametrize("tool", ["trade", "close"])
+async def test_every_live_post_passes_through_the_client_gate(ex, tool):
     """The fixture records any non-GET sent outside KalshiClient.place_order as a
-    bypass (asserted at teardown). Drive both tools live and check the count."""
+    bypass (asserted at teardown). Exercise both tools with fresh journals."""
     ex.positions["T-A"] = "5.00"
-    await server.trade(ticker="T-A", side="yes", count=2, confirm=True)
-    await server.close(ticker="T-A", count=1, confirm=True)
-    assert len(ex.posts) == 2 and ex.bypass == []
+    if tool == "trade":
+        await server.trade(ticker="T-A", side="yes", count=2, confirm=True)
+    else:
+        await server.close(ticker="T-A", count=1, confirm=True)
+    assert len(ex.posts) == 1 and ex.bypass == []
 
 
 # ---------------------------------------------------------------------------

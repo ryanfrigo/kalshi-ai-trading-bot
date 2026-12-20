@@ -17,8 +17,8 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-from kalshi_toolbox.agent import journal
-from kalshi_toolbox.clients.kalshi_client import KalshiOrderOutcomeUnknown
+from kalshi_toolbox.agent import journal, journal_store
+from kalshi_toolbox.clients.kalshi_client import KalshiOrderNotSent, KalshiOrderOutcomeUnknown
 from kalshi_toolbox.utils.account_pages import (
     filtered_page, hundredths, position_row_units, position_units, remaining_units,
 )
@@ -245,8 +245,6 @@ async def account_brief(kalshi_client, governor=None) -> Dict[str, Any]:
 
 def _record_receipt(record: dict, receipt: EntryReceipt, request_id: str) -> dict:
     record["limit_price"] = record["price"]
-    if receipt.state == "review":
-        return journal.mark_outcome_unknown(record, request_id)
     record.update(
         client_order_id=request_id,
         execution_evidence="direct_v2", matched_at_ms=receipt.ts_ms,
@@ -278,12 +276,35 @@ def _record_receipt(record: dict, receipt: EntryReceipt, request_id: str) -> dic
     return record
 
 
-async def _submit_once(client, request: dict, record: dict, journal_path: str | None) -> dict:
+def _not_sent(reason: str = "journal_failure") -> dict:
+    return {"ok": False, "order_state": "not_sent", "reason": reason, "journaled": False}
+
+
+async def _submit_once(client, request: dict, record: dict, path: Path, revision: tuple | None) -> dict:
     """Interpret only a direct response. Never replay an uncertain submission."""
     request_id = request["client_order_id"]
     side = request["side"]
+    record["order_type"] = request["type_"]
+    if "expiration_ts" in request:
+        record["expiration_ts"] = request["expiration_ts"]
+    pending = journal.mark_outcome_unknown(dict(record, limit_price=record["price"]), request_id)
+    try:
+        reservation = journal_store.reserve_order(pending, path, revision)
+    except journal_store.PendingOrder:
+        return _not_sent("pending_order")
+    except Exception:
+        logger.warning("Could not reserve a request in the decision journal. No order sent.")
+        return _not_sent()
     try:
         reply = await client.place_order(**request)
+    except KalshiOrderNotSent:
+        try:
+            journal_store.finish_order(reservation, dict(
+                record, client_order_id=request_id, voided=True, voided_reason="local risk check",
+            ))
+        except Exception:
+            logger.warning("Could not record a local refusal. Check pending orders before resuming.")
+        raise
     except KalshiOrderOutcomeUnknown:
         reply = None
     receipt = direct_receipt(
@@ -291,22 +312,25 @@ async def _submit_once(client, request: dict, record: dict, journal_path: str | 
         limit_cents=request[side + "_price"], action=request["action"],
         allow_resting=request["type_"] == "limit",
     )
+    if receipt.order_id and any(
+        receipt.order_id in (row.get("order_id"), row.get("acknowledged_order_id"))
+        for row in reservation[:-1]
+    ):
+        receipt = EntryReceipt("review")
     result = {
         "ok": receipt.state != "review", "order_state": receipt.state,
         "client_order_id": request_id, "order_id": receipt.order_id, "journaled": True,
     }
     if receipt.state == "review":
         result["reason"] = "outcome_unknown"
-    else:
-        result.update(
-            fill_count=journal._count(receipt.filled),
-            remaining_count=journal._count(receipt.remaining),
-            average_price=receipt.price, average_fee_paid=receipt.fee,
-        )
+        return result
+    result.update(
+        fill_count=journal._count(receipt.filled),
+        remaining_count=journal._count(receipt.remaining),
+        average_price=receipt.price, average_fee_paid=receipt.fee,
+    )
     try:
-        journal.append_decision(
-            _record_receipt(record, receipt, request_id), journal_path or journal.DEFAULT_JOURNAL_PATH
-        )
+        journal_store.finish_order(reservation, _record_receipt(record, receipt, request_id))
     except Exception:
         logger.warning("Order record not saved. Stop and reconcile the returned request ID.")
         result.update(ok=False, journaled=False, journal_error="write_failed")
@@ -337,8 +361,8 @@ async def place_guarded_order(
     Guards (abort on first failure): governor not halted -> Edge Policy gate
     (block a category/method your settled record proves loses; haircut an
     overconfident est_prob) -> market active & tradeable -> price in 1..99c ->
-    size capped to position+cash limits >= 1. A live order appends a
-    decision-journal record; a dry run does not.
+    size capped to position+cash limits >= 1. Confirmed requests require a
+    durable journal reservation. A dry run does not touch the journal.
 
     The Edge Policy gate closes the self-improvement loop: it consults the active
     policy (``data/runtime/edge_policy.json``, kept fresh by ``cli improve``).
@@ -390,6 +414,12 @@ async def place_guarded_order(
     side = side.lower() if isinstance(side, str) else ""
     if side not in ("yes", "no"):
         return {"ok": False, "reason": "side must be 'yes' or 'no'"}
+    if not dry:
+        try:
+            path = Path(journal_path or journal.DEFAULT_JOURNAL_PATH).absolute()
+            revision = journal_store.record_version(path)
+        except (OSError, TypeError, ValueError):
+            return _not_sent()
     gov = governor or RiskGovernor(kalshi_client=kalshi_client)
     decision = await gov.check()
     if decision.halted:
@@ -480,7 +510,7 @@ async def place_guarded_order(
             est_prob=est_prob, edge=edge, rationale=rationale, category=category,
             strategy="unassigned", policy_note=policy_note,
         )
-        result.update(await _submit_once(kalshi_client, request, record, journal_path))
+        result.update(await _submit_once(kalshi_client, request, record, path, revision))
     debit = estimate_entry_cents(n, price_cents / 100)
     result["estimated_debit_cents"] = debit
     result["estimated_fee_cents"] = debit - n * price_cents
@@ -536,6 +566,12 @@ async def close_position(
     if clean is None:
         return {"ok": False, "reason": f"invalid ticker {ticker!r}", "ticker": ticker}
     ticker = clean
+    if not dry:
+        try:
+            path = Path(journal_path or journal.DEFAULT_JOURNAL_PATH).absolute()
+            revision = journal_store.record_version(path)
+        except (OSError, TypeError, ValueError):
+            return _not_sent()
     pos = await kalshi_client.get_positions(ticker=ticker)
     try:
         units = position_units(pos, ticker, allow_empty=True)
@@ -580,5 +616,5 @@ async def close_position(
             ticker=ticker, side=side, count=n, price=price_cents / 100.0,
             rationale=rationale, strategy="unassigned", action="sell",
         )
-        result.update(await _submit_once(kalshi_client, request, record, journal_path))
+        result.update(await _submit_once(kalshi_client, request, record, path, revision))
     return result
