@@ -170,6 +170,7 @@ async def test_initial_review_issue_needs_no_confirmation_or_retry(book):
     "name",
     [
         "decision_journal.jsonl",
+        "decision_journal.jsonl.requests.jsonl",
         "edge_policy.json",
         "risk_governor_state.json",
         "daily_orders.jsonl",
@@ -182,6 +183,14 @@ async def test_identical_replacement_of_a_local_input_during_a_read_blocks_a_cle
     daily.begin("local-request", CANARY, 3, 45)
     daily.reject("local-request")
     target = RiskGovernor().state_path.parent / name
+    if name.endswith(".requests.jsonl"):
+        from kalshi_toolbox.agent.request_index import entry
+
+        journal = target.parent / "decision_journal.jsonl"
+        row = dict(json.loads(journal.read_text()), request_index=1, client_order_id="TEST")
+        journal.write_text(json.dumps(row) + "\n")
+        target.write_text(json.dumps(entry(row)) + "\n")
+        target.chmod(0o600)
     old = target.read_bytes()
     swaps = []
 

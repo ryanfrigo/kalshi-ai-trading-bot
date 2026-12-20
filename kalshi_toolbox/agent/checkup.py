@@ -13,6 +13,7 @@ from kalshi_toolbox.agent.policy import DEFAULT_POLICY_PATH, load_policy, policy
 from kalshi_toolbox.agent.receipt_check import (
     DEFAULT_DATABASE, REVIEW as RECEIPT_REVIEW, check_database,
 )
+from kalshi_toolbox.agent.request_index import index_path
 from kalshi_toolbox.agent.settle import DEFAULT_SETTLEMENTS_PATH, load_settlements
 from kalshi_toolbox.agent.submissions import read_submission_rows, unresolved, validate_claims
 from kalshi_toolbox.risk.risk_governor import (
@@ -179,10 +180,12 @@ def _local_versions() -> tuple | None:
     from kalshi_toolbox.config.settings import settings
 
     try:
+        journal = runtime_file(DEFAULT_JOURNAL_PATH)
         paths = (
             resolve_state_path(),
             resolve_halt_flag_path(),
-            runtime_file(DEFAULT_JOURNAL_PATH),
+            journal,
+            index_path(journal),
             runtime_file(DEFAULT_POLICY_PATH),
             runtime_file(DEFAULT_SETTLEMENTS_PATH),
             runtime_file(DEFAULT_DAILY_PATH),

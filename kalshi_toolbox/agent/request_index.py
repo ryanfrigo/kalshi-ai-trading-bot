@@ -8,6 +8,7 @@ written before the index existed. No exchange data or account access required.
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 from kalshi_toolbox.utils.records import RecordError, read_records, record_version, same_records
@@ -27,6 +28,17 @@ _FIELDS = (
 
 def index_path(path: Path) -> Path:
     return path.with_name(path.name + ".requests.jsonl")
+
+
+def private_file(path: Path) -> bool:
+    """A journal and its index must both be private to their POSIX owner."""
+    if os.name != "posix":
+        return True
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return True
+    return info.st_uid == os.geteuid() and not info.st_mode & 0o077
 
 
 def entry(row: dict) -> dict:
@@ -51,6 +63,9 @@ def verify(path: Path, rows: list[dict]) -> None:
     if record_version(index, require_content=True) is None:
         if not expected:
             return
-    elif expected and same_records(read_records(index), expected):
-        return
+    elif expected:
+        if not private_file(path) or not private_file(index):
+            raise RecordError("Indexed records must be private")
+        if same_records(read_records(index), expected):
+            return
     raise RecordError("Request index disagrees with the journal")

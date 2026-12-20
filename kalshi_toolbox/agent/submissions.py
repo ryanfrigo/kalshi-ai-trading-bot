@@ -5,7 +5,6 @@ This only detects competing writers using this journal. It cannot reserve funds
 across different ledgers, processes that ignore the lock, or a manual account.
 """
 
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -28,10 +27,8 @@ class SubmissionHold(RecordError):
 
 
 def _check_permissions(path: Path) -> None:
-    if os.name == "posix" and path.exists():
-        info = path.lstat()
-        if info.st_uid != os.geteuid() or info.st_mode & 0o077:
-            raise SubmissionHold("journal_not_private")
+    if not request_index.private_file(path):
+        raise SubmissionHold("journal_not_private")
 
 
 def _ids(rows: list[dict], key: str) -> set[str]:

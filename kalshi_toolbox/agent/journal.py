@@ -13,8 +13,11 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from kalshi_toolbox.agent import request_index
 from kalshi_toolbox.risk.risk_governor import runtime_file
-from kalshi_toolbox.utils.records import append_locked, read_records, replace_records, writer_lock
+from kalshi_toolbox.utils.records import (
+    RecordError, append_locked, read_records, replace_records, writer_lock,
+)
 
 DEFAULT_JOURNAL_PATH = "data/runtime/decision_journal.jsonl"
 SUBMISSION_ROUTES = ("python", "cli", "mcp", "simulation")
@@ -117,7 +120,10 @@ def is_rejection(record: dict) -> bool:
 
 def append_decision(record: Dict[str, Any], path: str = DEFAULT_JOURNAL_PATH) -> None:
     p = runtime_file(DEFAULT_JOURNAL_PATH, path)
+    if "request_index" in record:
+        raise RecordError("Only a guarded reservation can issue an indexed request")
     with writer_lock(p):
+        request_index.verify(p, read_records(p))
         append_locked(p, [record])
 
 
@@ -131,12 +137,21 @@ def write_journal(records: List[Dict[str, Any]], path: str = DEFAULT_JOURNAL_PAT
     the original rows as expected to detect concurrent edits and damaged data.
     """
     p = runtime_file(DEFAULT_JOURNAL_PATH, path)
-    replace_records(p, records, expected=expected)
+    # Refuse both a damaged source and a rewrite that drops a saved request.
+    # The conditional replace also checks the source again under the writer lock.
+    before = read_records(p) if expected is None else expected
+    request_index.verify(p, before)
+    request_index.verify(p, records)
+    replace_records(p, records, expected=before)
 
 
 def load_journal(path: str = DEFAULT_JOURNAL_PATH, *, strict: bool = False) -> List[Dict[str, Any]]:
+    """Use strict reads for decisions or reports. Recovery can inspect a damaged copy."""
     p = runtime_file(DEFAULT_JOURNAL_PATH, path)
-    return read_records(p, strict=strict)
+    rows = read_records(p, strict=strict)
+    if strict:
+        request_index.verify(p, rows)
+    return rows
 
 
 def reconcile_fills(
