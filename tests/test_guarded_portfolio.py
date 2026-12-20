@@ -183,7 +183,7 @@ async def test_reordering_unrelated_rows_does_not_resize_the_selected_market(ex)
             for method, path, query in ex.log
             if method == "GET" and path.endswith(suffix)
         ]
-        assert len(queries) == 2 and all("ticker" not in query for query in queries)
+        assert len(queries) == 3 and all("ticker" not in query for query in queries)
     assert "sibling" not in json.dumps(ex.posts).lower()
     assert "sibling" not in fixtures._journal_lines()[0].lower()
 

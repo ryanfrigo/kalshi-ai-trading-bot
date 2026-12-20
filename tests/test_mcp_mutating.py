@@ -508,7 +508,8 @@ async def test_final_entry_check_includes_later_pages(ex, monkeypatch, recheck):
         with pytest.raises(KalshiAPIError, match="^ENTRY_EXPOSURE_CHANGED$"):
             await server.trade(ticker="T-A", side="yes", count=1, confirm=True)
         assert ex.gets_only() and json.loads(_journal_lines()[0])["status"] == "rejected"
-    assert seen == [(False, None), (False, "next"), (True, None), (True, "next")]
+    stable = [(True, None), (True, "next")]
+    assert seen == [(False, None), (False, "next")] + stable * (2 if recheck == "reordered" else 1)
     assert not any(word in _journal_lines()[0] for word in ("private response", "second", "replacement"))
 
 

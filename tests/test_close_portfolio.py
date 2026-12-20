@@ -124,7 +124,7 @@ async def test_reordered_stable_account_still_reserves_only_matching_units(ex):
     assert body["count"] == "1.00" and body["reduce_only"] is True
     assert body["time_in_force"] == "immediate_or_cancel"
     assert "sibling" not in json.dumps([ex.posts, result, fixtures._journal_lines()]).lower()
-    for suffix, n in (("/positions", 3), ("/orders", 2)):
+    for suffix, n in (("/positions", 4), ("/orders", 3)):
         queries = [
             parse_qs(query) for m, path, query in ex.log if m == "GET" and path.endswith(suffix)
         ]

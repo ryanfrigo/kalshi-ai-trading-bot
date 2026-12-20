@@ -309,6 +309,7 @@ class KalshiClient(TradingLoggerMixin):
         dispatch_state: Optional[DispatchState] = None,
         reviewed_limits: Optional[tuple[float, float, float]] = None,
         guarded_intent: Optional[Callable[[], bool]] = None,
+        guarded_account: Optional[Callable[[], Awaitable[bool]]] = None,
     ) -> Dict[str, Any]:
         """
         Make authenticated request to Kalshi API with retry logic.
@@ -371,6 +372,21 @@ class KalshiClient(TradingLoggerMixin):
             await asyncio.sleep(0.2)
             if mutating and run_blocks_write():
                 raise KalshiOrderBlocked("Bot mode changed before dispatch")
+            if guarded_account is not None:
+                # A manual fill can land during the wait. Confirm again before
+                # signing, outside recovery. No order has left this process.
+                try:
+                    unchanged = order_create and await guarded_account() is True
+                except asyncio.CancelledError:
+                    stop_current_run()
+                    raise
+                except Exception:
+                    unchanged = False
+                if not unchanged:
+                    stop_current_run()
+                    reason = ("EXIT_QUANTITY_CHANGED" if order_create and json_data.get("reduce_only")
+                              else "ENTRY_EXPOSURE_CHANGED")
+                    raise KalshiOrderBlocked(reason)
             try:
                 self.logger.debug(
                     "Preparing API request", method=method, has_auth=require_auth, attempt=attempt + 1
@@ -752,7 +768,7 @@ class KalshiClient(TradingLoggerMixin):
             guarded_quote: Local quote check for the guarded helpers. Never serialized.
             guarded_intent: Local reservation check after signing. Never serialized.
             guarded_runtime: State and stop locations from before the first account read.
-            guarded_entry: Recheck the account evidence used to size a guarded buy.
+            guarded_entry: Read-only check after the governor and again after the dispatch wait.
             guarded_exit: Require the inventory reviewed for an explicit close.
         
         Returns:
@@ -787,6 +803,8 @@ class KalshiClient(TradingLoggerMixin):
         # position held on that same side passes, so a halt can still de-risk.
         # Buys, other halt reasons (MANUAL_HALT, STATE_CORRUPT) and any held
         # position we cannot confirm stay blocked.
+        from kalshi_toolbox.utils.exposure import available_to_sell
+
         gate_error: Optional[str] = None
         try:
             from kalshi_toolbox.risk.risk_governor import RiskGovernor
@@ -832,8 +850,6 @@ class KalshiClient(TradingLoggerMixin):
                     if cost_cents > cap_cents:
                         gate_error = "POSITION_CAP"
             if verify_exit:
-                from kalshi_toolbox.utils.exposure import available_to_sell
-
                 # The limit-halt exception and explicit closes need the same
                 # inventory evidence. Keep any halt until all pages agree.
                 if guarded_exit is not None:
@@ -878,6 +894,19 @@ class KalshiClient(TradingLoggerMixin):
         opts = {"guarded_quote": guarded_quote} if guarded_quote is not None else {}
         if guarded_intent is not None:
             opts["guarded_intent"] = guarded_intent
+        if guarded_entry is not None or guarded_exit is not None:
+            equity = decision.current_equity_cents
+
+            async def recheck() -> bool:
+                if guarded_entry is not None:
+                    return await guarded_entry(equity)
+                from kalshi_toolbox.utils.balances import balance_cents
+
+                latest = await available_to_sell(self, ticker, side, with_evidence=True)
+                cash, marks = balance_cents(await self.get_balance())
+                return latest == guarded_exit and cash + marks == equity
+
+            opts["guarded_account"] = recheck
         resp = await self._make_authenticated_request(
             "POST", "/trade-api/v2/portfolio/events/orders", json_data=payload,
             ambiguous_order_create=True, dispatch_state=dispatch, reviewed_limits=reviewed_limits, **opts,
