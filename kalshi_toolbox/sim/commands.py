@@ -9,7 +9,10 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from kalshi_toolbox.data.snapshot import SnapshotError, date_bound as _date_bound
-from kalshi_toolbox.sim.replay import format_report, replay, summarize, validate_settings
+from kalshi_toolbox.sim.replay import (
+    PRICE_HELP, InvalidReplayDecision, InvalidReplayLimit, _order_from,
+    format_report, replay, summarize, validate_settings,
+)
 from kalshi_toolbox.sim.evidence import assess_coverage
 from kalshi_toolbox.sim.synthetic import demo_days, demo_decide
 
@@ -104,9 +107,8 @@ def prefilter(files: List[Path], decide, log=None) -> List[Tuple[Any, List[Dict[
             ticker = row["ticker"]
             decision = decide(dict(row))
             if decision is not None:
-                if not isinstance(decision, dict):
-                    raise ValueError("decide() must return a dict or None")
-                decision = dict(decision)
+                # Freeze values now, including rows later skipped by order caps.
+                decision = _order_from(decision)
                 seen.add(ticker)
             if ticker in seen:
                 kept.append(dict(row, _replay_decision=decision))
@@ -163,7 +165,15 @@ def run_backtest(strategy: str, corpus_dir: str = "data/corpus", outcomes_path: 
         return 1
 
     log(f"Reading {len(files)} snapshots from {corpus_dir} ...")
-    days = prefilter(files, decide, log)
+    try:
+        days = prefilter(files, decide, log)
+    except InvalidReplayLimit:
+        out(json.dumps({"error": "price"}) if as_json else PRICE_HELP)
+        return 1
+    except InvalidReplayDecision:
+        out(json.dumps({"error": "decision"}) if as_json else
+            "Check decide() side, est_prob and count. Return None to skip a market.")
+        return 1
     if not days:
         out("No readable snapshots. Check the corpus before evaluating a strategy.")
         return 1

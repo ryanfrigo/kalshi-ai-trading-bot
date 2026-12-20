@@ -9,11 +9,12 @@ from importlib.resources import files
 from pathlib import Path
 
 from kalshi_toolbox.sim import commands, starter
-from kalshi_toolbox.sim.replay import _order_from, replay, summarize
+from kalshi_toolbox.sim.replay import PRICE_HELP, InvalidReplayLimit, _order_from, replay, summarize
 from kalshi_toolbox.sim.review import FIELDS, write_review
 from kalshi_toolbox.sim.synthetic import demo_days
 
 ERRORS = {
+    "price": PRICE_HELP,
     "seed": "Choose a seed from 0 to 4294967295.",
     "starter": "Choose a new .py file in a writable folder. Existing files are never overwritten.",
     "strategy": "Check the trusted .py file and its decide(market) return value. See docs/PRACTICE.md.",
@@ -98,6 +99,8 @@ def run_practice(
             return fail("starter")
     try:
         calendar, outcomes = _decisions(seed, strategy)
+    except InvalidReplayLimit:
+        return fail("price")
     except (Exception, SystemExit):
         return fail("strategy")
     try:

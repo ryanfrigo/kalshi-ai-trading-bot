@@ -11,7 +11,8 @@ A strategy is one function::
 ``no_ask``, ``no_bid``, ``last``, ``vol24``, ``vol``, ``oi``, ``close``, ``ts``.
 Return ``None`` to pass, or an order: ``{"side": "yes" | "no", "est_prob": p}``
 with ``p`` your probability that the side wins. Optional keys: ``price``
-(a limit in dollars; default is the ask), ``count`` and ``rationale``.
+(a whole-cent limit in dollars from 0.01 to 0.99, defaulting to the ask),
+``count`` and ``rationale``.
 
 Keep ``decide`` independent of future data. The CLI freezes decisions before
 playing orders, including signals that the risk governor might later refuse.
@@ -32,6 +33,7 @@ from kalshi_toolbox.sim.evidence import (
 )
 from kalshi_toolbox.sim.exchange import SimExchange, parse_ts, starting_cash_cents
 from kalshi_toolbox.sim.journal import ReplayJournal
+from kalshi_toolbox.utils.balances import whole_cent_limit
 
 
 @dataclass
@@ -66,24 +68,43 @@ class ReplayResult:
         return curve
 
 
+PRICE_HELP = (
+    "decide() price must be a whole-cent limit in dollars, from 0.01 to 0.99. "
+    "Use 0.45 for 45 cents or omit price to use the ask."
+)
+
+
+class InvalidReplayDecision(ValueError):
+    """A supplied decision could not be frozen for replay."""
+
+
+class InvalidReplayLimit(InvalidReplayDecision):
+    """The caller supplied a limit that the simulated order guard cannot accept."""
+
+
 def _order_from(decision: Any) -> Dict[str, Any]:
     if not isinstance(decision, dict):
-        raise ValueError("decide() must return a dict or None")
+        raise InvalidReplayDecision("decide() must return a dict or None")
     raw_side = decision.get("side")
     if not isinstance(raw_side, str) or raw_side.lower() not in ("yes", "no"):
-        raise ValueError("decide() side must be 'yes' or 'no'")
+        raise InvalidReplayDecision("decide() side must be 'yes' or 'no'")
     side = raw_side.lower()
     try:
-        est = float(decision["est_prob"])
+        raw_est = decision["est_prob"]
+        est = float(raw_est)
     except (KeyError, TypeError, ValueError, OverflowError):
-        raise ValueError("decide() must return a numeric est_prob") from None
-    if isinstance(decision["est_prob"], bool) or not 0.0 <= est <= 1.0:
-        raise ValueError("decide() est_prob must be between 0 and 1")
+        raise InvalidReplayDecision("decide() must return a numeric est_prob") from None
+    if isinstance(raw_est, bool) or not 0.0 <= est <= 1.0:
+        raise InvalidReplayDecision("decide() est_prob must be between 0 and 1")
     n = decision.get("count")
     if n is not None and (type(n) is not int or n < 1):
-        raise ValueError("decide() count must be a positive whole number")
-    return {"side": side, "est_prob": est, "price": decision.get("price"),
-            "count": decision.get("count"), "rationale": str(decision.get("rationale", ""))}
+        raise InvalidReplayDecision("decide() count must be a positive whole number")
+    price = decision.get("price")
+    # No integer dollar value fits. Reject it before converting large integers to text.
+    if price is not None and (type(price) is int or whole_cent_limit(price) is None):
+        raise InvalidReplayLimit(PRICE_HELP)
+    return {"side": side, "est_prob": est, "price": price,
+            "count": n, "rationale": str(decision.get("rationale", ""))}
 
 
 def _closed(row: Dict[str, Any], now) -> bool:
