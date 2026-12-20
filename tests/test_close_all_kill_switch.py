@@ -21,7 +21,7 @@ class Fake:
     default_book = V2_BOOK
     place_reply = FULL
     resting: dict = {}    # ticker -> rows, or a whole reply when it isn't a list
-    all_resting: dict = {"orders": []}   # reply to the account-wide resting read
+    all_resting: dict = {"cursor": "", "orders": []}   # reply to the account-wide resting read
     held_override = None  # a value for _held_on_side to return, or an exception to raise
     position_calls: list = []
     placed: list = []
@@ -86,7 +86,7 @@ class Fake:
 @pytest.fixture
 def run(monkeypatch, capsys):
     Fake.pages, Fake.books, Fake.position_calls, Fake.placed = [], {}, [], []
-    Fake.resting, Fake.held_override, Fake.all_resting = {}, None, {"orders": []}
+    Fake.resting, Fake.held_override, Fake.all_resting = {}, None, {"cursor": "", "orders": []}
     Fake.default_book, Fake.place_reply, Fake.closed = V2_BOOK, FULL, 0
     monkeypatch.setattr(kc, "KalshiClient", Fake)
 
@@ -361,7 +361,7 @@ def test_held_smaller_than_the_list_said_caps_the_sell(run):
 
 
 @pytest.mark.parametrize("reply", [
-    {}, {"orders": None}, RuntimeError("503"),
+    {}, {"cursor": "", "orders": None}, RuntimeError("503"),
     [{"ticker": "BAD", "order_id": "bad", "remaining_count_fp": "1.00"}],
     [{"ticker": "BAD", "order_id": "bad", "outcome_side": "no", "remaining_count_fp": "abc"}],
     {"orders": [_sell_yes("0.00", "BAD")] * 100, "cursor": "more"},
@@ -388,7 +388,7 @@ def _order(ticker, outcome):
 
 
 def test_a_resting_order_on_the_held_side_is_named_and_nothing_is_cancelled(run):
-    Fake.all_resting = {"orders": [_order("B", "yes"), _order("A", "yes")]}
+    Fake.all_resting = {"cursor": "", "orders": [_order("B", "yes"), _order("A", "yes")]}
     code, out = run(_rows(("A", "1.00"), ("B", "1.00")))
     assert code == 0 and len(Fake.placed) == 2
     assert "Resting orders can add back to: A, B." in out
@@ -396,7 +396,7 @@ def test_a_resting_order_on_the_held_side_is_named_and_nothing_is_cancelled(run)
 
 
 def test_the_add_back_warning_shows_in_a_dry_run(run):
-    Fake.all_resting = {"orders": [_order("A", "yes")]}
+    Fake.all_resting = {"cursor": "", "orders": [_order("A", "yes")]}
     code, out = run(_rows(("A", "1.00")), live=False)
     assert code == 0 and Fake.placed == [] and "add back to: A." in out
 
@@ -406,20 +406,20 @@ def test_the_add_back_warning_shows_in_a_dry_run(run):
     _order("OTHER", "yes"),     # a ticker we hold nothing on
 ])
 def test_other_resting_orders_are_not_named(run, order):
-    Fake.all_resting = {"orders": [order]}
+    Fake.all_resting = {"cursor": "", "orders": [order]}
     _, out = run(_rows(("A", "1.00")))
     assert "add back" not in out
 
 
 def test_a_no_holding_names_a_resting_no_order(run):
-    Fake.all_resting = {"orders": [_order("A", "no"), _order("B", "yes")]}
+    Fake.all_resting = {"cursor": "", "orders": [_order("A", "no"), _order("B", "yes")]}
     _, out = run(_rows(("A", "-1.00"), ("B", "-1.00")))
     assert "add back to: A." in out
 
 
-@pytest.mark.parametrize("reply", [RuntimeError("503"), {}, {"orders": "x"}, {"orders": None},
-                                   {"orders": False}, {"orders": [{}]}, {"orders": [None]},
-                                   {"orders": ["not a row"]}, {"orders": [{"outcome_side": "yes"}]}])
+@pytest.mark.parametrize("reply", [RuntimeError("503"), {}, {"cursor": "", "orders": "x"}, {"cursor": "", "orders": None},
+                                   {"cursor": "", "orders": False}, {"cursor": "", "orders": [{}]}, {"cursor": "", "orders": [None]},
+                                   {"cursor": "", "orders": ["not a row"]}, {"cursor": "", "orders": [{"outcome_side": "yes"}]}])
 def test_a_failed_add_back_read_exits_1_and_the_sells_still_stand(run, reply):
     Fake.all_resting = reply
     code, out = run(_rows(("A", "1.00")))
@@ -444,7 +444,7 @@ def test_fractional_ioc_full_fill_is_success(run):
 
 
 def test_a_resting_order_it_cant_read_on_a_held_ticker_exits_1(run):
-    Fake.all_resting = {"orders": [{"ticker": "B"}, {"ticker": "A"}, {"ticker": "OTHER"}]}
+    Fake.all_resting = {"cursor": "", "orders": [{"ticker": "B"}, {"ticker": "A"}, {"ticker": "OTHER"}]}
     code, out = run(_rows(("A", "1.00"), ("B", "1.00")))
     assert code == 1 and len(Fake.placed) == 2
     assert "Resting orders it can't read on: A, B." in out and "OTHER" not in out
@@ -452,7 +452,7 @@ def test_a_resting_order_it_cant_read_on_a_held_ticker_exits_1(run):
 
 
 def test_a_found_add_back_order_alone_exits_0(run):
-    Fake.all_resting = {"orders": [_order("A", "yes")]}
+    Fake.all_resting = {"cursor": "", "orders": [_order("A", "yes")]}
     code, _ = run(_rows(("A", "1.00")))
     assert code == 0
 

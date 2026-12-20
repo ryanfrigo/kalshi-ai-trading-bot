@@ -206,7 +206,7 @@ def test_no_holding_nets_only_orders_positioned_for_yes(tmp_path):
     from kalshi_toolbox.clients.kalshi_client import KalshiClient
 
     async def positions(ticker=None):
-        return {"market_positions": [{"ticker": "PH-1", "position_fp": "-10.00"}]}
+        return {"cursor": "", "market_positions": [{"ticker": "PH-1", "position_fp": "-10.00"}]}
     client.get_positions = positions
     client._held_on_side = types.MethodType(KalshiClient._held_on_side, client)
     ok, order = _sell(tmp_path, client, side="NO")

@@ -130,9 +130,9 @@ class _MarketClient:
     async def get_balance(self):
         return {"balance": self._cash, "portfolio_value": 0}
     async def get_positions(self, ticker=None):
-        return {"market_positions": []}
+        return {"cursor": "", "market_positions": []}
     async def get_orders(self, ticker=None, status=None):
-        return {"orders": []}
+        return {"cursor": "", "orders": []}
     async def place_order(self, **kw):
         self.placed.append(kw)
         return {"order": {"order_id": "oid", "fill_count": kw.get("count")}}
@@ -211,8 +211,8 @@ class _ExposureClient(_MarketClient):
     """Fake whose position/order pages are scripted per cursor (None = first page)."""
     def __init__(self, positions=None, orders=None, **kw):
         super().__init__(**kw)
-        self._positions = positions if positions is not None else {None: {"market_positions": []}}
-        self._orders = orders if orders is not None else {None: {"orders": []}}
+        self._positions = positions if positions is not None else {None: {"cursor": "", "market_positions": []}}
+        self._orders = orders if orders is not None else {None: {"cursor": "", "orders": []}}
         self.position_cursors, self.order_cursors = [], []
     async def get_positions(self, ticker=None, cursor=None, **kw):
         self.position_cursors.append(cursor)
@@ -231,7 +231,7 @@ def _buy(client, tmp_path):
 
 
 def test_legacy_position_field_counts_as_held(tmp_path):
-    client = _ExposureClient(positions={None: {"market_positions": [
+    client = _ExposureClient(positions={None: {"cursor": "", "market_positions": [
         {"ticker": "KXT", "position": -88}]}})
     res = _buy(client, tmp_path)
     assert res["ok"] is False
@@ -239,7 +239,7 @@ def test_legacy_position_field_counts_as_held(tmp_path):
 
 
 def test_legacy_remaining_count_counts_as_resting(tmp_path):
-    client = _ExposureClient(orders={None: {"orders": [
+    client = _ExposureClient(orders={None: {"cursor": "", "orders": [
         {"ticker": "KXT", "remaining_count": 88}]}})
     res = _buy(client, tmp_path)
     assert res["ok"] is False
@@ -248,31 +248,31 @@ def test_legacy_remaining_count_counts_as_resting(tmp_path):
 
 def test_v2_fp_fields_still_count(tmp_path):
     client = _ExposureClient(
-        positions={None: {"market_positions": [{"ticker": "KXT", "position_fp": "-44.00"}]}},
-        orders={None: {"orders": [{"ticker": "KXT", "remaining_count_fp": "44.00"}]}})
+        positions={None: {"cursor": "", "market_positions": [{"ticker": "KXT", "position_fp": "-44.00"}]}},
+        orders={None: {"cursor": "", "orders": [{"ticker": "KXT", "remaining_count_fp": "44.00"}]}})
     assert _buy(client, tmp_path)["ok"] is False
 
 
 def test_matching_row_without_any_count_field_fails_closed(tmp_path):
-    client = _ExposureClient(positions={None: {"market_positions": [{"ticker": "KXT"}]}})
+    client = _ExposureClient(positions={None: {"cursor": "", "market_positions": [{"ticker": "KXT"}]}})
     res = _buy(client, tmp_path)
     assert res["ok"] is False and res["reason"].startswith("exposure_unreadable")
 
 
 def test_unparseable_count_fails_closed(tmp_path):
-    client = _ExposureClient(orders={None: {"orders": [
+    client = _ExposureClient(orders={None: {"cursor": "", "orders": [
         {"ticker": "KXT", "remaining_count_fp": "lots"}]}})
     res = _buy(client, tmp_path)
     assert res["ok"] is False and res["reason"].startswith("exposure_unreadable")
 
 
-@pytest.mark.parametrize("bad", [{}, {"market_positions": None}, {"market_positions": {}}])
+@pytest.mark.parametrize("bad", [{}, {"cursor": "", "market_positions": None}, {"cursor": "", "market_positions": {}}])
 def test_missing_or_odd_positions_list_fails_closed(tmp_path, bad):
     res = _buy(_ExposureClient(positions={None: bad}), tmp_path)
     assert res["ok"] is False and res["reason"].startswith("exposure_unreadable")
 
 
-@pytest.mark.parametrize("bad", [{}, {"orders": None}, {"orders": "x"}])
+@pytest.mark.parametrize("bad", [{}, {"cursor": "", "orders": None}, {"cursor": "", "orders": "x"}])
 def test_missing_or_odd_orders_list_fails_closed(tmp_path, bad):
     res = _buy(_ExposureClient(orders={None: bad}), tmp_path)
     assert res["ok"] is False and res["reason"].startswith("exposure_unreadable")
@@ -291,7 +291,7 @@ def test_second_page_of_positions_is_consumed(tmp_path):
 def test_second_page_of_orders_is_consumed(tmp_path):
     client = _ExposureClient(orders={
         None: {"orders": [], "cursor": "o2"},
-        "o2": {"orders": [{"ticker": "KXT", "remaining_count_fp": "88"}]},
+        "o2": {"cursor": "", "orders": [{"ticker": "KXT", "remaining_count_fp": "88"}]},
     })
     res = _buy(client, tmp_path)
     assert client.order_cursors == [None, "o2"]
@@ -313,7 +313,7 @@ def test_empty_exposure_still_allows_the_buy(tmp_path):
 
 @pytest.mark.parametrize("cost, expected", [("79.20", 0), ("78.21", 1), ("70.00", 8)])
 def test_guard_never_discounts_held_cost_to_the_new_quote(tmp_path, cost, expected):
-    client = _ExposureClient(positions={None: {"market_positions": [
+    client = _ExposureClient(positions={None: {"cursor": "", "market_positions": [
         {"ticker": "KXT", "position_fp": "80", "market_exposure_dollars": cost}]}})
     result = _buy(client, tmp_path)
     assert result.get("count", 0) == expected
@@ -326,7 +326,7 @@ def test_guard_never_discounts_held_cost_to_the_new_quote(tmp_path, cost, expect
     {"market_exposure_dollars": "-1.00"}, {"market_exposure_dollars": True},
 ])
 def test_broken_cost_basis_is_not_guessed(tmp_path, extra):
-    client = _ExposureClient(positions={None: {"market_positions": [
+    client = _ExposureClient(positions={None: {"cursor": "", "market_positions": [
         {"ticker": "KXT", "position_fp": "80", **extra}]}})
     assert _buy(client, tmp_path)["reason"].startswith("exposure_unreadable")
 
@@ -334,7 +334,7 @@ def test_broken_cost_basis_is_not_guessed(tmp_path, extra):
 @pytest.mark.parametrize("fields", [{"book_side": "ask", "no_price_dollars": "0.99"},
                                      {"outcome_side": "yes", "yes_price_dollars": "0.99"}, {}])
 def test_resting_commitment_uses_its_limit_or_face_value(tmp_path, fields):
-    client = _ExposureClient(orders={None: {"orders": [
+    client = _ExposureClient(orders={None: {"cursor": "", "orders": [
         {"ticker": "KXT", "remaining_count_fp": "80", **fields}]}})
     assert "capped to 0" in _buy(client, tmp_path)["reason"]
 
@@ -355,20 +355,20 @@ def test_falsey_invalid_cursor_blocks_order(tmp_path):
 ])
 def test_malformed_count_fails_closed(tmp_path, kind, row):
     if kind == "positions":
-        client = _ExposureClient(positions={None: {"market_positions": [row]}})
+        client = _ExposureClient(positions={None: {"cursor": "", "market_positions": [row]}})
     else:
-        client = _ExposureClient(orders={None: {"orders": [row]}})
+        client = _ExposureClient(orders={None: {"cursor": "", "orders": [row]}})
     res = _buy(client, tmp_path)
     assert res["ok"] is False and "exposure_unreadable" in res["reason"]
 
 
 @pytest.mark.parametrize("kind,resp", [
-    ("positions", {"market_positions": [None]}),
-    ("positions", {"market_positions": ["KXT"]}),
-    ("positions", {"market_positions": [{"position_fp": "-88"}]}),
-    ("positions", {"market_positions": [{"ticker": "", "position_fp": "-88"}]}),
-    ("orders", {"orders": [None]}),
-    ("orders", {"orders": [{"remaining_count_fp": "88"}]}),
+    ("positions", {"cursor": "", "market_positions": [None]}),
+    ("positions", {"cursor": "", "market_positions": ["KXT"]}),
+    ("positions", {"cursor": "", "market_positions": [{"position_fp": "-88"}]}),
+    ("positions", {"cursor": "", "market_positions": [{"ticker": "", "position_fp": "-88"}]}),
+    ("orders", {"cursor": "", "orders": [None]}),
+    ("orders", {"cursor": "", "orders": [{"remaining_count_fp": "88"}]}),
 ])
 def test_malformed_row_fails_closed(tmp_path, kind, resp):
     # A row we cannot attribute to a ticker must not count as zero exposure.
@@ -381,7 +381,7 @@ def test_malformed_row_fails_closed(tmp_path, kind, resp):
 def test_malformed_row_on_second_positions_page_fails_closed(tmp_path):
     client = _ExposureClient(positions={
         None: {"market_positions": [{"ticker": "OTHER", "position_fp": "5"}], "cursor": "p2"},
-        "p2": {"market_positions": [None]},
+        "p2": {"cursor": "", "market_positions": [None]},
     })
     res = _buy(client, tmp_path)
     assert client.position_cursors == [None, "p2"]
@@ -389,7 +389,7 @@ def test_malformed_row_on_second_positions_page_fails_closed(tmp_path):
 
 
 def test_well_formed_row_for_another_ticker_is_ignored(tmp_path):
-    client = _ExposureClient(positions={None: {"market_positions": [
+    client = _ExposureClient(positions={None: {"cursor": "", "market_positions": [
         {"ticker": "OTHER", "position_fp": "5"}]}})
     res = _buy(client, tmp_path)
     assert res["ok"] is True and res["count"] == 88
@@ -397,7 +397,7 @@ def test_well_formed_row_for_another_ticker_is_ignored(tmp_path):
 
 def test_conflicting_position_counts_cannot_open_room_under_the_cap(tmp_path):
     # A discrepancy between one and 88 contracts must never free up capacity.
-    client = _ExposureClient(positions={None: {"market_positions": [
+    client = _ExposureClient(positions={None: {"cursor": "", "market_positions": [
         {"ticker": "KXT", "position_fp": "-1.00", "position": -88}]}})
     res = _buy(client, tmp_path)
     assert res["ok"] is False and res["reason"] == "exposure_unreadable"
@@ -426,7 +426,7 @@ class _FillClient(_MarketClient):
         super().__init__(no_ask=0.60, yes_ask=0.42)
         self.order = order
     async def get_positions(self, ticker=None):
-        return {"market_positions": [{"ticker": ticker, "position_fp": "5.00"}]}
+        return {"cursor": "", "market_positions": [{"ticker": ticker, "position_fp": "5.00"}]}
     async def _held_on_side(self, ticker, side):
         return 5.0
     async def place_order(self, **kw):

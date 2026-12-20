@@ -30,6 +30,7 @@ class Reads:
         if not kwargs.get("cursor"):
             return {"market_positions": [], "cursor": "page2"}
         return {
+            "cursor": "",
             "market_positions": [
                 {"ticker": CANARY, "position_fp": "-2.75", "market_exposure_dollars": "1.50"}
             ]
@@ -38,6 +39,7 @@ class Reads:
     async def get_orders(self, **kwargs):
         assert kwargs["status"] == "resting"
         return {
+            "cursor": "",
             "orders": [{"ticker": CANARY, "remaining_count_fp": "7.25", "order_id": "SENSITIVE"}]
         }
 
@@ -100,7 +102,7 @@ async def test_daily_receipt_check_never_repairs_or_exposes_identifiers(book):
 async def test_counts_every_resting_page_without_netting(book):
     async def orders(**kw):
         if kw.get("cursor"):
-            return {"orders": [{"ticker": CANARY, "order_id": "2", "remaining_count_fp": "0.01"}]}
+            return {"cursor": "", "orders": [{"ticker": CANARY, "order_id": "2", "remaining_count_fp": "0.01"}]}
         return {**await Reads().get_orders(**kw), "cursor": "next"}
 
     book.get_orders = orders
@@ -115,7 +117,7 @@ async def test_face_and_journal_keep_every_hundredth_under_host_rounding(book, e
     ])
 
     async def orders(**kw):
-        return {"orders": [{"ticker": CANARY, "order_id": "o", "remaining_count_fp": extra}]}
+        return {"cursor": "", "orders": [{"ticker": CANARY, "order_id": "o", "remaining_count_fp": extra}]}
 
     book.get_orders = orders
     with localcontext(Context(prec=1, rounding=ROUND_DOWN)) as ctx:
@@ -125,7 +127,7 @@ async def test_face_and_journal_keep_every_hundredth_under_host_rounding(book, e
 
 async def test_cash_boundary_does_not_drop_an_order_fraction(book):
     async def orders(**kw):
-        return {"orders": [
+        return {"cursor": "", "orders": [
             {"ticker": "EMPTY", "order_id": "first", "remaining_count_fp": "90"},
             {"ticker": "EMPTY", "order_id": "next", "remaining_count_fp": "0.01"},
         ]}
@@ -170,6 +172,7 @@ async def test_gross_and_actual_cost_have_separate_flags(book, cost, extra):
 
     async def positions(**kw):
         return {
+            "cursor": "",
             "market_positions": [
                 {"ticker": CANARY, "position_fp": "20.00", "market_exposure_dollars": cost}
             ]
@@ -199,19 +202,21 @@ async def test_matches_signed_size_on_a_partial_close_without_changing_the_book(
 @pytest.mark.parametrize(
     "reply",
     [
-        {"orders": None},
+        {"cursor": "", "orders": None},
         {},
         {"orders": [], "cursor": "loop"},
         {"orders": [], "cursor": 0},
-        {"orders": [None]},
-        {"orders": [{"ticker": "A", "order_id": "o", "remaining_count_fp": "NaN"}]},
+        {"cursor": "", "orders": [None]},
+        {"cursor": "", "orders": [{"ticker": "A", "order_id": "o", "remaining_count_fp": "NaN"}]},
         {
+            "cursor": "",
             "orders": [
                 {"ticker": "A", "order_id": "o", "remaining_count_fp": "1", "remaining_count": 2}
             ]
         },
-        {"orders": [{"ticker": "A", "order_id": "o", "remaining_count_fp": "1", "subaccount": 4}]},
+        {"cursor": "", "orders": [{"ticker": "A", "order_id": "o", "remaining_count_fp": "1", "subaccount": 4}]},
         {
+            "cursor": "",
             "orders": [
                 {
                     "ticker": "A",
@@ -222,7 +227,7 @@ async def test_matches_signed_size_on_a_partial_close_without_changing_the_book(
                 }
             ]
         },
-        {"orders": [{"ticker": "A", "order_id": "o", "remaining_count_fp": 1}] * 2},
+        {"cursor": "", "orders": [{"ticker": "A", "order_id": "o", "remaining_count_fp": 1}] * 2},
     ],
 )
 async def test_bad_pages_never_report_clear(book, reply):
@@ -245,6 +250,7 @@ async def test_bad_pages_never_report_clear(book, reply):
 async def test_inconsistent_holdings_block_an_account_check(book, change, issue):
     async def positions(**kw):
         return {
+            "cursor": "",
             "market_positions": [
                 {
                     "ticker": CANARY,
@@ -274,6 +280,7 @@ async def test_incomplete_orders_do_not_mask_held_concentration(book):
 
     async def positions(**kw):
         return {
+            "cursor": "",
             "market_positions": [
                 {"ticker": CANARY, "position_fp": "30.00", "market_exposure_dollars": "24.50"}
             ]
@@ -287,6 +294,7 @@ async def test_incomplete_orders_do_not_mask_held_concentration(book):
 async def test_invalid_fixed_point_count_is_not_interpreted_as_a_position(book, bad):
     async def positions(**kw):
         return {
+            "cursor": "",
             "market_positions": [
                 {"ticker": CANARY, "position_fp": bad, "market_exposure_dollars": "0.10"}
             ]

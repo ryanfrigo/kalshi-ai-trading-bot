@@ -48,8 +48,8 @@ async def account(tmp_path):
     market = active_market("DEMO", bid="0.5300", ask="0.5400")
     client.get_market.return_value = {"market": market}
     client.get_orderbook.return_value = bid_book(market)
-    client.get_positions.return_value = {"market_positions": []}
-    client.get_orders.return_value = {"orders": []}
+    client.get_positions.return_value = {"cursor": "", "market_positions": []}
+    client.get_orders.return_value = {"cursor": "", "orders": []}
     client.place_order.return_value = {"order": order()}
     return db, pos, client
 
@@ -226,8 +226,8 @@ async def test_definitive_nonfill_can_only_be_voided_after_flat_check(account, s
     assert receipt(db)["state"] == state
     client.get_positions.side_effect = [
         {"market_positions": [], "cursor": "next"},
-        {"market_positions": [{"ticker": "DEMO", "position_fp": "1.00"}]},
-        {"market_positions": []},
+        {"cursor": "", "market_positions": [{"ticker": "DEMO", "position_fp": "1.00"}]},
+        {"cursor": "", "market_positions": []},
     ]
     assert not await reconcile_stale_failed_rows(db, client)
     assert await reconcile_stale_failed_rows(db, client) == 1

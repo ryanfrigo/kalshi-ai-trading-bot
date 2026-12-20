@@ -44,7 +44,7 @@ def _opp(ticker="KXA", price=0.89, true_no=0.99):
 
 
 def _page(pages, key, cursor):
-    """Serve pages[i] for cursor "p<i>" (None = first); last page carries no cursor."""
+    """Serve pages[i] for cursor "p<i>" (None = first); last page has an empty cursor."""
     i = int(cursor[1:]) if cursor else 0
     return {key: pages[i], "cursor": f"p{i + 1}" if i + 1 < len(pages) else ""}
 
@@ -54,7 +54,7 @@ class FakeClient:
 
     def __init__(self, cash=100_000, pv=100_000, positions=None, orders=None,
                  orders_error=None, positions_error=None, yes_bid="0.10",
-                 orders_cursor=None, positions_cursor=None,
+                 orders_cursor="", positions_cursor="",
                  orders_pages=None, positions_pages=None):
         self.cash, self.pv = cash, pv
         self.positions, self.orders = positions or [], orders or []
@@ -371,7 +371,7 @@ def test_kalshi_client_passes_limit_and_cursor_through():
 
 
 def test_empty_cursor_is_a_complete_lookup():
-    client = FakeClient(orders_cursor="", positions_cursor=None)
+    client = FakeClient(orders_cursor="", positions_cursor="")
     _place(client, [_opp("KXA")])
     assert len(client.placed) == 1
 
@@ -432,9 +432,9 @@ def _live_stack(tmp_path, equity=100_000, halt=False):
         if path.endswith("/events"):
             return {"events": [{"category": "econ", "title": "CPI", "markets": [market]}]}
         if path.endswith("/portfolio/positions"):
-            return {"market_positions": []}
+            return {"cursor": "", "market_positions": []}
         if path.endswith("/portfolio/orders"):
-            return {"orders": []}
+            return {"cursor": "", "orders": []}
         return {"markets": []}
 
     client._make_authenticated_request = fake
@@ -543,12 +543,12 @@ class TClient:
     async def get_positions(self, ticker=None):
         if self.read_error == "positions":
             raise RuntimeError("429")
-        return {"market_positions": self.positions}
+        return {"cursor": "", "market_positions": self.positions}
 
     async def get_orders(self, ticker=None, status=None):
         if self.read_error == "orders":
             raise RuntimeError("429")
-        return {"orders": self.resting}
+        return {"cursor": "", "orders": self.resting}
 
     async def place_order(self, **kw):
         self.placed.append(kw)

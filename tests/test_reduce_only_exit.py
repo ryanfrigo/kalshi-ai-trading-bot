@@ -35,7 +35,7 @@ def _client(positions=None, positions_exc=None):
             return {"order_id": "abc"}
         if positions_exc:
             raise positions_exc
-        return {"market_positions": positions if positions is not None else []}
+        return {"cursor": "", "market_positions": positions if positions is not None else []}
 
     client._make_authenticated_request = fake
     client.posts = posts
@@ -145,7 +145,7 @@ def test_invalid_fixed_point_holdings_cannot_authorize_a_sale(malformed):
     assert client.posts == []
 
 
-@pytest.mark.parametrize("second", [{"market_positions": _pos("5.00")}, {}, {"market_positions": None}])
+@pytest.mark.parametrize("second", [{"cursor": "", "market_positions": _pos("5.00")}, {}, {"cursor": "", "market_positions": None}])
 def test_later_duplicate_or_missing_page_prevents_halt_exemption(second):
     client = _client()
     client.get_positions = AsyncMock(side_effect=[
@@ -160,7 +160,7 @@ def test_later_duplicate_or_missing_page_prevents_halt_exemption(second):
 def test_complete_later_position_page_can_confirm_a_fractional_exit():
     client = _client()
     client.get_positions = AsyncMock(side_effect=[
-        {"market_positions": [], "cursor": "more"}, {"market_positions": _pos("-0.15")},
+        {"market_positions": [], "cursor": "more"}, {"cursor": "", "market_positions": _pos("-0.15")},
     ])
     with _gov(LIMIT_HALT):
         _place(client, "sell", "no", 0.15)

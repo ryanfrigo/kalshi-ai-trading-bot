@@ -26,10 +26,10 @@ class FakeKalshi:
         self.orders = orders
 
     async def get_orders(self, ticker=None, limit=None, cursor=None):
-        return {"orders": [o for o in self.orders if o.get("ticker") == ticker], "cursor": None}
+        return {"orders": [o for o in self.orders if o.get("ticker") == ticker], "cursor": ""}
 
     async def get_historical_orders(self, ticker, limit=None, cursor=None):
-        return {"orders": [], "cursor": None}
+        return {"orders": [], "cursor": ""}
 
 
 ORDERS = [
@@ -199,7 +199,7 @@ class RaisingKalshi:
         raise RuntimeError("lookup failed")
 
     async def get_historical_orders(self, ticker, limit=None, cursor=None):
-        return {"orders": [], "cursor": None}
+        return {"orders": [], "cursor": ""}
 
 
 def test_failed_lookup_stays_pending_and_gets_no_outcome():

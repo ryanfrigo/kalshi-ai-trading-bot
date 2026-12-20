@@ -66,7 +66,7 @@ class _FakeKalshiClient:
         return abs(signed) if (signed > 0) == (side == "yes") else 0.0
 
     async def get_orders(self, **kw):
-        return {"orders": []}
+        return {"cursor": "", "orders": []}
 
     async def get_market(self, ticker):
         return {"market": active_market(

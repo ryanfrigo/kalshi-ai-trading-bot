@@ -25,7 +25,7 @@ def _fake_client(monkeypatch, balance=None, positions=None, balance_error=None):
             return balance if balance is not None else {"balance": 12_345, "portfolio_value": 5_000}
 
         async def get_positions(self, **_):
-            return positions if positions is not None else {"event_positions": []}
+            return positions if positions is not None else {"cursor": "", "event_positions": []}
 
         async def close(self):
             state.closed += 1
@@ -48,7 +48,7 @@ def test_status_shows_cash_positions_and_total(monkeypatch, capsys):
 
 
 def test_status_lists_only_positions_with_exposure_and_totals_them(monkeypatch, capsys):
-    _fake_client(monkeypatch, positions={"event_positions": [
+    _fake_client(monkeypatch, positions={"cursor": "", "event_positions": [
         {"event_ticker": "EV-A", "event_exposure_dollars": "10.00", "total_cost_dollars": "9.00",
          "realized_pnl_dollars": "1.50", "fees_paid_dollars": "0.25"},
         {"event_ticker": "EV-B", "event_exposure_dollars": "5.00", "total_cost_dollars": "4.00",
@@ -125,7 +125,7 @@ def test_status_shows_nothing_when_a_later_page_fails(monkeypatch, capsys):
     assert "Active Positions" not in out  # a partial count would read as the whole book
 
 
-@pytest.mark.parametrize("reply", [{}, {"event_positions": "x"}, {"event_positions": None}, [], None])
+@pytest.mark.parametrize("reply", [{}, {"cursor": "", "event_positions": "x"}, {"cursor": "", "event_positions": None}, [], None])
 def test_status_refuses_an_unreadable_positions_reply(monkeypatch, capsys, reply):
     _paged_client(monkeypatch, {None: reply})
     with pytest.raises(SystemExit) as e:
@@ -137,7 +137,7 @@ def test_status_refuses_an_unreadable_positions_reply(monkeypatch, capsys, reply
 
 
 def test_status_treats_an_empty_list_as_no_positions(monkeypatch, capsys):
-    _paged_client(monkeypatch, {None: {"event_positions": []}})
+    _paged_client(monkeypatch, {None: {"cursor": "", "event_positions": []}})
     cli.cmd_status(NS())
     assert "Active Positions:            0" in capsys.readouterr().out
 

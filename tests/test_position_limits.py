@@ -54,7 +54,7 @@ class FakeClient:
         return self.positions_resp()
 
     def positions_resp(self):
-        return {"market_positions": self.positions}
+        return {"cursor": "", "market_positions": self.positions}
 
     # Optional cursor paging: pages = {cursor_or_None: response | Exception}
     pages = None
@@ -211,7 +211,7 @@ async def test_exchange_mark_overrides_historical_cost_and_never_counts_twice():
 @pytest.mark.parametrize("value", [None, {}, False, 0, ""])
 async def test_non_list_market_positions_fail_closed(value):
     client = FakeClient()
-    client.pages = {None: {"market_positions": value}}
+    client.pages = {None: {"cursor": "", "market_positions": value}}
     m, _, _ = _mgr(client=client)
     assert not (await m.check_position_limits(1.0)).can_trade
 
@@ -313,7 +313,7 @@ def _paged(n_pages, *, fail_at=None, repeat=False):
     pages = {}
     for i in range(n_pages):
         key = None if i == 0 else f"c{i}"
-        nxt = f"c{i + 1}" if i < n_pages - 1 else None
+        nxt = f"c{i + 1}" if i < n_pages - 1 else ""
         if repeat:
             nxt = "c1"
         pages[key] = RuntimeError("page failed") if i == fail_at else \

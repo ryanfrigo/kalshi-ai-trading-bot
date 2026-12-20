@@ -14,7 +14,7 @@ ORDER = dict(ticker=TICKER, order_id="earlier", book_side="ask", remaining_count
 
 def trader(position="2.75", orders=None):
     client = KalshiClient.__new__(KalshiClient)
-    client.get_positions = AsyncMock(return_value={"market_positions": _pos(position)})
+    client.get_positions = AsyncMock(return_value={"cursor": "", "market_positions": _pos(position)})
     client.get_orders = AsyncMock(return_value={"orders": orders or [], "cursor": ""})
     client._make_authenticated_request = AsyncMock(
         return_value={"order_id": "fictional", "fill_count": "0"}

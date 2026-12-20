@@ -27,7 +27,7 @@ class FakeClient:
 
     def __init__(self, balance=10_000, positions=None, balance_exc=None, positions_exc=None):
         self.balance = balance
-        self.positions = positions if positions is not None else {"market_positions": []}
+        self.positions = positions if positions is not None else {"cursor": "", "market_positions": []}
         self.balance_exc = balance_exc
         self.positions_exc = positions_exc
         self.calls = []
@@ -122,7 +122,7 @@ async def test_conflicting_dollar_and_cent_fields_do_not_authorize_spending():
 
 async def test_cash_value_uses_official_mark_instead_of_cost_basis():
     m = mgr(FakeClient(balance={"balance_dollars": "5.0099", "portfolio_value_dollars": "2.950009"},
-                       positions={"market_positions": [{"position_fp": "10", "market_exposure_dollars": "7.10"}]}))
+                       positions={"cursor": "", "market_positions": [{"position_fp": "10", "market_exposure_dollars": "7.10"}]}))
     assert await m._get_portfolio_value() == pytest.approx(7.95)
     assert await m._get_available_cash() == 5
 
@@ -335,7 +335,7 @@ async def test_explicit_portfolio_value_overrides_fetch():
 
 @pytest.mark.asyncio
 async def test_portfolio_value_is_cash_plus_half_dollar_per_contract_without_exposure():
-    c = FakeClient(balance=10_000, positions={"market_positions": [
+    c = FakeClient(balance=10_000, positions={"cursor": "", "market_positions": [
         {"position_fp": "10.00"}, {"position_fp": "-4.00"}, {"position_fp": "0.00"}]})
     assert await mgr(c)._get_portfolio_value() == pytest.approx(100.0 + 7.0)
 
@@ -345,12 +345,12 @@ async def test_malformed_rows_are_skipped_not_zeroing_the_portfolio():
     rows = ["x", None, {"position_fp": "abc"}, {"position_fp": None}, {"position_fp": "nan"},
             {"position_fp": "inf", "market_exposure_dollars": "5"},  # non-finite contracts: skipped
             {"position_fp": "2.00"}]
-    c = FakeClient(balance=10_000, positions={"market_positions": rows})
+    c = FakeClient(balance=10_000, positions={"cursor": "", "market_positions": rows})
     assert await mgr(c)._get_portfolio_value() == pytest.approx(101.0)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("resp", [[1, 2], {"positions": [{"quantity": 5}]}, {"market_positions": None}, {}])
+@pytest.mark.parametrize("resp", [[1, 2], {"positions": [{"quantity": 5}]}, {"cursor": "", "market_positions": None}, {}])
 async def test_unreadable_positions_shape_raises_not_cash_only(resp):
     # Missing/legacy shape must not be read as "no positions" (that would
     # overstate the reserve) nor replaced by an invented value: it raises.
@@ -365,7 +365,7 @@ async def test_exposure_dollars_preferred_over_estimate():
             {"position_fp": "10.00", "market_exposure_dollars": "garbage"},   # -> $0.50 estimate
             {"position_fp": "10.00", "market_exposure_dollars": "-3"},        # negative -> estimate
             {"position_fp": "10.00"}]                                          # absent -> estimate
-    c = FakeClient(balance=10_000, positions={"market_positions": rows})
+    c = FakeClient(balance=10_000, positions={"cursor": "", "market_positions": rows})
     assert await mgr(c)._get_portfolio_value() == pytest.approx(100.0 + 12.34 + 5.0 * 3)
 
 
@@ -375,7 +375,7 @@ async def test_zero_exposure_on_a_held_row_uses_the_estimate(zero):
     # Same rule as position_limits (> 0): a held row reporting $0 exposure is not
     # free, it is valued at the conservative $0.50/contract estimate.
     rows = [{"position_fp": "10.00", "market_exposure_dollars": zero}]
-    c = FakeClient(balance=10_000, positions={"market_positions": rows})
+    c = FakeClient(balance=10_000, positions={"cursor": "", "market_positions": rows})
     assert await mgr(c)._get_portfolio_value() == pytest.approx(100.0 + 5.0)
 
 
@@ -398,7 +398,7 @@ def test_position_value_smallest_positive_exposure_is_still_trusted():
 @pytest.mark.asyncio
 async def test_flat_position_with_exposure_is_not_counted():
     rows = [{"position_fp": "0.00", "market_exposure_dollars": "9.99"}]
-    c = FakeClient(balance=10_000, positions={"market_positions": rows})
+    c = FakeClient(balance=10_000, positions={"cursor": "", "market_positions": rows})
     assert await mgr(c)._get_portfolio_value() == pytest.approx(100.0)
 
 
@@ -411,7 +411,7 @@ async def test_portfolio_value_balance_error_raises_no_invented_value():
 
 # -------------------------------------------------- v2 drift (#101): BUGS
 
-V2_POSITIONS = {"market_positions": [
+V2_POSITIONS = {"cursor": "", "market_positions": [
     {"ticker": "KXA", "position_fp": "-40.00"},
     {"ticker": "KXB", "position_fp": "+10.00"},
 ]}
@@ -446,7 +446,7 @@ async def test_v2_reserve_tiers_now_bind():
 async def test_big_book_small_cash_trips_emergency_tier():
     """$4 cash vs 2,000 contracts ($1000 est.) = 0.4% -> below minimum and blocked.
     Before the fix portfolio==cash, reserve read 100% and this passed."""
-    rows = {"market_positions": [{"position_fp": "2000.00"}]}
+    rows = {"cursor": "", "market_positions": [{"position_fp": "2000.00"}]}
     r = await mgr(FakeClient(balance=400, positions=rows)).check_cash_reserves(0.01)
     assert r.can_trade is False
     assert r.cash_reserve_pct == pytest.approx(0.4, rel=1e-2)
@@ -755,7 +755,7 @@ async def test_second_page_changes_the_gate_decision():
     positions => 0.1% reserve => blocked. Reading only page 1 would approve."""
     big = {"position_fp": "4000.00"}
     c = PagedClient({None: {"market_positions": [_row(1)], "cursor": "c2"},
-                     "c2": {"market_positions": [big]}}, balance=200)
+                     "c2": {"cursor": "", "market_positions": [big]}}, balance=200)
     r = await mgr(c).check_cash_reserves(0.01)
     assert r.can_trade is False and r.portfolio_value == pytest.approx(2.0 + 5.0 + 2000.0)
 
@@ -778,7 +778,7 @@ async def test_page_cap_raises_not_partial_sum():
 async def test_exactly_cap_pages_is_accepted():
     pages = {None: {"market_positions": [_row(0)], "cursor": "p1"}}
     for i in range(1, 20):
-        nxt = {"cursor": f"p{i + 1}"} if i < 19 else {}
+        nxt = {"cursor": f"p{i + 1}"} if i < 19 else {"cursor": ""}
         pages[f"p{i}"] = {"market_positions": [_row(i)], **nxt}
     c = PagedClient(pages, balance=10_000)
     assert len(await mgr(c)._fetch_all_positions()) == 20
@@ -819,7 +819,7 @@ def _positions_fail_clients():
     return {
         "read_error": FakeClient(balance=50_000, positions_exc=RuntimeError("boom")),
         "missing_key": FakeClient(balance=50_000, positions={"positions": []}),
-        "not_a_list": FakeClient(balance=50_000, positions={"market_positions": None}),
+        "not_a_list": FakeClient(balance=50_000, positions={"cursor": "", "market_positions": None}),
         "page2_failure": PagedClient({None: {"market_positions": [_row(1)], "cursor": "c2"}},
                                      fail_cursor="c2", balance=50_000),
         "cap_hit": PagedClient(cap, balance=50_000),

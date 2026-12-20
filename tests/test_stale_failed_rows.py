@@ -36,9 +36,9 @@ class Exchange:
         if self.fail_on and self.fail_on in path:
             raise RuntimeError("503")
         if path.endswith("/portfolio/positions"):
-            return {"market_positions": self.positions}
+            return {"cursor": "", "market_positions": self.positions}
         if path.endswith("/portfolio/orders"):
-            return {"orders": self.orders}
+            return {"cursor": "", "orders": self.orders}
         raise AssertionError(f"unexpected request {method} {path}")
 
 
@@ -173,7 +173,7 @@ class RawExchange:
 
     def __init__(self, positions_body, orders_body=None):
         self.positions_body = positions_body
-        self.orders_body = {"orders": []} if orders_body is None else orders_body
+        self.orders_body = {"cursor": "", "orders": []} if orders_body is None else orders_body
         self.requests = []
 
     async def __call__(self, method, path, **kw):
@@ -193,17 +193,17 @@ def _unknown_and_left_open(db, ex):
 
 
 @pytest.mark.parametrize("positions_body", [
-    {"market_positions": None}, {"market_positions": "x"}, {}, [], None,
+    {"cursor": "", "market_positions": None}, {"cursor": "", "market_positions": "x"}, {}, [], None,
 ])
 def test_unreadable_positions_response_is_unknown(db, positions_body):
     _unknown_and_left_open(db, RawExchange(positions_body))
 
 
 @pytest.mark.parametrize("orders_body", [
-    {"orders": None}, {"orders": {}}, {}, ["x"],
+    {"cursor": "", "orders": None}, {"cursor": "", "orders": {}}, {}, ["x"],
 ])
 def test_unreadable_orders_response_is_unknown(db, orders_body):
-    _unknown_and_left_open(db, RawExchange({"market_positions": []}, orders_body))
+    _unknown_and_left_open(db, RawExchange({"cursor": "", "market_positions": []}, orders_body))
 
 
 @pytest.mark.parametrize("fp", ["nan", "inf", "-inf"])
@@ -217,17 +217,17 @@ def _orders(n, ticker="MKT-1"):
 
 def test_full_orders_page_with_a_cursor_is_unknown(db):
     _unknown_and_left_open(
-        db, RawExchange({"market_positions": []}, {"orders": _orders(100), "cursor": "next"}))
+        db, RawExchange({"cursor": "", "market_positions": []}, {"orders": _orders(100), "cursor": "next"}))
 
 
 def test_short_orders_page_with_repeating_cursor_stays_unknown(db):
     _unknown_and_left_open(
-        db, RawExchange({"market_positions": []}, {"orders": _orders(1), "cursor": "next"}))
+        db, RawExchange({"cursor": "", "market_positions": []}, {"orders": _orders(1), "cursor": "next"}))
 
 
 def test_last_orders_page_is_read():
     body = {"orders": _orders(100), "cursor": ""}
-    ex = RawExchange({"market_positions": []}, body)
+    ex = RawExchange({"cursor": "", "market_positions": []}, body)
     n = len(body["orders"])
     assert run(_read_ticker_state(client(ex), "MKT-1", MagicMock())) == (0.0, n, float(n))
 

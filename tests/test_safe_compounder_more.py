@@ -686,9 +686,9 @@ def _stack(tmp_path, monkeypatch, markets=None, cash=100_000, pv=0, halt_after_p
         if path.endswith("/events"):
             return {"events": [{"category": "econ", "title": "t", "markets": markets}]}
         if path.endswith("/portfolio/positions"):
-            return {"market_positions": []}
+            return {"cursor": "", "market_positions": []}
         if path.endswith("/portfolio/orders"):
-            return {"orders": list(client.rest)}
+            return {"cursor": "", "orders": list(client.rest)}
         return {"markets": []}
 
     client._make_authenticated_request = fake

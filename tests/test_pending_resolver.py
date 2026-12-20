@@ -17,7 +17,7 @@ def _rec(coid="c-1"):
 
 class FakeClient:
     """Read-only: only get_orders / get_historical_orders exist, so any write would AttributeError."""
-    def __init__(self, live=(), archived=(), fail=False, live_cursor=None):
+    def __init__(self, live=(), archived=(), fail=False, live_cursor=""):
         self.live, self.archived, self.fail, self.live_cursor = list(live), list(archived), fail, live_cursor
 
     async def get_orders(self, ticker=None, limit=None, cursor=None, status=None):
@@ -28,7 +28,7 @@ class FakeClient:
     async def get_historical_orders(self, ticker, limit=None, cursor=None):
         if self.fail:
             raise RuntimeError("503")
-        return {"orders": self.archived, "cursor": None}
+        return {"orders": self.archived, "cursor": ""}
 
 
 def _order(fill, status, coid="c-1", price="0.88"):

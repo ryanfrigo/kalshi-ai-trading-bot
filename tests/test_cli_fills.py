@@ -96,7 +96,7 @@ def test_an_order_that_ended_unfilled_is_voided(run, status):
     assert load_journal()[0]["voided"] is True
 
 
-@pytest.mark.parametrize("reply", [{"orders": None}, {"orders": []}])
+@pytest.mark.parametrize("reply", [{"cursor": "", "orders": None}, {"cursor": "", "orders": []}])
 def test_an_empty_resting_list_cannot_void_a_live_order(run, reply):
     client = FakeKalshi(orders_reply=reply, orders={"o1": _order(status="resting")})
     out = run([_record()], client)
@@ -106,7 +106,7 @@ def test_an_empty_resting_list_cannot_void_a_live_order(run, reply):
 
 
 def test_an_empty_resting_list_still_lets_an_ended_order_void(run):
-    client = FakeKalshi(orders_reply={"orders": None}, orders={"o1": _order()})
+    client = FakeKalshi(orders_reply={"cursor": "", "orders": None}, orders={"o1": _order()})
     assert run([_record()], client)["changes"][0]["change"] == "voided (0 fills)"
 
 
@@ -196,7 +196,7 @@ def test_previous_cost_is_compared_in_dollars_without_format_noise(run, cost, co
 
 def test_old_order_id_conflicts_with_resting_request_id(run):
     old = [_record(client_order_id="req")]
-    client = FakeKalshi(orders_reply={"orders": [{"order_id": "other", "client_order_id": "req"}]},
+    client = FakeKalshi(orders_reply={"cursor": "", "orders": [{"order_id": "other", "client_order_id": "req"}]},
                         orders={"o1": _terminal()})
     assert not run(old, client)["written"]
     assert load_journal() == old
@@ -239,7 +239,7 @@ def test_a_fully_filled_order_keeps_its_quantity_and_records_terminal_evidence(r
         assert load_journal() == saved
 
 
-@pytest.mark.parametrize("reply", [{}, {"orders": "nope"}, ["orders"]])
+@pytest.mark.parametrize("reply", [{}, {"cursor": "", "orders": "nope"}, ["orders"]])
 def test_a_bad_resting_reply_raises_and_writes_nothing(run, reply):
     client = FakeKalshi(orders_reply=reply)
     with pytest.raises(RuntimeError, match="malformed orders page"):

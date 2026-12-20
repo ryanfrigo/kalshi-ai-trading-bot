@@ -176,7 +176,7 @@ async def test_even_a_finished_intervening_order_invalidates_an_older_plan(log):
         other = DailyReceipts()
         other.begin("other", "FIRST", 1, 80)
         other.acknowledge("other", "confirmed", "0.00")
-        return {"orders": []}
+        return {"cursor": "", "orders": []}
 
     client.get_orders = during_read
     assert (await run(client))["errors"] == 1

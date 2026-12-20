@@ -30,7 +30,7 @@ def _run(tmp_path, response, quantity=10):
         client.place_order = AsyncMock(side_effect=dispatch)
         # the sellable guard reads the exchange: we hold the full position, nothing resting
         client._held_on_side = AsyncMock(return_value=float(quantity))
-        client.get_orders = AsyncMock(return_value={"orders": []})
+        client.get_orders = AsyncMock(return_value={"cursor": "", "orders": []})
         ok = await place_sell_limit_order(position=pos, limit_price=0.30,
                                           db_manager=db, kalshi_client=client, live=True)
         after = await db.get_position_by_market_id("IOC-1")
@@ -118,7 +118,7 @@ def test_partial_exit_is_atomic_when_quantity_write_fails(tmp_path):
             await conn.commit()
         client = AsyncMock()
         client._held_on_side = AsyncMock(return_value=10.0)
-        client.get_orders = AsyncMock(return_value={"orders": []})
+        client.get_orders = AsyncMock(return_value={"cursor": "", "orders": []})
         client.place_order = AsyncMock(side_effect=lambda **kw: sell_response(kw, 4, ioc=True))
         ok = await place_sell_limit_order(position=pos, limit_price=0.30,
                                           db_manager=db, kalshi_client=client, live=True)

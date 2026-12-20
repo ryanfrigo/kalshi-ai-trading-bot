@@ -63,7 +63,7 @@ def _handler(log):
             return httpx.Response(200, json={"market": row})
         if path == "/trade-api/v2/portfolio/positions":
             t = q["ticker"][0]
-            return httpx.Response(200, json={"market_positions": [
+            return httpx.Response(200, json={"cursor": "", "market_positions": [
                 {"ticker": t, "position_fp": HELD[t]}]})
         if path.startswith("/trade-api/v2/portfolio/orders/"):
             oid = path.rsplit("/", 1)[-1]

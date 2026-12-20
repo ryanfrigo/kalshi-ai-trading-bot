@@ -18,9 +18,10 @@ def fake(response, held="2.00"):
     client.get_balance.return_value = {"balance": 99999, "portfolio_value": 0}
     client._held_on_side.return_value = abs(Decimal(held))
     client.get_positions.return_value = {
+        "cursor": "",
         "market_positions": [{"ticker": TICKER, "position_fp": held}]
     }
-    client.get_orders.return_value = {"orders": []}
+    client.get_orders.return_value = {"cursor": "", "orders": []}
     client.place_order.return_value = {"order_id": "fictional", "fill_count_fp": "1.00"}
     return client
 
@@ -164,7 +165,7 @@ async def test_slow_market_or_portfolio_checks_block_dispatch(monkeypatch, tmp_p
     async def slow(*args, **kwargs):
         nonlocal tick
         tick += market_quote.FRESH_SECONDS + 1
-        return {"market": row} if during == "quote" else {"orders": []}
+        return {"market": row} if during == "quote" else {"cursor": "", "orders": []}
 
     if during == "quote":
         client.get_market.side_effect = slow

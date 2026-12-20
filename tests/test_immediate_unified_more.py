@@ -104,14 +104,14 @@ def test_same_side_on_the_exchange_is_not_the_opposite_side(db):
     assert run(holds_or_rests_opposite_side(db, kalshi, "MKT-1", "YES")) is False
 
 
-@pytest.mark.parametrize("response", [None, {"market_positions": "junk"}, {}])
+@pytest.mark.parametrize("response", [None, {"cursor": "", "market_positions": "junk"}, {}])
 def test_opposite_check_fails_closed_on_a_junk_positions_response(db, response):
     kalshi = FakeKalshi(legacy_market(40, 60))
     kalshi.get_positions = AsyncMock(return_value=response)
     assert run(holds_or_rests_opposite_side(db, kalshi, "MKT-1", "YES")) is True
 
 
-@pytest.mark.parametrize("response", [None, {"orders": "junk"}, {}])
+@pytest.mark.parametrize("response", [None, {"cursor": "", "orders": "junk"}, {}])
 def test_opposite_check_fails_closed_on_a_junk_orders_response(db, response):
     kalshi = FakeKalshi(legacy_market(40, 60))
     kalshi.get_orders = AsyncMock(return_value=response)
@@ -279,7 +279,7 @@ class EventKalshi(FakeKalshi):
 
     async def get_positions(self, ticker=None, **kw):
         if ticker is None:
-            return {"event_positions": self.events, "market_positions": []}
+            return {"cursor": "", "event_positions": self.events, "market_positions": []}
         return await super().get_positions(ticker=ticker, **kw)
 
 
@@ -325,7 +325,7 @@ def test_immediate_checks_all_pages_of_event_exposure(db):
     kalshi = FakeKalshi(legacy_market(40, 60))
     kalshi.get_positions = AsyncMock(side_effect=[
         {"market_positions": [], "event_positions": [], "cursor": "next"},
-        {"market_positions": [], "event_positions": [{"event_exposure_dollars": "bad"}]},
+        {"cursor": "", "market_positions": [], "event_positions": [{"event_exposure_dollars": "bad"}]},
     ])
     with Captured() as cap:
         immediate(db, kalshi, capital=10_000)
