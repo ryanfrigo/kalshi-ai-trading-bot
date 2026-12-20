@@ -38,7 +38,7 @@ async def checkup() -> dict[str, Any]:
     return {"review_required": bool(codes), "issues": codes}
 
 
-def main() -> None:
+def _run() -> None:
     # Stdio carries the MCP protocol. The general client can log request
     # failures and key paths, so discard its structured events in this server.
     import logging
@@ -50,6 +50,12 @@ def main() -> None:
     structlog.configure(processors=[discard])
     logging.getLogger("httpx").setLevel(logging.WARNING)
     mcp.run()
+
+
+def main() -> None:
+    from kalshi_toolbox.mcp_cli import dispatch
+
+    dispatch("kalshi-review-mcp", _run)
 
 
 if __name__ == "__main__":

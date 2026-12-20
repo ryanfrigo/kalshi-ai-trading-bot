@@ -376,9 +376,15 @@ async def close(
     ), confirm=confirm)
 
 
-def main() -> None:
+def _run() -> None:
     """Run the MCP server over stdio (the transport MCP clients launch)."""
     mcp.run()
+
+
+def main() -> None:
+    from kalshi_toolbox.mcp_cli import dispatch
+
+    dispatch("kalshi-mcp", _run)
 
 
 if __name__ == "__main__":

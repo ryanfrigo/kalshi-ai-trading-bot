@@ -180,7 +180,7 @@ async def _serve() -> None:
         await server.run(reader, writer, server.create_initialization_options())
 
 
-def main() -> None:
+def _run() -> None:
     import asyncio
     import logging
     import sys
@@ -194,8 +194,6 @@ def main() -> None:
         if not ok:
             raise SystemExit(1)
         return
-    if len(sys.argv) != 1:
-        raise SystemExit("Connect over stdio or use kalshi-lab-mcp --check.")
 
     # The SDK can log client-supplied tool names before validation.
     prior = logging.root.manager.disable
@@ -204,6 +202,12 @@ def main() -> None:
         asyncio.run(_serve())
     finally:
         logging.disable(prior)
+
+
+def main() -> None:
+    from kalshi_toolbox.mcp_cli import dispatch
+
+    dispatch("kalshi-lab-mcp", _run)
 
 
 if __name__ == "__main__":
