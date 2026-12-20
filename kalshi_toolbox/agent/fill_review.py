@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from decimal import Decimal
 
+from kalshi_toolbox.agent.fill_terms import check_execution, read_fill
 from kalshi_toolbox.agent.journal import compatible_with_account, is_pending
 from kalshi_toolbox.agent.order_terms import apply_terminal
-from kalshi_toolbox.utils.balances import exact_amounts, fixed_count
 from kalshi_toolbox.utils.order_evidence import (
     identifier,
     require_primary,
@@ -69,9 +69,8 @@ def _by_id(rows: list[dict], key: str) -> tuple[dict, set]:
     return unique, blocked
 
 
-@exact_amounts()
 def _fill_total(record: dict, parts: list[dict]) -> Decimal:
-    total = Decimal(0)
+    checked = []
     for part in parts:
         if "ticker" not in part:
             part = dict(part, ticker=part["market_ticker"])
@@ -85,16 +84,15 @@ def _fill_total(record: dict, parts: list[dict]) -> Decimal:
         legacy = part.get("count")
         if "count" in part and type(legacy) is not int:
             raise ValueError("Invalid legacy fill quantity")
-        count = fixed_count(part.get("count_fp", str(legacy)))
-        if count <= 0 or (legacy is not None and count != legacy):
-            raise ValueError("Invalid fill quantity")
-        total += count
-    return total
+        if "count_fp" not in part and legacy is not None:
+            part = dict(part, count_fp=str(legacy))
+        checked.append(read_fill(part))
+    return check_execution(record, checked)
 
 
 def _review_one(rec: dict, order: dict, parts: list[dict] | None) -> tuple[dict, str]:
     updated, filled = apply_terminal(rec, order, pending=False)
-    if parts is not None and _fill_total(rec, parts) != filled:
+    if parts is not None and _fill_total(updated, parts) != filled:
         raise ValueError("Incomplete or contradictory fill export")
     if updated is rec:
         return rec, ""

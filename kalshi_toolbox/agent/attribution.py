@@ -2,26 +2,17 @@
 
 from __future__ import annotations
 
-import re
 from collections import Counter, defaultdict
 from contextlib import aclosing
 from datetime import date, datetime, timezone
-from decimal import Decimal
 from pathlib import Path
-from typing import NamedTuple
 
+from kalshi_toolbox.agent.fill_terms import Fill, check_execution, execution_time, read_fill
 from kalshi_toolbox.agent.journal import compatible_with_account, is_rejection
 from kalshi_toolbox.agent.order_terms import verify_saved_terms
 from kalshi_toolbox.utils.account_scope import require_primary
-from kalshi_toolbox.utils.balances import (
-    exact_amounts,
-    fixed_amount,
-    fixed_count,
-    require_whole_alias,
-)
-from kalshi_toolbox.utils.exposure import resting_prices
+from kalshi_toolbox.utils.balances import exact_amounts
 from kalshi_toolbox.utils.order_evidence import (
-    direction as _direction,
     identifier as _identifier,
     requested_direction as _legacy,
     require_primary_subaccount as _primary,
@@ -46,94 +37,8 @@ MESSAGES = {
 }
 
 
-class _Fill(NamedTuple):
-    order: str
-    ticker: str
-    exchange: int | None
-    direction: str
-    quantity: Decimal
-    request: str | None
-    trade: str | None
-    taker: bool | None
-    yes_price: Decimal | None
-    fee: Decimal | None
-    created: datetime | None
-    second: int | None
-
-
-# datetime.fromisoformat accepts arbitrary separators and can silently lose
-# precision. Do not collapse two executions into the same instant.
-_STAMP = re.compile(
-    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
-    r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-5][0-9])"
-)
-
-
-def _timestamp(raw: str) -> datetime:
-    if isinstance(raw, str) and _STAMP.fullmatch(raw):
-        try:
-            return datetime.fromisoformat(raw).astimezone(timezone.utc)
-        except (ValueError, OverflowError):
-            pass
-    raise ValueError("invalid execution timestamp")
-
-
 @exact_amounts()
-def _fill(row: dict) -> _Fill:
-    if not isinstance(row, dict) or not successful_read(row):
-        raise ValueError("invalid fill")
-    _primary(row)
-    ticker = _identifier(row.get("ticker", row.get("market_ticker")))
-    exchange = row.get("exchange_index")
-    qty = fixed_count(row["count_fp"])
-    require_whole_alias(row, "count", qty, 1)
-    request = _identifier(row["client_order_id"]) if "client_order_id" in row else None
-    trade = _identifier(row["trade_id"]) if "trade_id" in row else None
-    fee = fixed_amount(row["fee_cost"]) if "fee_cost" in row else None
-    # Check the original strings before a whole-cent alias can reduce precision.
-    for field in ("yes_price_dollars", "no_price_dollars"):
-        if field in row and fixed_amount(row[field]).as_tuple().exponent < -4:
-            raise ValueError("invalid fill price")
-    yes, no = resting_prices(row)
-    if yes is None and no is not None:
-        yes = 1 - no
-    created = _timestamp(row["created_time"]) if "created_time" in row else None
-    second = int(created.replace(microsecond=0).timestamp()) if created else None
-    if "ts" in row:
-        if (
-            type(row["ts"]) is not int
-            or row["ts"] < 0
-            or (second is not None and second != row["ts"])
-        ):
-            raise ValueError("invalid fill time")
-        second = row["ts"]
-    if (
-        ("is_taker" in row and type(row["is_taker"]) is not bool)
-        or row.get("market_ticker", ticker) != ticker
-        or qty <= 0
-        or ("exchange_index" in row and (type(exchange) is not int or exchange < 0))
-    ):
-        raise ValueError("invalid fill")
-    # Keep optional execution evidence when removing archive overlap. A
-    # repeated ID cannot hide an amended fee or a different transaction.
-    return _Fill(
-        _identifier(row["order_id"]),
-        ticker,
-        exchange,
-        _direction(row),
-        qty,
-        request,
-        trade,
-        row.get("is_taker"),
-        yes,
-        fee,
-        created,
-        second,
-    )
-
-
-@exact_amounts()
-def _classify(parts: list[_Fill], decisions: list[dict], manual: bool) -> str:
+def _classify(parts: list[Fill], decisions: list[dict], manual: bool) -> str:
     first = parts[0]
     requests = {p.request for p in parts if p.request is not None}
     if (
@@ -159,7 +64,6 @@ def _classify(parts: list[_Fill], decisions: list[dict], manual: bool) -> str:
     # The journal stores requested or reconciled size. A window may contain
     # only a subset of an order's fills. Never infer the remainder.
     try:
-        quantity = fixed_count(str(row["count"]))
         verify_saved_terms(row, allow_open=True)
         if (
             first.ticker == row["ticker"]
@@ -168,8 +72,8 @@ def _classify(parts: list[_Fill], decisions: list[dict], manual: bool) -> str:
                 "exchange_index" not in row
                 or (type(row["exchange_index"]) is int and row["exchange_index"] == first.exchange)
             )
-            and sum(p.quantity for p in parts) <= quantity
         ):
+            check_execution(row, parts)
             return "journal_linked"
     except (KeyError, ValueError, TypeError, ArithmeticError, OSError):
         pass
@@ -210,7 +114,7 @@ def review_sources(
     seen = {}
     orders = defaultdict(list)
     for row in fills:
-        fid, fill = _identifier(row["fill_id"]), _fill(row)
+        fid, fill = _identifier(row["fill_id"]), read_fill(row)
         if fid in seen:
             if seen[fid] != fill:
                 raise ValueError("inconsistent repeated fill")
@@ -251,7 +155,7 @@ def review_sources(
 
 async def _fill_pages(
     client, path: str, lower: int, upper: int
-) -> tuple[list[dict], dict[str, _Fill]]:
+) -> tuple[list[dict], dict[str, Fill]]:
     """Freeze each row before the next await. Overlap belongs between sources only."""
 
     async def fetch(limit, cursor):
@@ -271,7 +175,7 @@ async def _fill_pages(
                 row = raw.copy()
                 try:
                     fid = _identifier(row.get("fill_id"))
-                    execution = _fill(row)
+                    execution = read_fill(row)
                 except (KeyError, ValueError, TypeError, OSError, ArithmeticError):
                     raise ValueError("invalid fill evidence") from None
                 if fid in seen:
@@ -304,7 +208,7 @@ async def primary_fills(client, since: str, now: datetime) -> list[dict]:
         if not isinstance(response, dict) or not successful_read(response):
             raise ValueError("archive cutoff unavailable")
         require_primary(response)
-        return _timestamp(response.get("trades_created_ts"))
+        return execution_time(response.get("trades_created_ts"))
 
     # https://docs.kalshi.com/api-reference/historical/get-historical-cutoff-timestamps
     # A fill can appear on both endpoints. Require the source responsible
