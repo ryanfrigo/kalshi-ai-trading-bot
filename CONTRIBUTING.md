@@ -11,6 +11,14 @@ This repo is a toolbox for building on Kalshi. Changes that make a tool more cor
 
 A new strategy is welcome as an example if it is small, uses the guarded order path, and makes no claim about returns.
 
+## First contribution
+
+Try the [strategy builder](https://kalshi-community.vercel.app/) with sample 1 or run `python3 -SB -m kalshi_toolbox.paper --demo` from the repository root. Both use fictional data. Pick one behavior you can explain with a small example. A failing test for an empty book or a missed fee is useful on its own.
+
+- For Python examples, start with the [strategy testing guide](docs/STRATEGY_TESTING.md).
+- For the website, see the [development and browser checks](web/README.md).
+- For questions, [ask in Q&A](https://github.com/ryanfrigo/kalshi-ai-trading-bot/discussions/categories/q-a). For a proposed tool or data format, [describe the workflow in Ideas](https://github.com/ryanfrigo/kalshi-ai-trading-bot/discussions/categories/ideas).
+
 ## Setup
 
 ```bash
@@ -34,6 +42,6 @@ The suite needs no credentials. Tests marked `live` reach the real Kalshi API an
 
 ## Bugs and questions
 
-Open an issue with the command you ran, what you expected, what happened, your Python version and the commit hash. Remove tickers and dollar amounts you don't want public.
+Report reproducible bugs with the public commit, Python or browser version, steps and expected behavior. Use made-up inputs. Never post account logs, screenshots of balances, API responses from your account or private strategy files. Verify data rights before proposing a dataset. A schema and two invented rows usually suffice.
 
-Questions go in GitHub Discussions. Security problems go through the private route in [SECURITY.md](SECURITY.md), not a public issue.
+For possible security or order safety problems, [follow the private reporting instructions](SECURITY.md).

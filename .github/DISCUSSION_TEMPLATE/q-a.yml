@@ -1,0 +1,19 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use a made-up market or a [builder sample](https://kalshi-community.vercel.app/). Keep private rules, keys, balances and trade history out of public posts.
+        For a possible security or order safety problem, follow the [security policy](https://github.com/ryanfrigo/kalshi-ai-trading-bot/security/policy).
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do?
+      placeholder: I want to compare two entry rules with the same simulated cash and fees.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: What have you tried?
+      description: Include a demo command, a sample number or a small fictional example if it helps.
+      placeholder: I ran python3 -SB -m kalshi_toolbox.paper --demo and want to understand partial fills.

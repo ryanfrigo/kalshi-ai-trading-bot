@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Ask how to build or test a rule
+    url: https://github.com/ryanfrigo/kalshi-ai-trading-bot/discussions/categories/q-a
+    about: Get help with a small fictional example.
+  - name: Suggest a tool or data format
+    url: https://github.com/ryanfrigo/kalshi-ai-trading-bot/discussions/categories/ideas
+    about: Describe a workflow and where it breaks down.
+  - name: Report a security risk privately
+    url: https://github.com/ryanfrigo/kalshi-ai-trading-bot/security/policy
+    about: Read the security policy before sharing any details.

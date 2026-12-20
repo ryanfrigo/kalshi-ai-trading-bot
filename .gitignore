@@ -216,3 +216,11 @@ data/external/
 
 # launcher written by install.sh
 /bot
+
+# Local strategy experiments and default browser exports at the checkout root.
+/paper-inputs/
+/private/
+/strategy.py
+/rule.json
+/baseline.json
+/sample-[1-6].csv

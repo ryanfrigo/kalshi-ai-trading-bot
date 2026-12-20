@@ -1,0 +1,41 @@
+name: Report a bug
+description: Reproduce a problem with the builder, simulator or toolbox using fictional data.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report will be public. Use a fictional example with no account details, keys, private rules, screenshots of holdings or raw logs.
+        If the problem could expose credentials, bypass a risk limit or place an unintended order, stop here and read the [security policy](https://github.com/ryanfrigo/kalshi-ai-trading-bot/security/policy).
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where did it happen?
+      options:
+        - Website or Python download
+        - Paper runner or backtest
+        - Install or CLI
+        - Data reader or API format
+        - AI or MCP integration
+        - Documentation or other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it without an account?
+      description: Start with a demo command or a builder sample and describe what you changed.
+      placeholder: Open sample 1, pin Buy YES, switch to Buy NO and select Compare samples.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What did you expect and what happened?
+      description: A short description or a synthetic input and output is enough.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version and platform
+      description: Include the commit or release and Python or browser version if known.

@@ -4,10 +4,11 @@ This project signs requests to a real-money exchange. Treat your credentials acc
 
 ## Reporting a Vulnerability
 
-Please **do not open a public issue** for security problems. Use
-[GitHub private vulnerability reporting](https://github.com/ryanfrigo/kalshi-ai-trading-bot/security/advisories/new)
-instead. You'll get a response within a few days. Anything that could cause
-unintended order placement, credential exposure, or position oversizing is in scope.
+Keep possible credential exposure, unexpected orders and risk-limit failures private. Do not post details in an issue, pull request or Discussion.
+
+1. Check the repository's [Security page](https://github.com/ryanfrigo/kalshi-ai-trading-bot/security). If **Report a vulnerability** is available, use that private form.
+2. If the button is unavailable, open a blank issue asking only for a private contact method. For example, “How can I reach the maintainer privately?” Wait for a private channel before describing the problem. [GitHub's reporting guide](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/report-privately) explains the options.
+3. Use a fictional reproduction and a public commit ID. Never send keys, signed requests, account statements, raw logs or private strategies, even in a private report.
 
 ## Handling Your Credentials
 
