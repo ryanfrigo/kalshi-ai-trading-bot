@@ -8,7 +8,51 @@ Pick a question and a baseline before you open a test window. For example, does 
 | Timestamps and public books | [Paper runner](PAPER_STUDY.md) | Partial fills, correlated contracts, forecast age, costs and unresolved exposure |
 | A Python function | `python cli.py backtest --demo --strategy examples/07_backtest_strategy.py` | Daily entry logic and the simulator's order and risk checks |
 
-The first two work without installing the trading client. The Python backtest uses the [project dependencies](../README.md#from-a-git-checkout). The example below needs no key. Use Python 3.12+.
+The browser and paper study work without installing the trading client. The daily backtest uses the [project dependencies](../README.md#from-a-git-checkout).
+
+## Use one function in two replays
+
+From the checkout, try [the two example strategies](../examples/08_compare_strategies.py) with Python 3.12 or 3.13. Only the second command needs installed dependencies.
+
+```sh
+python3 -SB -m examples.08_compare_strategies
+python cli.py backtest --demo --seed 4 --strategy examples/08_compare_strategies.py --compare examples/07_backtest_strategy.py
+```
+
+The first command compares a price-only YES rule with a forecast rule. Both try up to five contracts at a 60¢ ceiling. Each forecast costs a cent. The second runs the same forecast function in the daily simulator against a price-only favorite rule. The simulators use different samples and fill assumptions. Neither command needs an external model or an account.
+
+In the book study, set aside the last quarter of events. Require positive net P&L, a positive gap after removing the strongest relative event, and positive net P&L at two cents worse prices. Only two of the six fictional holdouts pass all three checks. The target was four. In sample 5, net increases from $1.86 to $3.46 at worse prices as fills drop from 19 contracts to 15. Look at changes in quantity before drawing conclusions from a stress test.
+
+### Write a decision function
+
+Start in a trusted local Python file. This function skips wide spreads and offers to buy a single YES contract at up to 50¢. It needs no forecast.
+
+```python
+from kalshi_toolbox.paper.holdout import check_holdout
+from kalshi_toolbox.paper.strategy import Strategy
+from kalshi_toolbox.paper.study import synthetic
+from kalshi_toolbox.workbench import Rule
+
+def decide(market):
+    bid, ask = market.get("yes_bid"), market.get("yes_ask")
+    if bid is None or ask is None or round((ask - bid) * 100) > 3:
+        return None
+    return {"side": "yes", "count": 1, "price": 0.50, "est_prob": ask}
+
+if __name__ == "__main__":
+    result = check_holdout(
+        *synthetic(1), rule=Strategy(decide, size=1, limit=50),
+        other=Rule("yes", size=1, limit=50), percent=25,
+    )
+    print(result["holdout"])
+```
+
+Use the [book and forecast readers](PAPER_STUDY.md) for your own records. `evaluate(*inputs, rule=Strategy(decide))` returns a summary and private decision rows. Keep the rows and any research files outside the repository.
+
+- **What the function sees.** A fresh dictionary with ticker, event ticker, timestamps, whole-cent quotes expressed as dollars, and whole-contract ask depth. Keys include `event_ticker`, `ts`, `close`, `yes_ask`, `yes_bid`, `yes_depth` and their NO equivalents. The study rounds asks up and depth down. Daily rows can have different fields. Skip missing inputs or explicitly state the fallback.
+- **Adding a model.** Set `Strategy(decide, forecasts=True, cost=1)` for a 1¢ estimate per evaluated forecast quote. Only timely answers reach the function as `model_prob`, the probability of YES from 0 to 1. A [request log](PAPER_STUDY.md#pay-once-per-forecast-request) replaces estimated charges and includes paid failures. The study scores the original forecast. Your function chooses the side and any required margin. For a NO entry the returned `est_prob` describes NO.
+- **What can fill.** The paper study caps requested size and price independently of the function. An omitted count uses the configured size. An omitted price limits the order to the observed ask. Price stress can turn an entry into a pass. The simulator checks visible depth, fees, cash and event exposure. A trusted callback cannot override those checks by returning extra fields.
+- **What stays fixed.** The study records proposals in time order before applying holdings or budget rules. It evaluates each eligible quote once, including later quotes a holding might block. Stress runs reuse proposals. Use independent functions with no shared mutable state. Never perform model calls, account reads or order submission inside the function. A Python function runs with your process permissions. The data-only `python3 -SB -m kalshi_toolbox.paper` command never loads a strategy file.
 
 ## Check the comparison
 

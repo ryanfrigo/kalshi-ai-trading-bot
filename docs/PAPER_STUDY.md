@@ -8,6 +8,8 @@ python3 -SB -m kalshi_toolbox.paper --demo
 
 The [web builder](https://kalshi-community.vercel.app/) and the [standalone example](WORKBENCH.md) use the same fictional markets. The local runner adds cash, order and event caps. It tracks open positions across quotes.
 
+To test your own Python decisions on these books, see [Use one function in two replays](STRATEGY_TESTING.md#use-one-function-in-two-replays). The library supports callbacks. The command below loads JSON data only.
+
 ## Run a second rule
 
 Use the included [forecast example](../examples/forecast.json) or save a modified copy outside the checkout. The runner accepts data only and rejects extra fields or executable code.

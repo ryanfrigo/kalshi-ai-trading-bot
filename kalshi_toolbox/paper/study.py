@@ -16,6 +16,7 @@ from typing import Iterable
 from kalshi_toolbox.paper.books import Top
 from kalshi_toolbox.paper.forecasts import Forecast, Request, RequestLog, collect, identity
 from kalshi_toolbox.paper.forecasts import validate_ticker as validate_ticker
+from kalshi_toolbox.paper.strategy import Plan, Strategy, prepare
 from kalshi_toolbox.workbench import Decision, Rule, decide, demo
 
 
@@ -309,12 +310,19 @@ def compare_forecasts(
     }
 
 
+def _freeze(rule, books, forecasts, limits):
+    if isinstance(rule, Strategy):
+        source = forecasts if rule.forecasts else ()
+        return prepare(rule, books, _answers(books, source, limits))
+    return rule
+
+
 def evaluate(
     books: Iterable[Snapshot],
     forecasts: Iterable[Forecast] = (),
     outcomes: Iterable[Outcome] = (),
     *,
-    rule: Rule,
+    rule: Rule | Strategy,
     limits: Limits = Limits(),
 ) -> Report:
     """Compare future outcomes only after decisions, using the given paper limits.
@@ -328,7 +336,14 @@ def evaluate(
     forecasts = collect(forecasts)
     outcomes = sorted(outcomes, key=lambda p: p.at)
     _validate(books, forecasts, outcomes)
+    if not isinstance(rule, (Rule, Strategy)):
+        raise ValueError("Expected a rule or trusted strategy")
+    return _evaluate(books, forecasts, outcomes, _freeze(rule, books, forecasts, limits), limits)
+
+
+def _evaluate(books, forecasts, outcomes, rule: Rule | Plan, limits: Limits) -> Report:
     ledger = _Ledger(limits)
+    plan = rule if isinstance(rule, Plan) else None
     itemized = rule.method == "forecast" and isinstance(forecasts, RequestLog)
     calls = forecasts.attempts if itemized else ()
     if itemized:
@@ -340,7 +355,7 @@ def evaluate(
     changes = groupby(activity, key=lambda p: p.at)
     pending = next(changes, None)
     rows = []
-    for item, (pct, stale) in zip(books, answers, strict=True):
+    for index, (item, (pct, stale)) in enumerate(zip(books, answers, strict=True)):
         prior_cost = ledger.cost
         while pending and pending[0] <= item.at:
             ledger.update(pending[1], events)
@@ -356,7 +371,7 @@ def evaluate(
             book = item.book
             if pct is not None:
                 scores.setdefault(item.ticker, (pct * 200, _midpoint(book)))
-            order = decide(book.quote, rule, pct)
+            order = rule.order(index, item, pct) if isinstance(rule, Plan) else decide(book.quote, rule, pct)
             reason = ledger.execute(item, order)
             if stale and reason == "missing":
                 reason = "stale"
@@ -374,6 +389,7 @@ def evaluate(
                 "fee_cents": order.fee if filled else 0,
                 "forecast_cost_cents": ledger.cost - prior_cost,
                 "cash_cents": ledger.cash,
+                **(plan.details(index) if plan else {}),
             }
         )
     cost_at_last_quote = ledger.cost
@@ -383,6 +399,12 @@ def evaluate(
     reasons = Counter(r["reason"] for r in rows)
     net = None if ledger.positions else ledger.realized - ledger.cost
     best = max([0, *ledger.by_event.values()])
+    activity_counts = {}
+    if plan:
+        activity_counts = {
+            "strategy_calls": plan.calls,
+            "proposals": sum(p is not None for p in plan.proposals),
+        }
     bill = {}
     if itemized:
         bill = {
@@ -415,6 +437,7 @@ def evaluate(
             "without_best_event_cents": (
                 (ledger.net_microusd - best) // MICROS_PER_CENT if net is not None else None
             ),
+            **activity_counts,
             **bill,
             **_scores(scores, outcomes),
         },

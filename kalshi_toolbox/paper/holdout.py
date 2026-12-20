@@ -7,15 +7,17 @@ from datetime import datetime, timezone
 from typing import Iterable
 
 from kalshi_toolbox.paper.forecasts import RequestLog, collect
+from kalshi_toolbox.paper.strategy import Plan, Strategy
 from kalshi_toolbox.paper.study import (
     Forecast,
     Limits,
     Outcome,
     Snapshot,
+    _evaluate,
+    _freeze,
     _validate,
     compare_forecasts,
     differences,
-    evaluate,
 )
 from kalshi_toolbox.workbench import Rule
 
@@ -36,10 +38,10 @@ def _boundary(first: dict[str, datetime], percent: int | None, cutoff: datetime 
         raise ValueError("Invalid holdout timestamp") from None
 
 
-def _pair(inputs, rule: Rule, other: Rule | None, limits: Limits, *, score=True) -> dict:
+def _pair(inputs, rule: Rule | Plan, other: Rule | Plan | None, limits: Limits, *, score=True) -> dict:
     """Each rule starts fresh. Only one common event is removed for paired stress."""
     books, forecasts, outcomes, alternate = inputs
-    left = evaluate(books, forecasts, outcomes, rule=rule, limits=limits)
+    left = _evaluate(books, forecasts, outcomes, rule, limits)
     result = {"summary": left.summary}
     if other is None:
         return result
@@ -47,9 +49,7 @@ def _pair(inputs, rule: Rule, other: Rule | None, limits: Limits, *, score=True)
         result["paired_forecasts"] = compare_forecasts(
             books, forecasts, alternate, outcomes, limits=limits
         )
-    right = evaluate(
-        books, forecasts if alternate is None else alternate, outcomes, rule=other, limits=limits
-    )
+    right = _evaluate(books, forecasts if alternate is None else alternate, outcomes, other, limits)
     result["comparison"] = right.summary
     result.update(differences(left, right, stress=True))
     return result
@@ -60,8 +60,8 @@ def check_holdout(
     forecasts: Iterable[Forecast] = (),
     outcomes: Iterable[Outcome] = (),
     *,
-    rule: Rule,
-    other: Rule | None = None,
+    rule: Rule | Strategy,
+    other: Rule | Strategy | None = None,
     other_forecasts: Iterable[Forecast] | None = None,
     percent: int | None = None,
     cutoff: datetime | None = None,
@@ -75,6 +75,11 @@ def check_holdout(
     """
     books, forecasts, outcomes = list(books), collect(forecasts), list(outcomes)
     _validate(books, forecasts, outcomes)
+    outcomes.sort(key=lambda item: item.at)
+    if not isinstance(rule, (Rule, Strategy)) or (
+        other is not None and not isinstance(other, (Rule, Strategy))
+    ):
+        raise ValueError("Expected rules or trusted strategies")
     if other_forecasts is not None:
         if not other or rule.method != "forecast" or other.method != "forecast":
             raise ValueError("Two sources require two forecast rules")
@@ -112,14 +117,25 @@ def check_holdout(
             within(other_forecasts) if other_forecasts is not None else None,
         )
 
+    def freeze(inputs):
+        items, source, _, alternate = inputs
+        left = _freeze(rule, items, source, limits)
+        right = _freeze(other, items, source if alternate is None else alternate, limits)
+        return left, right
+
+    # Capture proposals once, in chronological order. A stress pass can
+    # change eligibility on a later quote but never gets a new signal.
+    prior = evidence(earlier, before=True)
+    first_pair = _pair(prior, *freeze(prior), limits)
     held = evidence(later, before=False)
+    rule, other = freeze(held)
     results = {
         "split": {
             "cutoff": cut.isoformat(),
             "requested_percent": percent,
             "omitted_later_snapshots": len(books) - len(earlier) - len(later),
         },
-        "earlier": _pair(evidence(earlier, before=True), rule, other, limits),
+        "earlier": first_pair,
         "holdout": _pair(held, rule, other, limits),
         "stress": [],
         "skipped_extra_moves_cents": [],

@@ -55,7 +55,7 @@ async def test_get_events_omits_unset_filters():
 
 
 def test_examples_exist():
-    assert len(EXAMPLES) == 7
+    assert [p.name[:3] for p in EXAMPLES] == [f"{n:02}_" for n in range(1, 9)]
 
 
 @pytest.mark.parametrize("path", EXAMPLES, ids=lambda p: p.name)
