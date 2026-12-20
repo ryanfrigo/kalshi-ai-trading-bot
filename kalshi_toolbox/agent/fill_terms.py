@@ -20,6 +20,7 @@ from kalshi_toolbox.utils.execution_time import execution_time
 from kalshi_toolbox.utils.order_evidence import (
     direction,
     identifier,
+    order_path_id,
     require_primary_subaccount,
 )
 from kalshi_toolbox.utils.order_values import execution_prices
@@ -76,7 +77,7 @@ def read_fill(row: dict) -> Fill:
     # Keep optional execution evidence when removing archive overlap. A
     # repeated ID cannot hide an amended fee or a different transaction.
     return Fill(
-        identifier(row["order_id"]),
+        order_path_id(row["order_id"]),
         ticker,
         exchange,
         direction(row),

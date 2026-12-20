@@ -14,6 +14,7 @@ from kalshi_toolbox.utils.account_scope import require_primary
 from kalshi_toolbox.utils.balances import exact_amounts
 from kalshi_toolbox.utils.order_evidence import (
     identifier as _identifier,
+    order_path_id,
     requested_direction as _legacy,
     require_primary_subaccount as _primary,
 )
@@ -84,7 +85,10 @@ def _classify(parts: list[Fill], decisions: list[dict], manual: bool) -> str:
 def review_sources(
     fills: list[dict], journal: list[dict], manual: list[dict], *, totals: bool = False
 ) -> dict:
-    """Compare exact order IDs. Never return IDs, market names, cash, rates or text."""
+    """Match only exchange order IDs, never local pending markers.
+
+    Never return IDs, market names, cash, rates or text.
+    """
     flags = set()
     decisions = defaultdict(list)
     markets = defaultdict(set)
@@ -94,7 +98,7 @@ def review_sources(
         _primary(row)
         oid = row.get("order_id")
         if oid is not None and oid != "":
-            oid = _identifier(oid)
+            oid = order_path_id(oid)
         if "client_order_id" in row:
             request = _identifier(row["client_order_id"])
             # Two journal claims conflict even without a fill in this window.
@@ -122,7 +126,7 @@ def review_sources(
     for row in manual:
         if set(row) != {"order_id"}:
             raise ValueError("expected only a manual order ID")
-        owner.add(_identifier(row["order_id"]))
+        owner.add(order_path_id(row["order_id"]))
 
     seen = {}
     orders = defaultdict(list)
