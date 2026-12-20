@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from decimal import Context, Decimal, Inexact, localcontext
 
 from kalshi_toolbox.utils.account_scope import require_primary
-from kalshi_toolbox.utils.pagination import fetch_all_pages, successful_read
+from kalshi_toolbox.utils.pagination import successful_read
 
 _DOLLARS = re.compile(r"[0-9]{1,17}(?:\.[0-9]{1,6})?")
 _COUNT = re.compile(r"[0-9]{1,17}(?:\.[0-9]{1,2})?")
@@ -158,15 +158,8 @@ async def checked_portfolio_cents(client) -> tuple[int, int]:
     Event exposure is a cross-check on input quality only. Do not substitute
     exposure for the mark, add it twice, or send identifiable rows to logs.
     """
-    cash, mark = balance_cents(await client.get_balance())
+    # The reader also uses the low-level amount helpers from this module.
+    from kalshi_toolbox.utils.position_book import read_portfolio
 
-    async def events(**kw):
-        page = await client.get_positions(**kw)
-        if not isinstance(page, dict) or not isinstance(page.get("market_positions"), list):
-            raise ValueError("invalid positions")
-        # Some responses contain market rows only.
-        return {**page, "event_positions": page.get("event_positions", [])}
-
-    for row in await fetch_all_pages(events, "event_positions"):
-        fixed_amount(row["event_exposure_dollars"])
-    return cash, mark
+    book = await read_portfolio(client, allow_cash_only=True)
+    return book.cash_cents, book.mark_cents

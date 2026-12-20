@@ -28,8 +28,8 @@ from tests.test_strategies_unified_immediate import (  # noqa: F401  (fixtures)
     Captured,
     FakeKalshi,
     alloc,
-    db,
-    fake_order_mode,
+    db_fixture,
+    fake_order_mode_fixture,
     legacy_market,
     make_opp,
     make_system,
@@ -273,23 +273,37 @@ def test_allocation_error_on_one_market_is_counted_and_trades_nothing(db):
 class EventKalshi(FakeKalshi):
     """Portfolio-wide positions read returns these event rows; a ticker read is the usual fake."""
 
-    def __init__(self, market, events, **kw):
+    def __init__(self, market, events, *, positions=None, **kw):
         super().__init__(market, **kw)
         self.events = events
+        self.markets = [] if positions is None else positions
 
     async def get_positions(self, ticker=None, **kw):
         if ticker is None:
-            return {"cursor": "", "event_positions": self.events, "market_positions": []}
+            return {"cursor": "", "event_positions": self.events, "market_positions": self.markets}
         return await super().get_positions(ticker=ticker, **kw)
 
 
 def test_immediate_sizes_from_cash_plus_positions(db):
     kalshi = EventKalshi(legacy_market(40, 60),
                          [{"event_ticker": "E", "event_exposure_dollars": "5"}],
+                         positions=[{"ticker": "E-X", "position_fp": "-2000.00"}],
                          balance_cents=100_000, portfolio_cents=100_000)
     with Captured() as cap:
         immediate(db, kalshi)
     assert cap.position.quantity == 146  # 3% of $2,000 at $0.41
+
+
+def test_event_value_without_market_holdings_cannot_fund_an_entry(db):
+    kalshi = EventKalshi(
+        legacy_market(40, 60),
+        [{"event_ticker": "E", "event_exposure_dollars": "5"}],
+        balance_cents=100_000,
+        portfolio_cents=100_000,
+    )
+    with Captured() as cap:
+        immediate(db, kalshi)
+    cap.execute.assert_not_awaited()
 
 
 def test_junk_exposure_row_refuses_to_size_from_a_fallback(db):
@@ -549,6 +563,8 @@ def test_initialize_splits_cash_plus_positions_by_config(db):
     kalshi = EventKalshi(legacy_market(40, 60),
                          [{"event_ticker": "E", "event_exposure_dollars": "5", "realized_pnl_dollars": "1"},
                           {"event_ticker": "F", "event_exposure_dollars": "0"}],
+                         positions=[{"ticker": "E-X", "position_fp": "1000.00"},
+                                    {"ticker": "F-X", "position_fp": "0.00"}],
                          balance_cents=100_000, portfolio_cents=50_000)
     config = TradingSystemConfig(market_making_allocation=0.4, directional_trading_allocation=0.5,
                                  arbitrage_allocation=0.1)

@@ -113,8 +113,8 @@ def make_opp(market_prob, predicted, conf=0.8, market_id="MKT-1", volume=10_000)
     return o
 
 
-@pytest.fixture
-def db(tmp_path):
+@pytest.fixture(name="db")
+def db_fixture(tmp_path):
     d = DatabaseManager(db_path=str(tmp_path / "t.db"))
     run(d.initialize())
     return d
@@ -128,8 +128,8 @@ def sane_settings(monkeypatch):
     monkeypatch.setattr(settings.trading, "paper_trading_mode", True)
 
 
-@pytest.fixture
-def fake_order_mode(monkeypatch, sane_settings):
+@pytest.fixture(name="fake_order_mode")
+def fake_order_mode_fixture(monkeypatch, sane_settings):
     """Exercise the order branch exclusively with in-process fakes."""
     monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
     monkeypatch.setattr(settings.trading, "paper_trading_mode", False)
@@ -219,7 +219,10 @@ def test_optimizer_rebuild_keeps_source_volume():
 
     opt = object.__new__(AdvancedPortfolioOptimizer)
     opt.logger = MagicMock()
-    with_vol = lambda v: make_opp(0.40, 0.60, volume=v)
+
+    def with_vol(v):
+        return make_opp(0.40, 0.60, volume=v)
+
     novol = SimpleNamespace(**{f: getattr(make_opp(0.40, 0.60), f)
                                for f in MarketOpportunity.__dataclass_fields__ if f != "volume"})
     assert not hasattr(novol, "volume")
@@ -768,8 +771,20 @@ def test_unreadable_balance_does_not_invent_capital(db):
     assert s.total_capital == 0
 
 
+def test_initialize_refuses_a_mark_without_inventory(db):
+    kalshi = FakeKalshi(legacy_market(40, 60), balance_cents=8000, portfolio_cents=2000)
+    s = UnifiedAdvancedTradingSystem(db, kalshi, MagicMock())
+    run(s.async_initialize())
+    assert s.total_capital == 0
+
+
 def test_initialize_splits_capital_by_config(db):
     kalshi = FakeKalshi(legacy_market(40, 60), balance_cents=8000, portfolio_cents=2000)
+    kalshi.get_positions = AsyncMock(return_value={
+        "cursor": "",
+        "market_positions": [{"ticker": "E-X", "position_fp": "40.00"}],
+        "event_positions": [{"event_ticker": "E", "event_exposure_dollars": "16.00"}],
+    })
     s = UnifiedAdvancedTradingSystem(db, kalshi, MagicMock())
     run(s.async_initialize())
     assert s.total_capital == pytest.approx(100.0)
