@@ -60,9 +60,17 @@ def position_units(page: dict, ticker: str, *, allow_empty: bool = False) -> int
     rows = complete_rows(page, "market_positions", ticker)
     if allow_empty and not rows:
         return 0
-    if len(rows) != 1 or not isinstance(rows[0].get("position_fp"), str):
-        raise ValueError("Expected a single signed fixed-point position")
-    row = rows[0]
+    if len(rows) != 1:
+        raise ValueError("Expected a single position")
+    return position_row_units(rows[0])
+
+
+def position_row_units(row: dict, *, allow_legacy: bool = False) -> int:
+    """Prefer the signed fixed-point amount. Reject contradictory representations."""
+    if allow_legacy and "position_fp" not in row and type(row.get("position")) is int:
+        return hundredths(row["position"], signed=True)
+    if not isinstance(row.get("position_fp"), str):
+        raise ValueError("Expected a signed fixed-point position")
     units = hundredths(row["position_fp"], signed=True)
     if "position" in row and hundredths(row["position"], signed=True) != units:
         raise ValueError("Conflicting inventory")

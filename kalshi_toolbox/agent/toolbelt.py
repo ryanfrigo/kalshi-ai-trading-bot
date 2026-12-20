@@ -18,10 +18,13 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from kalshi_toolbox.clients.kalshi_client import KalshiOrderOutcomeUnknown
-from kalshi_toolbox.utils.account_pages import hundredths, position_units
+from kalshi_toolbox.utils.account_pages import (
+    filtered_page, hundredths, position_row_units, position_units, remaining_units,
+)
 from kalshi_toolbox.utils.entry_receipts import entry_ask
 from kalshi_toolbox.utils.funding import affordable_count, estimate_entry_cents, funding_from_balance
 from kalshi_toolbox.utils.market_evidence import exit_bids, market_for_ticker
+from kalshi_toolbox.utils.order_lookup import order_outcome, valid_order_id
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +69,7 @@ def cap_count(
 ) -> Tuple[int, str]:
     """Cap an intended contract count to the per-position equity limit and cash.
 
-    ``committed_cents`` (held + resting cost already on this ticker) counts against
+    ``committed_cents`` (the reserve for held and resting contracts) counts against
     the position limit.
 
     Returns (allowed_count, reason). reason is "" when nothing was capped.
@@ -126,36 +129,55 @@ def _fill_count(order: Dict[str, Any]) -> Optional[float]:
         return None
 
 
-async def _sum_pages(fetch, list_key: str, ticker: str, fp_key: str, legacy_key: str) -> float:
-    """Sum contracts on ``ticker`` across every page of ``fetch``. Raises on a bad
-    list shape, a malformed row, an unreadable count, or more than
-    _EXPOSURE_MAX_PAGES pages."""
-    total, cursor = 0.0, None
+class _OppositeExposure(ValueError):
+    """A buy could reduce an existing position or conflict with a resting order."""
+
+
+async def _ticker_rows(fetch, key: str, ticker: str, **filters):
+    """Accept only complete, ticker-filtered reads within a finite page budget."""
+    seen = set()
     for _ in range(_EXPOSURE_MAX_PAGES):
-        resp = await (fetch(ticker=ticker, cursor=cursor) if cursor else fetch(ticker=ticker))
-        rows = resp.get(list_key) if isinstance(resp, dict) else None
-        if not isinstance(rows, list):
-            raise ValueError(f"{list_key} missing or not a list")
-        for r in rows:
-            if not isinstance(r, dict) or not isinstance(r.get("ticker"), str) or not r["ticker"]:
-                raise ValueError(f"malformed row in {list_key}")
-        total += sum(_contracts(r, fp_key, legacy_key)
-                     for r in rows if r.get("ticker") == ticker)
-        cursor = resp.get("cursor")
+        page = await fetch(ticker=ticker, **filters)
+        rows, cursor = filtered_page(page, key, ticker)
+        for row in rows:
+            yield row
         if not cursor:
-            return total
-    raise ValueError(f"more than {_EXPOSURE_MAX_PAGES} pages of {list_key}")
+            return
+        if cursor in seen:
+            raise ValueError("Repeated account cursor")
+        seen.add(cursor)
+        filters["cursor"] = cursor
+    raise ValueError("Incomplete account read")
 
 
-async def _committed_cents(kalshi_client, ticker: str, price_cents: int) -> int:
-    """Cost already tied up in ``ticker`` (held + resting), valued at ``price_cents``.
-    Raises if either read fails or is unreadable, so the caller can fail closed."""
-    held = await _sum_pages(kalshi_client.get_positions, "market_positions", ticker,
-                            "position_fp", "position")
-    resting = await _sum_pages(
-        lambda **kw: kalshi_client.get_orders(status="resting", **kw),
-        "orders", ticker, "remaining_count_fp", "remaining_count")
-    return int(round((held + resting) * price_cents))
+async def _committed_cents(kalshi_client, ticker: str, side: str) -> int:
+    """Reserve full face value. A cheaper new bid cannot mark down older commitments."""
+    held = None
+    async for row in _ticker_rows(kalshi_client.get_positions, "market_positions", ticker):
+        if held is not None:
+            raise ValueError("Duplicate position")
+        held = position_row_units(row, allow_legacy=True)
+    if held and (held > 0) != (side == "yes"):
+        raise _OppositeExposure
+
+    # One hundredth of a contract has one cent of face value.
+    total = abs(held or 0)
+    ids = set()
+    async for row in _ticker_rows(kalshi_client.get_orders, "orders", ticker, status="resting"):
+        order_id = row.get("order_id")
+        outcome = order_outcome(row)
+        if not valid_order_id(order_id) or order_id in ids or outcome is None:
+            raise ValueError("Ambiguous resting order")
+        ids.add(order_id)
+        if "remaining_count_fp" not in row and type(row.get("remaining_count")) is not int:
+            raise ValueError("Missing resting quantity")
+        amount = remaining_units(row)
+        if amount <= 0:
+            raise ValueError("Expected a positive resting quantity")
+        if outcome != side:
+            raise _OppositeExposure
+        total += amount
+    return total
 
 
 async def account_brief(kalshi_client, governor=None) -> Dict[str, Any]:
@@ -377,9 +399,11 @@ async def place_guarded_order(
     if type(baseline) is not int or not 0 < baseline < 2**53:
         return {"ok": False, "reason": "equity_unreadable"}
     try:
-        committed = await _committed_cents(kalshi_client, ticker, price_cents)
-    except Exception as e:
-        return {"ok": False, "reason": f"exposure_unreadable ({e})"}
+        committed = await _committed_cents(kalshi_client, ticker, side)
+    except _OppositeExposure:
+        return {"ok": False, "reason": "opposite_exposure"}
+    except Exception:
+        return {"ok": False, "reason": "exposure_unreadable"}
     n, cap_reason = cap_count(count, price_cents, min(baseline, funds.equity),
                               funds.cash, max_position_pct, committed)
     if n < 1:

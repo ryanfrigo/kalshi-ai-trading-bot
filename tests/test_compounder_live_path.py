@@ -512,12 +512,12 @@ class TClient:
     async def get_positions(self, ticker=None):
         if self.read_error == "positions":
             raise RuntimeError("429")
-        return {"market_positions": self.positions}
+        return {"market_positions": self.positions, "cursor": ""}
 
     async def get_orders(self, ticker=None, status=None):
         if self.read_error == "orders":
             raise RuntimeError("429")
-        return {"orders": self.resting}
+        return {"orders": self.resting, "cursor": ""}
 
     async def place_order(self, **kw):
         self.placed.append(kw)
@@ -600,10 +600,11 @@ def test_existing_position_counts_against_the_ten_percent_cap(tmp_path):
 
 
 def test_resting_order_counts_against_the_cap_too(tmp_path):
-    # cap $80 = 88 x 90c; 50 already resting leaves room for 38
-    c = TClient(resting=[{"ticker": "KXT", "remaining_count_fp": "50.00"}])
+    # $80 cap less $50 at face value leaves $30 for 33 contracts plus fees.
+    c = TClient(resting=[{"ticker": "KXT", "order_id": "R1", "outcome_side": "no",
+                          "remaining_count_fp": "50.00"}])
     r = _guarded(tmp_path, c, count=88)
-    assert r["count"] == 38 and c.placed[0]["count"] == 38
+    assert r["count"] == 33 and c.placed[0]["count"] == 33
 
 
 def test_position_at_the_cap_leaves_no_room(tmp_path):
@@ -612,10 +613,13 @@ def test_position_at_the_cap_leaves_no_room(tmp_path):
     assert r["ok"] is False and r["reason"].startswith("size capped to 0")
 
 
-def test_other_tickers_and_flat_positions_do_not_count(tmp_path):
+def test_only_matched_flat_inventory_clears_the_position_guard(tmp_path):
     c = TClient(positions=[{"ticker": "KXOTHER", "position_fp": "500"},
                            {"ticker": "KXT", "position_fp": "0.00"}])
-    assert _guarded(tmp_path, c, count=88)["count"] == 88
+    assert _guarded(tmp_path, c, count=88)["reason"] == "exposure_unreadable"
+    assert not c.placed
+    flat = TClient(positions=[{"ticker": "KXT", "position_fp": "0.00"}])
+    assert _guarded(tmp_path, flat, count=88)["count"] == 88
 
 
 @pytest.mark.parametrize("which", ["positions", "orders"])

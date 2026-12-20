@@ -570,7 +570,7 @@ async def test_every_live_post_passes_through_the_client_gate(ex):
     """The fixture records any non-GET sent outside KalshiClient.place_order as a
     bypass (asserted at teardown). Drive both tools live and check the count."""
     ex.positions["T-A"] = "5.00"
-    await server.trade(ticker="T-A", side="no", count=2, confirm=True)
+    await server.trade(ticker="T-A", side="yes", count=2, confirm=True)
     await server.close(ticker="T-A", count=1, confirm=True)
     assert len(ex.posts) == 2 and ex.bypass == []
 
