@@ -52,7 +52,8 @@ def _inspect(payload: bytes, source: str) -> dict:
                 raise ValueError
             verify_settlement_scope(row)
             code = "market"
-            ticker = identifier(row.get("ticker"))
+            # The comparison below still checks the original, case-sensitive row.
+            ticker = identifier(row.get("ticker")).upper()
             code = "cash"
             verify_settlement_cash(row)
             code = "format"

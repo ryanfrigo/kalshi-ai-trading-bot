@@ -248,7 +248,11 @@ def test_scalar_revenue_keeps_fractional_cents_without_counting_a_binary_loss():
     assert out["won"] is None and out["pnl"] == 0.0099
     raw.pop("revenue")
     assert settlement_pnl(raw) == out
-    summary = summarize_settlements([out, settlement_pnl(_SETTLED)])
+    binary = settlement_pnl(_SETTLED)
+    # A single market cannot produce both the scalar and the binary receipt.
+    with pytest.raises(ValueError, match="Changed settlement"):
+        summarize_settlements([out, binary])
+    summary = summarize_settlements([out, dict(binary, ticker="BINARY")])
     assert summary["pnl"] == 0.1999 and summary["win_rate"] == 1
     assert summary["n"] == 2 and summary["binary_n"] == 1
 

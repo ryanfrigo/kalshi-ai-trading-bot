@@ -228,13 +228,13 @@ def load_settlements(path: str = DEFAULT_SETTLEMENTS_PATH, *, strict: bool = Fal
 
 
 def unseen_settlements(existing: list[dict], rows: list[dict]) -> list[dict]:
-    """Do not count a corrected timestamp for the same market as another payout."""
+    """Accept exact repeats once. A case variant needs review, never a second payout."""
     seen = {}
     new = []
     for i, row in enumerate((*existing, *rows)):
         verify_settlement_scope(row)
         try:
-            key = identifier(row.get("ticker"))
+            key = identifier(row.get("ticker")).upper()
         except ValueError:
             raise RecordError("Missing or invalid settlement market") from None
         if key in seen:
@@ -263,6 +263,13 @@ def record_settlements(rows: List[Dict[str, Any]], path: str = DEFAULT_SETTLEMEN
 
 @exact_amounts()
 def summarize_settlements(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Count a named settlement once, with the same conflict checks as the log.
+
+    An entirely anonymous set of rows supports arithmetic examples only. As
+    soon as one row identifies a market, every row must identify its market.
+    """
+    if any(isinstance(row, dict) and row.get("ticker") is not None for row in rows):
+        rows = unseen_settlements([], rows)
     n = len(rows)
     binary_n = wins = 0
     pnl = Decimal(0)
