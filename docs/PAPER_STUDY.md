@@ -28,6 +28,29 @@ A is the default price rule. B uses simulated probabilities and charges 1¢ per 
 
 The `method` can be `yes`, `no` or `forecast`. Set `limit` from 1 to 99, `size` from 1 to 20, adverse `move` from 0 to 10, required after-fee `min_edge` from 1 to 20 and `cost` from 0 to 100. Price rules ignore the last two fields.
 
+## Capture a public order book
+
+From the repository root, use one public market ticker you choose. This optional command is the only step here that needs network access. It makes anonymous HTTPS GET requests to Kalshi's [market](https://docs.kalshi.com/api-reference/market/get-market) and [order book](https://docs.kalshi.com/getting_started/orderbook_responses) endpoints. There is no API key, account lookup, order route, scheduled polling or model call. Kalshi receives the requested ticker and your connection metadata.
+
+On macOS or Linux, replace `YOUR-TICKER` below with an active binary market ticker and keep the same shell open. The temporary directory is private and may be cleared on reboot. Choose a durable directory outside the repository for a longer study.
+
+```sh
+ticker=YOUR-TICKER
+study=$(mktemp -d) && python3 -SB -m kalshi_toolbox.paper.capture "$ticker" >> "$study/books.jsonl" &&
+  python3 -SB -m kalshi_toolbox.paper --books "$study/books.jsonl"
+```
+
+Each successful capture appends one line. It records the top bid on each side, preserves empty ladders and timestamps receipt using the local clock. The market and book are separate reads. This cannot certify quote freshness or guarantee a fill. Keep your clock accurate. Requests can time out or be rate limited. A failed capture writes no row. Log gaps in your study and do not retry in a tight loop.
+
+Once the market is [finalized](https://docs.kalshi.com/getting_started/market_lifecycle), append **one** matching binary settlement. Determination can precede finalization. Missing, non-binary or inconsistent payouts are rejected. An unsupported or unresolved settlement must stay out of the file.
+
+```sh
+python3 -SB -m kalshi_toolbox.paper.capture "$ticker" --settlement >> "$study/outcomes.jsonl" &&
+  python3 -SB -m kalshi_toolbox.paper --books "$study/books.jsonl" --outcomes "$study/outcomes.jsonl"
+```
+
+Choose the rule before collecting test records. To compare the two browser exports, add `--rule /path/to/rule.json --compare /path/to/baseline.json`. For a forecast rule, record the actual response time and collect a fresh book **after** the prediction is available.
+
 ## Use a local recording
 
 Keep the three files separate in a private directory. Each line is one JSON object. All timestamps need an explicit UTC offset. Preserve the original observation times. Never backdate a prediction or paste a settlement into a model prompt.

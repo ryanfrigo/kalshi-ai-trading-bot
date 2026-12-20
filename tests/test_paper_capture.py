@@ -1,0 +1,218 @@
+"""Anonymous HTTP fixtures. The test suite never opens a connection."""
+
+from datetime import datetime, timezone
+import json
+
+import pytest
+
+from kalshi_toolbox.paper import capture, records
+from kalshi_toolbox.paper.study import evaluate
+from kalshi_toolbox.workbench import Rule
+
+NOW = datetime(2031, 3, 1, 1, tzinfo=timezone.utc)
+MARKET = {
+    "ticker": "SIM-X",
+    "event_ticker": "SIM",
+    "market_type": "binary",
+    "status": "active",
+    "open_time": "2031-03-01T00:00:00Z",
+    "close_time": "2031-03-01T02:00:00Z",
+    "notional_value_dollars": "1.0000",
+    "title": "omit-this",
+    "unused": 0.5,
+    "result": "",
+}
+BOOK = {
+    "orderbook_fp": {"yes_dollars": [["0.3700", "3.05"]], "no_dollars": [["0.6000", "5.00"]]},
+    "unused": "omit-this",
+}
+SETTLED = {
+    **MARKET,
+    "status": "finalized",
+    "result": "yes",
+    "settlement_value_dollars": "1.0000",
+    "settlement_ts": "2031-03-01T03:00:00Z",
+}
+
+
+@pytest.fixture
+def feed(monkeypatch):
+    queue = [dict(market=MARKET), BOOK]
+    calls = []
+    closed = []
+
+    class Connection:
+        def __init__(self, host, timeout):
+            assert host == "external-api.kalshi.com"
+            assert 0 < timeout <= 15
+
+        def request(self, method, path, headers):
+            assert method == "GET" and set(headers) <= {"User-Agent", "Accept"}
+            assert "secret" not in str(headers)
+            calls.append(path)
+
+        def getresponse(self):
+            obj = queue.pop(0)
+            if isinstance(obj, Exception):
+                raise obj
+            self.status = obj if type(obj) is int else 200
+            self.raw = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
+            return self
+
+        def read(self, n):
+            assert n <= records.MAX_LINE + 1
+            return self.raw[:n]
+
+        def close(self):
+            closed.append(1)
+
+    monkeypatch.setenv("KALSHI_API_KEY_ID", "secret")
+    monkeypatch.setattr(capture, "HTTPSConnection", Connection)
+    monkeypatch.setattr(capture, "_now", lambda: NOW)
+    return queue, calls, closed
+
+
+def test_capture_and_replay_without_an_account(feed, monkeypatch, capsys):
+    queue, calls, closed = feed
+    capture.main(["SIM-X"])
+    raw = capsys.readouterr().out
+    assert len(raw.splitlines()) == 1 and "omit-this" not in raw
+    assert calls == ["/trade-api/v2/markets/SIM-X", "/trade-api/v2/markets/SIM-X/orderbook?depth=1"]
+    assert len(closed) == 2
+    snap = records.snapshot(json.loads(raw))
+    assert snap.at == NOW and snap.ticker == "SIM-X"
+    assert snap.book.quote.yes_ask == 40
+    monkeypatch.setattr(capture, "_now", lambda: NOW.replace(hour=4))
+    queue.append(dict(market=SETTLED))
+    capture.main(["SIM-X", "--settlement"])
+    outcome = records.outcome(json.loads(capsys.readouterr().out))
+    assert len(calls) == len(closed) == 3 and calls[-1] == calls[0]
+    report = evaluate([snap], [], [outcome], rule=Rule("yes", size=5))
+    assert report.summary["net_cents"] == 291
+
+
+def refused(capsys, *args):
+    with pytest.raises(SystemExit) as err:
+        capture.main(list(args))
+    assert err.value.code == 2
+    result = capsys.readouterr()
+    assert not result.out and result.err and "Traceback" not in result.err
+    assert "omit-this" not in result.err and "SIM-X" not in result.err
+    return result.err
+
+
+@pytest.mark.parametrize(
+    "name", ["", ".", "..", "SIM-X/../account", "X?size=20", "é", "x", "A" * 129]
+)
+def test_ticker_has_no_url_controls(feed, capsys, name):
+    refused(capsys, name)
+    assert not feed[1]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        301,
+        401,
+        500,
+        TimeoutError("omit-this"),
+        b"[]",
+        b"null",
+        b"{" + b" " * records.MAX_LINE,
+        b'{"market":{},"market":"omit-this"}',
+        b'{"market":NaN}',
+        b"<html>omit-this",
+        b"\xff",
+    ],
+)
+def test_bad_public_response_is_atomic_and_redacted(feed, capsys, error):
+    feed[0][0] = error
+    refused(capsys, "SIM-X")
+    assert len(feed[1]) == len(feed[2]) == 1
+
+
+def test_rate_limit_does_not_make_a_partial_row_or_retry(feed, capsys):
+    feed[0][1] = 429
+    assert "429" in refused(capsys, "SIM-X")
+    assert len(feed[1]) == len(feed[2]) == 2
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"ticker": "SIM-Y"},
+        {"event_ticker": ""},
+        {"market_type": "scalar"},
+        {"notional_value_dollars": "0.5000"},
+        {"status": "inactive"},
+        {"is_provisional": True},
+        {"open_time": "2031-03-01T01:30:00Z"},
+        {"close_time": NOW.isoformat()},
+        {"result": "no"},
+        {"settlement_ts": NOW.isoformat()},
+    ],
+)
+def test_only_open_unresolved_binary_markets(feed, capsys, overrides):
+    feed[0][0] = {"market": {**MARKET, **overrides}}
+    refused(capsys, "SIM-X")
+    assert len(feed[1]) == 1
+
+
+def test_close_during_network_call_cannot_become_a_paper_fill(feed, capsys, monkeypatch):
+    clock = iter([NOW, NOW.replace(hour=2)])
+    monkeypatch.setattr(capture, "_now", lambda: next(clock))
+    refused(capsys, "SIM-X")
+    assert len(feed[1]) == 2
+
+
+def test_keep_an_empty_ladder_for_the_skipped_decision(feed, capsys):
+    feed[0][1] = {"orderbook_fp": {"yes_dollars": [], "no_dollars": []}}
+    capture.main(["SIM-X"])
+    assert records.snapshot(json.loads(capsys.readouterr().out)).book is None
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {},
+        {"orderbook": {}},
+        {"orderbook_fp": {"yes_dollars": []}},
+        {"orderbook_fp": {"yes_dollars": [["0.8", "2"]], "no_dollars": [["0.7", "2"]]}},
+        {"orderbook_fp": {"yes_dollars": [], "no_dollars": [[0.6, 10]]}},
+    ],
+)
+def test_bad_book_emits_no_snapshot(feed, capsys, bad):
+    feed[0][1] = bad
+    refused(capsys, "SIM-X")
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"result": "scalar"},
+        {"result": "no"},
+        {"status": "determined"},
+        {"settlement_ts": None},
+        {"settlement_ts": "2032-01-01T00:00:00Z"},
+        {"settlement_value_dollars": "0.5000"},
+        {"settlement_value_dollars": None},
+        {"settlement_ts": "2031-02-01T00:00:00Z"},
+    ],
+)
+def test_settlements_require_consistent_final_payout(feed, capsys, overrides, monkeypatch):
+    monkeypatch.setattr(capture, "_now", lambda: NOW.replace(hour=4))
+    feed[0][0] = {"market": {**SETTLED, **overrides}}
+    refused(capsys, "SIM-X", "--settlement")
+    assert len(feed[1]) == 1
+
+
+def test_final_no_settlement(feed, capsys, monkeypatch):
+    monkeypatch.setattr(capture, "_now", lambda: NOW.replace(hour=4))
+    feed[0][0] = {"market": {**SETTLED, "result": "no", "settlement_value_dollars": "0.0000"}}
+    capture.main(["SIM-X", "--settlement"])
+    assert not records.outcome(json.loads(capsys.readouterr().out)).yes
+
+
+def test_reject_mismatched_book_if_a_ticker_is_present(feed, capsys):
+    feed[0][1] = {**BOOK, "ticker": "SIM-Y"}
+    refused(capsys, "SIM-X")

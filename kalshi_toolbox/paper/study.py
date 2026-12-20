@@ -18,9 +18,13 @@ from kalshi_toolbox.paper.books import Top
 from kalshi_toolbox.workbench import Decision, Rule, decide, demo
 
 
-def _identity(ticker: str, at: datetime) -> None:
+def validate_ticker(ticker: str) -> None:
     if not isinstance(ticker, str) or not re.fullmatch(r"[A-Z0-9][A-Z0-9._-]{0,127}", ticker):
         raise ValueError("Invalid ticker")
+
+
+def _identity(ticker: str, at: datetime) -> None:
+    validate_ticker(ticker)
     if not isinstance(at, datetime) or at.utcoffset() is None:
         raise ValueError("Expected a timezone-aware timestamp")
 
