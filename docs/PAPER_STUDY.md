@@ -148,6 +148,18 @@ On the example, five YES at 40¢ cost 200¢ plus a 9¢ fee. A 500¢ payout leave
 
 The simulator trusts your timestamps. It cannot prove when a model saw a result, guarantee liquidity, detect missing days or infer event relationships absent from the data. Only use records you have permission to process. Do not commit recordings or publish private rules.
 
+## Check the optional AI signal logger
+
+For an offline comparison, stick with `kalshi_toolbox.paper` above. The older `kalshi_toolbox.paper.runner` uses the portfolio bot's ingestion and decision modules. A scan needs the project dependencies and configuration. It reads account data, uses the bot's market and analysis tables and can incur [model charges](AI_USAGE.md). Keep the working directory and all ledgers private. The signal path sends no exchange orders.
+
+To check the full path without keys, run `python -m pytest -q tests/test_paper_scan.py` after installing the project and test dependencies. The test ingests a fictional market, substitutes a fixed model answer and reads the resulting signal from temporary SQLite. The observed midpoint is 60¢. A 59¢ ask after the answer is eligible. A 61¢ ask exceeds that proposal.
+
+For a configured scan, `python -m kalshi_toolbox.paper.runner --ticker TICKER --max-markets 1` limits decisions to a single market. Replace `TICKER` with an eligible ticker. An unbounded scan is still the default. Each decision attempt counts, including failed attempts. A loop resets the count on each scan. A single decision may involve multiple billable calls. The limit cannot cap spending or prevent two workers from paying for the same analysis.
+
+The scanner skips pending markets before analysis and checks again under a write lock before logging. It records a hypothetical single contract at a fresh whole-cent ask no higher than the proposal. A displayed size below one skips the signal. A missing size leaves liquidity unverified. The market can move before any actual fill. This ledger omits passed trades, uses gross returns and cannot measure a full strategy or its forecast cost. Use the timestamped study above to compare two sources on the same opportunities.
+
+`--settle` checks pending signals using matching [finalized markets](https://docs.kalshi.com/getting_started/market_lifecycle) without running the model. `--stats` reads local records. A void without a payout counts as a simulated refund. A scalar market needs a confirmed dollar value for YES.
+
 ## How the portfolio bot records previews
 
 `python3 -SB -m kalshi_toolbox.paper --demo` runs the local, fictional study above. The separate portfolio bot can read account data and call a paid model even in paper mode.

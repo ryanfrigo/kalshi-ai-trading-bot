@@ -10,7 +10,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Optional, Dict
 
-from kalshi_toolbox.utils.database import DatabaseManager, Position, TradeLog, owner_managed
+from kalshi_toolbox.utils.database import DatabaseManager, Position, TradeLog, owner_managed, entry_candidate
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.clients.kalshi_client import KalshiClient, KalshiAPIError, KalshiOrderOutcomeUnknown
 from kalshi_toolbox.utils.market_evidence import exit_bids, market_for_ticker
@@ -24,23 +24,6 @@ from kalshi_toolbox.utils.entry_receipts import EntryReceipt, entry_ask
 from kalshi_toolbox.utils.order_receipts import sale_price, sale_quantities
 from kalshi_toolbox.utils.funding import cash_cents, estimate_entry_cents
 from kalshi_toolbox.config.trading_mode import entry_mode, stop_current_run, trading_scope
-
-
-def _entry_candidate(position: Position, *, reserved: bool) -> bool:
-    return (
-        isinstance(position, Position) and not owner_managed(position)
-        and (type(position.id) is int and 0 < position.id < 2**63 if reserved else position.id is None)
-        and type(position.live) in (bool, int) and position.live == 0
-        and position.status == "open"
-        and isinstance(position.market_id, str) and 0 < len(position.market_id) <= 255
-        and position.market_id.isascii() and position.market_id.isprintable()
-        and " " not in position.market_id
-        and position.side in ("YES", "NO")
-        and type(position.quantity) is int and 0 < position.quantity < 2**53
-        and type(position.entry_price) in (int, float) and 0 < position.entry_price < 1
-        and isinstance(position.timestamp, datetime)
-        and position.exit_order_id is position.exit_order_filled is position.exit_order_read_failures is None
-    )
 
 
 async def _untouched_market(client: KalshiClient, ticker: str) -> bool:
@@ -62,7 +45,7 @@ async def process_candidate(
     if type(live_mode) is not bool or entry_mode() is not live_mode:
         return None
     if live_mode:
-        if not _entry_candidate(position, reserved=False):
+        if not entry_candidate(position, reserved=False):
             return None
         snapshot = replace(position)
         if not await _untouched_market(kalshi_client, snapshot.market_id) or entry_mode() is not True:
@@ -95,7 +78,7 @@ async def execute_position(
             logger.info("Saved one paper preview. No order or fill recorded.")
         return saved is True
 
-    if entry_mode() is not True or not _entry_candidate(position, reserved=True):
+    if entry_mode() is not True or not entry_candidate(position, reserved=True):
         return False
     snapshot = replace(position)
     request_id = str(uuid.uuid4())
@@ -123,7 +106,7 @@ async def execute_position(
 
     # Do not reuse this request after interruption. The durable claim remains
     # pending through cancellation and is excluded from stale-row cleanup.
-    if entry_mode() is not True or position != snapshot or not _entry_candidate(position, reserved=True):
+    if entry_mode() is not True or position != snapshot or not entry_candidate(position, reserved=True):
         stop_current_run()
         return False
     try:
@@ -147,7 +130,7 @@ async def execute_position(
         return False
     if receipt.state not in ("partial", "filled"):
         return False
-    if position != snapshot or not _entry_candidate(position, reserved=True):
+    if position != snapshot or not entry_candidate(position, reserved=True):
         stop_current_run()
         logger.error("The original fill was recorded. Reload the changed position.")
         return False

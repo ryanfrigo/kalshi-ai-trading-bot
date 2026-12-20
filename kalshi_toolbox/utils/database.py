@@ -61,6 +61,23 @@ def owner_managed(position: Position) -> bool:
     )
 
 
+def entry_candidate(position: Position, *, reserved: bool) -> bool:
+    return (
+        isinstance(position, Position) and not owner_managed(position)
+        and (type(position.id) is int and 0 < position.id < 2**63 if reserved else position.id is None)
+        and type(position.live) in (bool, int) and position.live == 0
+        and position.status == "open"
+        and isinstance(position.market_id, str) and 0 < len(position.market_id) <= 255
+        and position.market_id.isascii() and position.market_id.isprintable()
+        and " " not in position.market_id
+        and position.side in ("YES", "NO")
+        and type(position.quantity) is int and 0 < position.quantity < 2**53
+        and type(position.entry_price) in (int, float) and 0 < position.entry_price < 1
+        and isinstance(position.timestamp, datetime)
+        and position.exit_order_id is position.exit_order_filled is position.exit_order_read_failures is None
+    )
+
+
 @dataclass
 class TradeLog:
     """Represents a closed trade for logging and analysis."""

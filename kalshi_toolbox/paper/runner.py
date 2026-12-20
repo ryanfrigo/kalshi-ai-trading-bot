@@ -37,93 +37,104 @@ DASHBOARD_OUT = os.path.join(os.path.dirname(__file__), "..", "..", "data", "pap
 # Scanning: reuse the existing ingestion + decision pipeline
 # ---------------------------------------------------------------------------
 
-async def scan_and_log():
-    """
-    Scan markets via the existing ingest pipeline, run the LLM decision step,
-    and log any actionable signals to the paper-trading database.
-    """
+def _check_scope(ticker, max_markets):
+    from kalshi_toolbox.paper.study import validate_ticker
+
+    if ticker is not None:
+        validate_ticker(ticker)
+    if max_markets is not None and (type(max_markets) is not int or max_markets < 1):
+        raise ValueError("Expected a positive decision limit")
+
+
+async def scan_and_log(*, ticker: str | None = None, max_markets: int | None = None):
+    """Record one hypothetical unit per eligible decision, never a proposal as a fill."""
+    from contextlib import AsyncExitStack
+    from dataclasses import replace
+    from types import SimpleNamespace
+
     from kalshi_toolbox.clients.kalshi_client import KalshiClient
     from kalshi_toolbox.clients.xai_client import XAIClient
-    from kalshi_toolbox.utils.database import DatabaseManager
-    from kalshi_toolbox.jobs.ingest import run_ingestion
     from kalshi_toolbox.jobs.decide import make_decision_for_market
+    from kalshi_toolbox.jobs.ingest import run_ingestion
+    from kalshi_toolbox.utils.database import DatabaseManager, Market, entry_candidate
+    from kalshi_toolbox.utils.entry_receipts import entry_ask
 
-    logger.info("📡 Scanning markets for paper trading signals…")
-
-    kalshi = KalshiClient()
+    _check_scope(ticker, max_markets)
     db = DatabaseManager()
-    await db.initialize()  # Ensure all tables exist before any DB operations
-    xai = XAIClient(db_manager=db)
-
-    # 1. Ingest fresh market data
-    try:
-        market_queue: asyncio.Queue = asyncio.Queue()
-        await run_ingestion(db, market_queue)
-
-        # Drain the queue to collect ingested markets
-        markets = []
-        while not market_queue.empty():
-            markets.append(market_queue.get_nowait())
-
-        if not markets:
-            logger.info("No markets returned from ingestion.")
-            return 0
-    except Exception as e:
-        logger.error(f"Ingestion failed: {e}")
+    await db.initialize()
+    queue = asyncio.Queue()
+    if ticker is None:
+        await run_ingestion(db, queue)
+    else:
+        await run_ingestion(db, queue, market_ticker=ticker)
+    if queue.empty():
+        logger.info("No markets were queued for paper review.")
         return 0
 
-    signals_logged = 0
+    seen = {row["market_id"] for row in get_pending_signals()}
+    logged = candidates = skipped = errors = attempted = 0
+    async with AsyncExitStack() as stack:
+        kalshi = KalshiClient()
+        stack.push_async_callback(kalshi.close)
+        reads = SimpleNamespace(get_market=kalshi.get_market, get_balance=kalshi.get_balance,
+                                get_positions=kalshi.get_positions)
+        model = XAIClient(db_manager=db)
+        stack.push_async_callback(model.close)
 
-    # 2. Run decision on each market
-    for market in markets:
-        try:
-            market_id = market.get("ticker") or market.get("market_id", "")
-            title = market.get("title", market_id)
+        while not queue.empty() and (max_markets is None or attempted < max_markets):
+            market = queue.get_nowait()
+            try:
+                if (not isinstance(market, Market) or market.status != "active"
+                        or (ticker is not None and market.market_id != ticker)
+                        or market.has_position or market.market_id in seen):
+                    skipped += 1
+                    continue
+                original = replace(market)
+                seen.add(original.market_id)
+                attempted += 1
+                decision = await make_decision_for_market(
+                    market=market, db_manager=db, xai_client=model, kalshi_client=reads,
+                )
+                if decision is None:
+                    skipped += 1
+                    continue
+                if (market != original or not entry_candidate(decision, reserved=False)
+                        or decision.market_id != original.market_id
+                        or type(decision.confidence) not in (int, float)
+                        or not 0.55 <= decision.confidence <= 1):
+                    skipped += 1
+                    continue
+                candidates += 1
+                proposal = replace(decision)
+                # Ingestion stores a midpoint. Price a hypothetical single contract
+                # only from a new quote observed after the decision was available.
+                reply = await reads.get_market(original.market_id)
+                market_for_ticker(reply, original.market_id)
+                price = entry_ask(
+                    reply, ticker=original.market_id, side=proposal.side.lower(), count=1,
+                ) / 100
+                if price > proposal.entry_price or proposal != decision:
+                    skipped += 1
+                    continue
+                signal_id = log_signal(
+                    market_id=original.market_id, market_title=original.title,
+                    side=proposal.side, entry_price=price, confidence=proposal.confidence,
+                    reasoning=proposal.rationale or "", strategy=proposal.strategy or "directional",
+                    skip_pending=True,
+                )
+                if signal_id is not None:
+                    logged += 1
+                else:
+                    skipped += 1
+            except Exception:
+                errors += 1
+                logger.warning("Paper candidate could not be verified.")
+            finally:
+                queue.task_done()
 
-            decision = await make_decision_for_market(
-                market_data=market,
-                kalshi_client=kalshi,
-                xai_client=xai,
-                db_manager=db,
-            )
-
-            if decision is None:
-                continue
-
-            action = decision.get("action", "skip")
-            if action in ("skip", "hold", None):
-                continue
-
-            side = decision.get("side", "NO")
-            confidence = decision.get("confidence", 0)
-            limit_price = decision.get("limit_price", market.get("no_ask", 0))
-            reasoning = decision.get("reasoning", "")
-
-            # Only log signals with meaningful confidence edge
-            if confidence < 0.55:
-                continue
-
-            signal_id = log_signal(
-                market_id=market_id,
-                market_title=title,
-                side=side,
-                entry_price=limit_price,
-                confidence=confidence,
-                reasoning=reasoning,
-                strategy=decision.get("strategy", "directional"),
-            )
-            signals_logged += 1
-            logger.info(
-                f"📝 Signal #{signal_id}: {side} {title} @ {limit_price:.0%} "
-                f"(conf={confidence:.0%}) — {reasoning[:60]}"
-            )
-
-        except Exception as e:
-            logger.warning(f"Decision failed for market: {e}")
-            continue
-
-    logger.info(f"✅ Logged {signals_logged} paper signals")
-    return signals_logged
+    logger.info("Paper scan complete", attempted=attempted, candidates=candidates, logged=logged,
+                skipped=skipped, unverified=errors)
+    return logged
 
 
 # ---------------------------------------------------------------------------
@@ -191,13 +202,24 @@ def print_stats():
 
 
 async def main():
-    parser = argparse.ArgumentParser(description="Paper Trader — Kalshi AI signal logger")
+    parser = argparse.ArgumentParser(
+        description="Paper signal logger. Scanning reads account state and can incur model charges.",
+        allow_abbrev=False,
+    )
+    parser.add_argument("--ticker", help="consider one ticker when scanning")
+    parser.add_argument("--max-markets", type=int, help="limit decision attempts per scan")
     parser.add_argument("--settle", action="store_true", help="Check settled markets")
     parser.add_argument("--dashboard", action="store_true", help="Regenerate HTML dashboard only")
     parser.add_argument("--stats", action="store_true", help="Print stats to terminal")
     parser.add_argument("--loop", action="store_true", help="Continuous scanning")
     parser.add_argument("--interval", type=int, default=900, help="Loop interval in seconds (default 15min)")
     args = parser.parse_args()
+    try:
+        _check_scope(args.ticker, args.max_markets)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.loop and args.interval < 1:
+        parser.error("Loop interval must be positive")
 
     setup_logging()
 
@@ -218,7 +240,7 @@ async def main():
 
     # Default: scan once (or loop)
     while True:
-        await scan_and_log()
+        await scan_and_log(ticker=args.ticker, max_markets=args.max_markets)
         await check_settlements()
         generate_html(DASHBOARD_OUT)
         logger.info(f"📊 Dashboard updated: {DASHBOARD_OUT}")

@@ -83,8 +83,9 @@ def log_signal(
     confidence: float,
     reasoning: str,
     strategy: str = "directional",
-) -> int:
-    """Record a new paper-trading signal. Returns the signal id.
+    *, skip_pending: bool = False,
+) -> Optional[int]:
+    """Return the new signal id, or None when skipping an existing pending market.
 
     ``side`` must be yes/no in any case (stored upper-case); ``entry_price`` must be
     a finite number strictly between 0 and 1. Anything else raises ValueError.
@@ -99,25 +100,34 @@ def log_signal(
     if not math.isfinite(entry_price) or not 0.0 < entry_price < 1.0:
         raise ValueError(f"entry_price must be finite and in (0, 1), got {entry_price!r}")
     conn = get_connection()
-    cur = conn.execute(
-        """INSERT INTO signals
-           (timestamp, market_id, market_title, side, entry_price, confidence, reasoning, strategy)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-        (
-            datetime.now(timezone.utc).isoformat(),
-            market_id,
-            market_title,
-            side,
-            entry_price,
-            confidence,
-            reasoning,
-            strategy,
-        ),
-    )
-    conn.commit()
-    signal_id = cur.lastrowid
-    conn.close()
-    return signal_id
+    try:
+        if skip_pending:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute(
+                "SELECT 1 FROM signals WHERE market_id = ? AND outcome = 'pending' LIMIT 1",
+                (market_id,),
+            ).fetchone():
+                return None
+        cur = conn.execute(
+            """INSERT INTO signals
+               (timestamp, market_id, market_title, side, entry_price, confidence, reasoning, strategy)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                datetime.now(timezone.utc).isoformat(),
+                market_id,
+                market_title,
+                side,
+                entry_price,
+                confidence,
+                reasoning,
+                strategy,
+            ),
+        )
+        conn.commit()
+        signal_id = cur.lastrowid
+        return signal_id
+    finally:
+        conn.close()
 
 
 def settle_signal(signal_id: int, settlement_price: Optional[float], *, void: bool = False) -> bool:

@@ -436,18 +436,34 @@ def test_paper_trader_never_reaches_an_order_method():
 
 @pytest.mark.asyncio
 async def test_paper_trader_scan_sends_no_mutation(wire, tmp_path, monkeypatch):
-    from kalshi_toolbox.paper import runner as paper_trader
-    args = [a for a in ("main", "run_scan", "scan_once") if hasattr(paper_trader, a)]
-    assert args, "paper_trader entry point renamed: update this test"
-    fn = getattr(paper_trader, "run_scan", None) or getattr(paper_trader, "scan_once", None)
-    if fn is not None:
-        with patch("kalshi_toolbox.clients.xai_client.XAIClient", MagicMock()), \
-             patch("kalshi_toolbox.jobs.ingest.run_ingestion", AsyncMock()), \
-             patch("kalshi_toolbox.jobs.decide.make_decision_for_market", AsyncMock(return_value=None)):
-            try:
-                await fn()
-            except Exception:                              # noqa: BLE001
-                pass
+    from kalshi_toolbox.paper import runner, tracker
+    from kalshi_toolbox.utils.database import DatabaseManager, Position
+    from tests.test_decide_paths import _market
+
+    db = DatabaseManager(db_path=str(tmp_path / "scan.db"))
+    monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "signals.db"))
+    seen = []
+
+    async def ingest(manager, queue):
+        await queue.put(_market(mid="T-A"))
+
+    async def propose(*, market, db_manager, xai_client, kalshi_client):
+        seen.append(market.market_id)
+        assert db_manager is db
+        assert set(vars(kalshi_client)) == {"get_balance", "get_market", "get_positions"}
+        return Position("T-A", "NO", 0.53, 1, datetime.now(), confidence=0.80)
+
+    with (
+        patch("kalshi_toolbox.utils.database.DatabaseManager", return_value=db),
+        patch("kalshi_toolbox.clients.xai_client.XAIClient", return_value=AsyncMock()),
+        patch("kalshi_toolbox.jobs.ingest.run_ingestion", ingest),
+        patch("kalshi_toolbox.jobs.decide.make_decision_for_market", propose),
+    ):
+        assert await runner.scan_and_log() == 1
+
+    assert seen == ["T-A"] and wire.log == [("GET", "/trade-api/v2/markets/T-A")]
+    signal, = tracker.get_pending_signals()
+    assert (signal["side"], signal["entry_price"]) == ("NO", 0.52)
     assert_clean(wire)
 
 
