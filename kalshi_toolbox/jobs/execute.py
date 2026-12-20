@@ -6,6 +6,7 @@ This job takes a position and executes it as a trade.
 import asyncio
 import math
 import uuid
+from dataclasses import replace
 from datetime import datetime
 from typing import Optional, Dict
 
@@ -13,43 +14,52 @@ from kalshi_toolbox.utils.database import DatabaseManager, Position, TradeLog
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.clients.kalshi_client import KalshiClient, KalshiAPIError, KalshiOrderOutcomeUnknown
-from kalshi_toolbox.utils.market_prices import get_market_prices, is_tradeable_market
+from kalshi_toolbox.utils.market_prices import get_market_prices
+from kalshi_toolbox.utils.entry_receipts import EntryReceipt, entry_ask
+from kalshi_toolbox.config.trading_mode import entry_mode, stop_current_run, trading_scope
+
+
+def _entry_candidate(position: Position, *, reserved: bool) -> bool:
+    return (
+        isinstance(position, Position)
+        and (type(position.id) is int and 0 < position.id < 2**63 if reserved else position.id is None)
+        and type(position.live) in (bool, int) and position.live == 0
+        and position.status == "open"
+        and isinstance(position.market_id, str) and 0 < len(position.market_id) <= 255
+        and position.market_id.isascii() and position.market_id.isprintable()
+        and " " not in position.market_id
+        and position.side in ("YES", "NO")
+        and type(position.quantity) is int and 0 < position.quantity < 2**53
+        and type(position.entry_price) in (int, float) and 0 < position.entry_price < 1
+        and isinstance(position.timestamp, datetime)
+        and position.exit_order_id is position.exit_order_filled is position.exit_order_read_failures is None
+    )
 
 
 async def process_candidate(
     position: Position, live_mode: bool, db_manager: DatabaseManager, kalshi_client: KalshiClient
 ) -> Optional[bool]:
-    """Only an explicit live run may reserve inventory. None indicates a skipped entry."""
-    if type(live_mode) is not bool or settings.trading.live_trading_enabled is not live_mode:
+    """Reserve a new candidate before a real attempt. Paper previews never own inventory."""
+    if type(live_mode) is not bool or entry_mode() is not live_mode:
         return None
     if live_mode:
-        if position.live is not False or position.id is not None or position.status != "open":
+        if not _entry_candidate(position, reserved=False):
             return None
-        row_id = await db_manager.add_position(position)
-        if type(row_id) is not int or row_id <= 0 or settings.trading.live_trading_enabled is not True:
+        snapshot = replace(position)
+        row_id = await db_manager.add_position(snapshot, reserve_market=True)
+        if type(row_id) is not int or row_id <= 0 or position != snapshot or entry_mode() is not True:
             return None
         position.id = row_id
-    return await execute_position(position, live_mode, db_manager, kalshi_client)
+    with trading_scope(live_mode):
+        return await execute_position(position, live_mode, db_manager, kalshi_client)
 
 
 async def execute_position(
-    position: Position, 
-    live_mode: bool, 
-    db_manager: DatabaseManager, 
-    kalshi_client: KalshiClient
+    position: Position, live_mode: bool, db_manager: DatabaseManager, kalshi_client: KalshiClient
 ) -> bool:
-    """
-    Executes a single trade position.
-    
-    Args:
-        position: The position to execute.
-        live_mode: Whether to execute a live or simulated trade.
-        db_manager: The database manager instance.
-        kalshi_client: The Kalshi client instance.
-        
-    Returns:
-        True if a preview was saved or execution succeeded. A false result
-        after submission never authorizes a retry.
+    """Record a paper preview or a verified IOC fill, including partial fills.
+
+    False can indicate an unresolved request. Never resubmit on this return value.
     """
     logger = get_trading_logger("trade_execution")
     if type(live_mode) is not bool:
@@ -64,118 +74,67 @@ async def execute_position(
             logger.info("Saved one paper preview. No order or fill recorded.")
         return saved is True
 
-    if live_mode:
-        logger.warning(f"💰 PLACING LIVE ORDER - Real money will be used for {position.market_id}")
-        try:
-            # Get current market prices to determine the appropriate price field
-            market_data = await kalshi_client.get_market(position.market_id)
-            market = market_data.get('market', {})
-            
-            # For market orders, use the ask price based on which side we're buying
-            side_lower = position.side.lower()
-            client_order_id = str(uuid.uuid4())
-            
-            # Prepare order parameters
-            order_params = {
-                "ticker": position.market_id,
-                "client_order_id": client_order_id,
-                "side": side_lower,
-                "action": "buy",
-                "count": position.quantity,
-                "type_": "market"
-            }
-            
-            # Add the appropriate price field based on side
-            # For market orders, we use the ask price (what we're willing to pay)
-            # get_market_prices normalizes both API v2 (dollar floats) and legacy (cent ints)
-            # to dollar values (0.0–1.0). place_order expects cents (int), so multiply by 100.
-            _yes_bid, yes_ask_dollars, _no_bid, no_ask_dollars = get_market_prices(market)
-
-            # --- Price sanity checks (issue #42) ---
-            # Guard 1: Collection/aggregate tickers return $1.00/$1.00 and are not
-            # directly tradeable.  Placing an order against them yields HTTP 400
-            # invalid_price.  Reject early if both asks are at or above $0.99.
-            if not is_tradeable_market(market):
-                logger.warning(
-                    f"⚠️  Skipping {position.market_id}: collection/aggregate ticker "
-                    f"(yes_ask={yes_ask_dollars:.4f}, no_ask={no_ask_dollars:.4f}). "
-                    "Both asks >= $0.99 — market is not directly tradeable (issue #42)."
-                )
-                return False
-
-            # Guard 2: Reject any price that would convert to 0¢ or >= 100¢ — these
-            # are outside the valid Kalshi order range and will be rejected by the API.
-            ask_dollars = yes_ask_dollars if side_lower == "yes" else no_ask_dollars
-            ask_cents = int(round(ask_dollars * 100))
-            if ask_cents <= 0 or ask_cents >= 100:
-                logger.warning(
-                    f"⚠️  Skipping {position.market_id}: {side_lower} ask price "
-                    f"{ask_dollars:.4f} converts to {ask_cents}¢ which is outside the "
-                    "valid Kalshi range (1–99¢). Cannot place order (issue #42)."
-                )
-                return False
-            # --- End price sanity checks ---
-
-            if side_lower == "yes":
-                yes_ask_cents = int(round(yes_ask_dollars * 100))
-                if not (1 <= yes_ask_cents <= 99):
-                    logger.warning(
-                        f"Price sanity check failed for {position.market_id}: "
-                        f"yes_ask_cents={yes_ask_cents} is outside valid range 1–99 "
-                        f"(raw yes_ask_dollars={yes_ask_dollars:.4f}). Skipping order."
-                    )
-                    return False
-                order_params["yes_price"] = yes_ask_cents
-            else:  # side_lower == "no"
-                no_ask_cents = int(round(no_ask_dollars * 100))
-                if not (1 <= no_ask_cents <= 99):
-                    logger.warning(
-                        f"Price sanity check failed for {position.market_id}: "
-                        f"no_ask_cents={no_ask_cents} is outside valid range 1–99 "
-                        f"(raw no_ask_dollars={no_ask_dollars:.4f}). Skipping order."
-                    )
-                    return False
-                order_params["no_price"] = no_ask_cents
-
-            # --- Balance guard: never place an order we cannot afford ---
-            # Fail closed: if the balance check itself errors, skip the order
-            # rather than risk placing it against a stale bankroll figure.
-            order_cost_cents = ask_cents * position.quantity
-            try:
-                balance_response = await kalshi_client.get_balance()
-                available_cents = int(balance_response.get("balance", 0) or 0)
-            except Exception as e:
-                logger.error(
-                    f"❌ Could not verify balance before order for {position.market_id} "
-                    f"({e}); skipping order (fail-closed)."
-                )
-                return False
-            if order_cost_cents > available_cents:
-                logger.warning(
-                    f"⚠️  Insufficient balance for {position.market_id}: order needs "
-                    f"~{order_cost_cents}¢ ({position.quantity} @ {ask_cents}¢) but only "
-                    f"{available_cents}¢ available. Skipping order."
-                )
-                return False
-            # --- End balance guard ---
-
-            logger.info(f"Placing order with params: {order_params}")
-            order_response = await kalshi_client.place_order(**order_params)
-            
-            # For a market order, the fill price is not guaranteed.
-            # A more robust implementation would query the /fills endpoint
-            # to confirm the execution price after the fact.
-            # For now, we will optimistically assume it fills at the entry price.
-            fill_price = position.entry_price
-
-            await db_manager.update_position_to_live(position.id, fill_price)
-            logger.info(f"✅ LIVE ORDER PLACED for {position.market_id}. Order ID: {order_response.get('order', {}).get('order_id')}")
-            logger.info(f"💰 Real money used: ${position.quantity * fill_price:.2f}")
-            return True
-
-        except KalshiAPIError as e:
-            logger.error(f"❌ FAILED to place LIVE order for {position.market_id}: {e}")
+    if entry_mode() is not True or not _entry_candidate(position, reserved=True):
+        return False
+    snapshot = replace(position)
+    request_id = str(uuid.uuid4())
+    try:
+        market = await kalshi_client.get_market(snapshot.market_id)
+        side = snapshot.side.lower()
+        cents = entry_ask(market, ticker=snapshot.market_id, side=side, count=snapshot.quantity)
+        if cents / 100 > snapshot.entry_price:
             return False
+        balance = await kalshi_client.get_balance()
+        # Include the general taker fee estimate. Series-specific costs can differ.
+        fee = (7 * snapshot.quantity * cents * (100 - cents) + 9999) // 10000
+        if (
+            not isinstance(balance, dict) or "error" in balance or "errors" in balance
+            or type(balance.get("balance")) is not int
+            or cents * snapshot.quantity + fee > balance["balance"]
+            or position != snapshot or entry_mode() is not True
+        ):
+            return False
+        if await db_manager.begin_entry(snapshot, request_id, cents) is not True:
+            return False
+    except Exception:
+        logger.error("Entry checks failed. No order sent.")
+        return False
+
+    # Do not reuse this request after interruption. The durable claim remains
+    # pending through cancellation and is excluded from stale-row cleanup.
+    if entry_mode() is not True or position != snapshot or not _entry_candidate(position, reserved=True):
+        stop_current_run()
+        return False
+    try:
+        with trading_scope(True):
+            reply = await kalshi_client.place_order(
+                ticker=snapshot.market_id, client_order_id=request_id, side=side,
+                action="buy", count=snapshot.quantity, type_="market", **{side + "_price": cents},
+            )
+    except asyncio.CancelledError:
+        stop_current_run()
+        raise
+    except Exception:
+        reply = None
+    try:
+        receipt = await db_manager.finish_entry(snapshot, request_id, cents, reply)
+    except Exception:
+        receipt = None
+    if not isinstance(receipt, EntryReceipt) or receipt.state == "review":
+        stop_current_run()
+        logger.error("Entry unconfirmed. Reconcile the recorded request before retrying.")
+        return False
+    if receipt.state not in ("partial", "filled"):
+        return False
+    if position != snapshot or not _entry_candidate(position, reserved=True):
+        stop_current_run()
+        logger.error("The original fill was recorded. Reload the changed position.")
+        return False
+    position.quantity = float(receipt.filled)
+    position.entry_price = float(receipt.price)
+    position.live = True
+    logger.info("Recorded a confirmed entry", fill_state=receipt.state)
+    return True
 
 
 def _filled_count(order: Dict) -> float:

@@ -23,6 +23,8 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.config.trading_mode import run_blocks_write
+from kalshi_toolbox.utils.strict_json import loads as strict_loads
 from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin
 
 
@@ -299,6 +301,8 @@ class KalshiClient(TradingLoggerMixin):
                 # Rate limit delay to prevent 429s (200ms = 5 req/s)
                 await asyncio.sleep(0.2)
                 
+                if method.upper() != "GET" and run_blocks_write():
+                    raise KalshiAPIError("The original trading run no longer permits writes")
                 response = await self.client.request(
                     method=method,
                     url=url,
@@ -311,8 +315,12 @@ class KalshiClient(TradingLoggerMixin):
                     # 201/200 with empty body (e.g. api_usage_level upgrade):
                     # treat as success rather than a JSON parse error
                     return {"status_code": response.status_code, "empty_body": True}
+                if order_create:
+                    return strict_loads(response.content)
                 return response.json()
-                
+
+            except KalshiAPIError:
+                raise
             except httpx.HTTPStatusError as e:
                 last_exception = e
                 if order_create and (e.response.status_code == 409
@@ -748,4 +756,4 @@ class KalshiClient(TradingLoggerMixin):
     
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         """Async context manager exit."""
-        await self.close() 
+        await self.close()

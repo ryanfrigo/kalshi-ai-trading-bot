@@ -7,6 +7,7 @@ from dataclasses import dataclass, asdict
 from datetime import datetime, timedelta
 from typing import Optional, List, Dict
 
+from kalshi_toolbox.utils.entry_receipts import EntryReceipt, entry_receipt
 from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin
 
 
@@ -150,6 +151,25 @@ class DatabaseManager(TradingLoggerMixin):
                 intended_count INTEGER NOT NULL CHECK (intended_count > 0),
                 limit_price TEXT NOT NULL,
                 observed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS entry_receipts (
+                position_id INTEGER PRIMARY KEY,
+                client_order_id TEXT NOT NULL UNIQUE,
+                market_id TEXT NOT NULL,
+                side TEXT NOT NULL,
+                requested_count INTEGER NOT NULL,
+                limit_cents INTEGER NOT NULL,
+                state TEXT NOT NULL CHECK (state IN
+                    ('pending', 'review', 'rejected', 'unfilled', 'partial', 'filled')),
+                order_id TEXT UNIQUE,
+                fill_count TEXT,
+                average_price TEXT,
+                average_fee TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
         """)
 
@@ -416,8 +436,9 @@ class DatabaseManager(TradingLoggerMixin):
         """
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("""
-                UPDATE positions SET status = ? WHERE id = ?
-            """, (status, position_id))
+                UPDATE positions SET status = ? WHERE id = ? AND status != 'pending'
+                  AND (? != 'voided' OR live = 0)
+            """, (status, position_id, status))
             await db.commit()
             self.logger.info(f"Updated position {position_id} status to {status}.")
 
@@ -916,6 +937,82 @@ class DatabaseManager(TradingLoggerMixin):
             await db.commit()
             return cursor.rowcount == 1
 
+    @staticmethod
+    async def _entry_busy(db) -> bool:
+        cursor = await db.execute(
+            "SELECT 1 FROM entry_receipts WHERE state IN ('pending', 'review') LIMIT 1"
+        )
+        return bool(await cursor.fetchone())
+
+    @staticmethod
+    async def _entry_matches(db, position: Position, status: str) -> bool:
+        cursor = await db.execute("""
+            SELECT 1 FROM positions
+            WHERE id = ? AND market_id = ? AND side = ? AND quantity = ?
+                AND entry_price = ? AND timestamp = ? AND status = ? AND live = 0
+                AND exit_order_id IS NULL AND exit_order_filled IS NULL
+                AND exit_order_read_failures IS NULL
+                AND NOT EXISTS (
+                    SELECT 1 FROM positions p WHERE p.market_id = positions.market_id
+                      AND p.id != positions.id AND p.status NOT IN ('closed', 'voided')
+                )
+        """, (position.id, position.market_id, position.side, position.quantity,
+              position.entry_price, position.timestamp.isoformat(), status))
+        return bool(await cursor.fetchone())
+
+    async def begin_entry(self, position: Position, request_id: str, limit_cents: int) -> bool:
+        """Persist the terms before dispatch. No second buy while a request is unresolved."""
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("BEGIN IMMEDIATE")
+            if await self._entry_busy(db) or not await self._entry_matches(db, position, "open"):
+                return False
+            cursor = await db.execute("""
+                INSERT OR IGNORE INTO entry_receipts
+                    (position_id, client_order_id, market_id, side, requested_count, limit_cents, state)
+                VALUES (?, ?, ?, ?, ?, ?, 'pending')
+            """, (position.id, request_id, position.market_id, position.side,
+                  position.quantity, limit_cents))
+            if cursor.rowcount != 1:
+                return False
+            await db.execute("UPDATE positions SET status = 'pending' WHERE id = ?", (position.id,))
+            await db.commit()
+            return True
+
+    async def finish_entry(
+        self, position: Position, request_id: str, limit_cents: int, reply: object
+    ) -> EntryReceipt | None:
+        """Commit the receipt and the inventory change together, or leave the claim intact."""
+        receipt = entry_receipt(
+            reply, client_order_id=request_id, side=position.side,
+            requested=position.quantity, limit_cents=limit_cents,
+        )
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("BEGIN IMMEDIATE")
+            if not await self._entry_matches(db, position, "pending"):
+                return None
+            cursor = await db.execute("""
+                UPDATE entry_receipts SET state = ?, order_id = ?, fill_count = ?,
+                    average_price = ?, average_fee = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE position_id = ? AND client_order_id = ? AND market_id = ?
+                    AND side = ? AND requested_count = ? AND limit_cents = ?
+                    AND state = 'pending' AND order_id IS NULL AND fill_count IS NULL
+            """, (receipt.state, receipt.order_id, receipt.filled, receipt.price, receipt.fee,
+                  position.id, request_id, position.market_id, position.side,
+                  position.quantity, limit_cents))
+            if cursor.rowcount != 1:
+                return None
+            if receipt.state in ("filled", "partial"):
+                await db.execute("""
+                    UPDATE positions SET status = 'open', live = 1, quantity = ?, entry_price = ?
+                    WHERE id = ?
+                """, (receipt.filled, receipt.price, position.id))
+            elif receipt.state == "unfilled":
+                await db.execute("UPDATE positions SET status = 'voided' WHERE id = ?", (position.id,))
+                await db.execute("UPDATE markets SET has_position = 0 WHERE market_id = ?",
+                                 (position.market_id,))
+            await db.commit()
+            return receipt
+
     async def update_position_to_live(self, position_id: int, entry_price: float):
         """
         Updates the status and entry price of a position after it has been executed.
@@ -933,7 +1030,7 @@ class DatabaseManager(TradingLoggerMixin):
             await db.commit()
         self.logger.info(f"Updated position {position_id} to live.")
 
-    async def add_position(self, position: Position) -> Optional[int]:
+    async def add_position(self, position: Position, *, reserve_market: bool = False) -> Optional[int]:
         """
         Adds a new position to the database, if one doesn't already exist for the same market and side.
         
@@ -943,12 +1040,18 @@ class DatabaseManager(TradingLoggerMixin):
         Returns:
             The ID of the newly inserted position, or None if a position already exists.
         """
-        existing_position = await self.get_position_by_market_and_side(position.market_id, position.side)
-        if existing_position:
-            self.logger.warning(f"Position already exists for market {position.market_id} and side {position.side}.")
-            return None
-
         async with aiosqlite.connect(self.db_path) as db:
+            # Reserve both sides for an automated buy. A concurrent writer must
+            # never replace an active, pending or unreconciled row.
+            await db.execute("BEGIN IMMEDIATE")
+            if reserve_market and await self._entry_busy(db):
+                return None
+            existing = await db.execute("""
+                SELECT 1 FROM positions WHERE market_id = ? AND (? OR side = ?)
+                  AND (status NOT IN ('closed', 'voided') OR exit_order_id IS NOT NULL)
+            """, (position.market_id, reserve_market, position.side))
+            if await existing.fetchone():
+                return None
             position_dict = asdict(position)
             # aiosqlite does not support dataclasses with datetime objects
             position_dict['timestamp'] = position.timestamp.isoformat()
@@ -957,9 +1060,7 @@ class DatabaseManager(TradingLoggerMixin):
                 INSERT OR REPLACE INTO positions (market_id, side, entry_price, quantity, timestamp, rationale, confidence, live, status, strategy, stop_loss_price, take_profit_price, max_hold_hours, target_confidence_change)
                 VALUES (:market_id, :side, :entry_price, :quantity, :timestamp, :rationale, :confidence, :live, :status, :strategy, :stop_loss_price, :take_profit_price, :max_hold_hours, :target_confidence_change)
             """, position_dict)
-            await db.commit()
-            
-            # Set has_position to True for the market
+            # Set has_position in the same transaction as the reservation.
             await db.execute("UPDATE markets SET has_position = 1 WHERE market_id = ?", (position.market_id,))
             await db.commit()
 

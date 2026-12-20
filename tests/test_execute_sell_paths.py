@@ -7,6 +7,7 @@ from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from tests.entry_fakes import enable_fixture_mode, full_reply, mock_recording
 
 from kalshi_toolbox.clients.kalshi_client import KalshiAPIError
 from kalshi_toolbox.jobs.execute import (
@@ -229,44 +230,57 @@ async def test_stop_loss_halt_rejection_counts_no_order():
 
 
 # ------------------------------------------------------ execute_position guards
+def _entry(side="YES", qty=10):
+    p = _pos(side, entry=0.60 if side == "YES" else 0.42, qty=qty)
+    p.live = False
+    return p
+
+
 def _market(yes_ask=0.60, no_ask=0.42):
-    return {"yes_bid_dollars": 0.58, "yes_ask_dollars": yes_ask,
+    return {"status": "active", "yes_bid_dollars": 0.58, "yes_ask_dollars": yes_ask,
             "no_bid_dollars": 0.40, "no_ask_dollars": no_ask}
 
 
-async def test_execute_fails_closed_when_balance_check_errors():
+async def test_execute_fails_closed_when_balance_check_errors(monkeypatch):
+    enable_fixture_mode(monkeypatch)
     c = _client(market=_market())
     c.get_balance = AsyncMock(side_effect=RuntimeError("timeout"))
-    d = _db()
-    assert await execute_position(_pos(), True, d, c) is False
+    d = mock_recording(_db())
+    assert await execute_position(_entry(), True, d, c) is False
     c.place_order.assert_not_called()
     d.update_position_to_live.assert_not_called()
 
 
-async def test_execute_blocks_when_cost_exceeds_balance():
+async def test_execute_blocks_when_cost_exceeds_balance(monkeypatch):
+    enable_fixture_mode(monkeypatch)
     c = _client(market=_market(yes_ask=0.60), balance=599)  # needs 600c
-    d = _db()
-    assert await execute_position(_pos("YES", qty=10), True, d, c) is False
+    d = mock_recording(_db())
+    assert await execute_position(_entry("YES", qty=10), True, d, c) is False
     c.place_order.assert_not_called()
     d.update_position_to_live.assert_not_called()
 
 
-async def test_execute_cost_exactly_equal_to_balance_is_allowed():
-    c = _client(market=_market(yes_ask=0.60), balance=600)
-    assert await execute_position(_pos("YES", qty=10), True, _db(), c) is True
+async def test_execute_cost_including_fee_exactly_equal_to_balance_is_allowed(monkeypatch):
+    enable_fixture_mode(monkeypatch)
+    c = _client(market=_market(yes_ask=0.60), balance=617)  # Includes 17c estimated fee
+    c.place_order.side_effect = full_reply
+    assert await execute_position(_entry("YES", qty=10), True, mock_recording(_db()), c) is True
     c.place_order.assert_called_once()
 
 
-async def test_execute_missing_balance_key_is_zero_and_blocks():
+async def test_execute_missing_balance_key_is_zero_and_blocks(monkeypatch):
+    enable_fixture_mode(monkeypatch)
     c = _client(market=_market())
     c.get_balance = AsyncMock(return_value={})
-    assert await execute_position(_pos(), True, _db(), c) is False
+    assert await execute_position(_entry(), True, mock_recording(_db()), c) is False
     c.place_order.assert_not_called()
 
 
-async def test_execute_no_side_prices_and_costs_the_no_leg():
-    c = _client(market=_market(yes_ask=0.60, no_ask=0.42), balance=420)  # 10 * 42c
-    assert await execute_position(_pos("NO", qty=10), True, _db(), c) is True
+async def test_execute_no_side_prices_and_costs_the_no_leg(monkeypatch):
+    enable_fixture_mode(monkeypatch)
+    c = _client(market=_market(yes_ask=0.60, no_ask=0.42), balance=438)  # Includes 18c estimated fee
+    c.place_order.side_effect = full_reply
+    assert await execute_position(_entry("NO", qty=10), True, mock_recording(_db()), c) is True
     kw = c.place_order.call_args.kwargs
     assert kw["side"] == "no" and kw["action"] == "buy" and kw["no_price"] == 42
     assert "yes_price" not in kw
@@ -274,19 +288,21 @@ async def test_execute_no_side_prices_and_costs_the_no_leg():
 
 @pytest.mark.parametrize("side,yes_ask,no_ask", [("YES", 0.0, 0.42), ("NO", 0.60, 0.0),
                                                  ("YES", 1.0, 0.42), ("NO", 0.60, 1.0)])
-async def test_execute_rejects_out_of_range_ask_on_chosen_side(side, yes_ask, no_ask):
+async def test_execute_rejects_out_of_range_ask_on_chosen_side(side, yes_ask, no_ask, monkeypatch):
+    enable_fixture_mode(monkeypatch)
     c = _client(market=_market(yes_ask=yes_ask, no_ask=no_ask))
-    d = _db()
-    assert await execute_position(_pos(side), True, d, c) is False
+    d = mock_recording(_db())
+    assert await execute_position(_entry(side), True, d, c) is False
     c.place_order.assert_not_called()
     d.update_position_to_live.assert_not_called()
 
 
-async def test_execute_api_error_leaves_position_not_live():
+async def test_execute_api_error_leaves_position_not_live(monkeypatch):
+    enable_fixture_mode(monkeypatch)
     c = _client(market=_market())
     c.place_order = AsyncMock(side_effect=KalshiAPIError("RISK_HALT: DRAWDOWN"))
-    d = _db()
-    assert await execute_position(_pos(), True, d, c) is False
+    d = mock_recording(_db())
+    assert await execute_position(_entry(), True, d, c) is False
     d.update_position_to_live.assert_not_called()
 
 

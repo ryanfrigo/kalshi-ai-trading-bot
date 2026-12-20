@@ -22,6 +22,7 @@ from kalshi_toolbox.clients.kalshi_client import KalshiClient
 from kalshi_toolbox.clients.xai_client import XAIClient
 from kalshi_toolbox.utils.database import DatabaseManager, Market, Position
 from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.config.trading_mode import entry_mode, trading_scope
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.utils.market_prices import get_market_prices
 
@@ -182,6 +183,15 @@ class UnifiedAdvancedTradingSystem:
         self.logger.info(f"🎯 CAPITAL ALLOCATION: Market Making=${self.market_making_capital:.2f}, Directional=${self.directional_capital:.2f}, Arbitrage=${self.arbitrage_capital:.2f}")
 
     async def execute_unified_trading_strategy(self) -> TradingSystemResults:
+        """Keep paper runs read-only across model waits and concurrent branches."""
+        mode = entry_mode()
+        if mode is None:
+            self.logger.error("Inconsistent trading mode. Cycle skipped.")
+            return TradingSystemResults()
+        with trading_scope(mode):
+            return await self._run_cycle()
+
+    async def _run_cycle(self) -> TradingSystemResults:
         """
         Execute the unified trading strategy across all approaches.
         

@@ -164,6 +164,7 @@ def test_unified_cycle_reserves_exchange_reconciliation_for_live_runs(db, monkey
     from kalshi_toolbox.config.settings import settings
 
     monkeypatch.setattr(settings.trading, "live_trading_enabled", live)
+    monkeypatch.setattr(settings.trading, "paper_trading_mode", not live)
     s = make_system(db, FakeKalshi(legacy_market(40, 60)))
     with patch("kalshi_toolbox.jobs.execute.reconcile_stale_failed_rows", AsyncMock(return_value=0)) as m, \
          patch("kalshi_toolbox.utils.position_limits.PositionLimitsManager",

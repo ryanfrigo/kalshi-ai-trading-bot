@@ -1,0 +1,180 @@
+"""Directional entry evidence, exercised only with a recording fake and temporary SQLite."""
+import asyncio
+from dataclasses import replace
+from datetime import datetime, timedelta
+from unittest.mock import AsyncMock
+
+import aiosqlite
+import pytest
+
+from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.jobs.execute import execute_position, process_candidate, reconcile_stale_failed_rows
+from kalshi_toolbox.utils.database import DatabaseManager, Position
+
+
+@pytest.fixture
+async def db(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
+    monkeypatch.setattr(settings.trading, "paper_trading_mode", False)
+    manager = DatabaseManager(str(tmp_path / "test.db"))
+    await manager.initialize()
+    return manager
+
+
+def proposal(side="YES", ticker="SAMPLE-A"):
+    return Position(ticker, side, 0.42, 4, datetime.now())
+
+
+def response(request, **changes):
+    fields = dict(
+        order_id="order-one", client_order_id=request["client_order_id"],
+        fill_count="4.00", remaining_count="0.00", ts_ms=1700000000000,
+        average_fill_price="0.4100" if request["side"] == "yes" else "0.5900",
+        average_fee_paid="0.0175",
+    )
+    fields.update(changes)
+    return {"order": fields, **fields}
+
+
+class Exchange:
+    def __init__(self, reply=response, *, balance=10000, ask="0.4200", side="YES"):
+        market = dict(status="active", ticker="SAMPLE-A")
+        other = "no" if side == "YES" else "yes"
+        market[f"{side.lower()}_ask_dollars"] = ask
+        market[f"{side.lower()}_bid_dollars"] = "0.4000"
+        market[f"{other}_ask_dollars"] = "0.6000"
+        market[f"{other}_bid_dollars"] = "0.5800"
+        self.get_market = AsyncMock(return_value={"market": market})
+        self.get_balance = AsyncMock(return_value={"balance": balance})
+        self.get_positions = AsyncMock(return_value={"market_positions": [], "cursor": ""})
+        self.get_orders = AsyncMock(return_value={"orders": [], "cursor": ""})
+        self.place_order = AsyncMock(side_effect=lambda **args: reply(args))
+        self.cancel_order = AsyncMock(side_effect=AssertionError("unexpected cancel"))
+
+
+async def ledger(db):
+    async with aiosqlite.connect(db.db_path) as conn:
+        return await conn.execute_fetchall(
+            "SELECT state, fill_count, average_price, average_fee, client_order_id, limit_cents "
+            "FROM entry_receipts ORDER BY position_id"
+        )
+
+
+async def test_order_id_does_not_prove_a_fill(db):
+    exchange = Exchange(lambda _: {"order": {"order_id": "id-alone"}})
+    candidate = proposal()
+    assert not await process_candidate(candidate, True, db, exchange)
+    assert not await db.get_open_live_positions()
+    assert (await ledger(db))[0][0] == "review"
+    exchange.place_order.assert_awaited_once()
+    exchange.cancel_order.assert_not_awaited()
+
+
+@pytest.mark.parametrize("side", ["YES", "NO"])
+@pytest.mark.parametrize("count,state", [("4.00", "filled"), ("2.00", "partial"), ("0.25", "partial")])
+async def test_only_the_exchange_fill_and_held_leg_price_become_inventory(db, side, count, state):
+    exchange = Exchange(lambda request: response(request, fill_count=count), side=side)
+    candidate = proposal(side)
+    assert await process_candidate(candidate, True, db, exchange)
+    exchange.place_order.assert_awaited_once()
+    order = exchange.place_order.await_args.kwargs
+    assert order["type_"] == "market" and order[f"{side.lower()}_price"] == 42
+    assert order["count"] == 4
+    inventory, = await db.get_open_live_positions()
+    assert (inventory.quantity, inventory.entry_price) == (float(count), 0.41)
+    assert (candidate.quantity, candidate.entry_price, candidate.live) == (float(count), 0.41, True)
+    assert await ledger(db) == [(state, count, "0.4100", "0.0175", order["client_order_id"], 42)]
+    assert not await execute_position(candidate, True, db, exchange)
+    exchange.place_order.assert_awaited_once()
+    exchange.cancel_order.assert_not_awaited()
+
+
+async def test_zero_fill_closes_only_the_reservation(db):
+    def no_fill(request):
+        return dict(order_id="no-fill", ts_ms=1700000000000, fill_count="0.00",
+                    remaining_count="0.00", client_order_id=request["client_order_id"])
+
+    exchange = Exchange(no_fill)
+    assert not await process_candidate(proposal(), True, db, exchange)
+    assert not await db.get_open_positions()
+    assert (await ledger(db))[0][:4] == ("unfilled", "0.00", None, None)
+    exchange.place_order.assert_awaited_once()
+    exchange.cancel_order.assert_not_awaited()
+
+
+async def test_interrupted_request_keeps_claim_across_restart_and_flat_snapshot(db):
+    exchange = Exchange()
+    inside = asyncio.Event()
+
+    async def interrupted(**args):
+        record, = await ledger(db)
+        assert record[0] == "pending" and record[4] == args["client_order_id"]
+        inside.set()
+        await asyncio.Event().wait()
+
+    exchange.place_order.side_effect = interrupted
+    first = replace(proposal(), timestamp=datetime.now() - timedelta(hours=1))
+    task = asyncio.create_task(process_candidate(first, True, db, exchange))
+    try:
+        await asyncio.wait_for(inside.wait(), timeout=3)
+        assert not await process_candidate(proposal(ticker="SAMPLE-B"), True, db, exchange)
+        assert not await process_candidate(proposal(side="NO"), True, db, exchange)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    reopened = DatabaseManager(db.db_path)
+    await reopened.initialize()
+    assert not await process_candidate(proposal(), True, reopened, exchange)
+    assert not await execute_position(first, True, reopened, exchange)
+    assert await reconcile_stale_failed_rows(reopened, exchange) == 0
+    assert (await ledger(reopened))[0][0] == "pending"
+    assert await reopened.is_position_opening_for_market(first.market_id)
+    assert not await reopened.get_open_live_positions()
+    exchange.place_order.assert_awaited_once()
+    exchange.cancel_order.assert_not_awaited()
+
+
+@pytest.mark.parametrize("fields", [
+    {"order_id": ""}, {"order_id": "../other"}, {"ts_ms": False}, {"ts_ms": -2},
+    {"client_order_id": "another"}, {"fill_count": "4.01"}, {"fill_count": "-1"},
+    {"fill_count": "0.00"}, {"remaining_count": "1.00"}, {"remaining_count": None},
+    {"fill_count": 4}, {"fill_count": True}, {"fill_count": "0.001"},
+    {"average_fill_price": None}, {"average_fill_price": "0.4201"},
+    {"average_fill_price": "0.0000"}, {"average_fee_paid": "-0.1"},
+    {"status": "resting"}, {"error": None}, {"recovered_by_client_order_id": True},
+    {"fill_count_fp": "1.00"}, {"ticker": "wrong"}, {"order": None},
+])
+async def test_unverified_receipt_preserves_the_hold_and_blocks_reentry(db, fields):
+    exchange = Exchange(lambda request: response(request, **fields))
+    assert not await process_candidate(proposal(), True, db, exchange)
+    assert not await db.get_open_live_positions()
+    assert await db.is_position_opening_for_market("SAMPLE-A")
+    assert (await ledger(db))[0][0] == "review"
+    assert not await process_candidate(proposal(), True, db, exchange)
+    exchange.place_order.assert_awaited_once()
+    exchange.cancel_order.assert_not_awaited()
+
+
+@pytest.mark.parametrize("override", [
+    {"remaining_count": "1.00"}, {"client_order_id": "another"}, {"order_id": "other"},
+    {"average_fee_paid": "0.05"}, {"average_fill_price": "0.73"}, {"error": None},
+])
+async def test_conflicting_outer_reply_cannot_promote_inventory(db, override):
+    exchange = Exchange(lambda request: {**response(request), **override})
+    assert not await process_candidate(proposal(), True, db, exchange)
+    assert not await db.get_open_live_positions()
+    assert (await ledger(db))[0][0] == "review"
+
+
+@pytest.mark.parametrize("data", [
+    {"ask": "0.4201"}, {"ask": "0.4300"}, {"ask": True}, {"ask": "NaN"},
+    {"balance": 168}, {"balance": 174}, {"balance": 500.1}, {"balance": True},
+])
+async def test_quote_and_cost_guards_run_before_claim(db, data):
+    exchange = Exchange(**data)
+    assert not await process_candidate(proposal(), True, db, exchange)
+    exchange.place_order.assert_not_awaited()
+    exchange.cancel_order.assert_not_awaited()
+    assert not await ledger(db)
+    assert not await db.get_open_live_positions()

@@ -99,6 +99,8 @@ The simulator trusts your timestamps. It cannot prove when a model saw a result,
 
 The bot records new directional paper proposals in `entry_previews`, a local SQLite table. One row represents the first saved proposal per ticker in that database. Immediate and allocated candidates share the same table. A preview creates no inventory, incurs no exchange fill and supplies no evidence of performance. Repeated scans never promote the preview or count it twice.
 
+See [directional entry receipts](ENTRY_RECEIPTS.md) for the difference between an order acknowledgement and a confirmed fill.
+
 For a private count, open the relevant local database read-only and run the following query.
 
 ```sql

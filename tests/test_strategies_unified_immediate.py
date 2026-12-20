@@ -19,6 +19,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from tests.entry_fakes import enable_fixture_mode, full_reply
+
 from kalshi_toolbox.clients.kalshi_client import KalshiAPIError
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.jobs.execute import execute_position
@@ -88,6 +90,8 @@ class FakeKalshi:
 
     async def place_order(self, **kw):
         self.orders.append(kw)
+        if kw.get("type_") == "market" and kw.get("action") == "buy":
+            return full_reply(**kw)
         return {"order": {"order_id": "o1"}}
 
 
@@ -357,7 +361,7 @@ def _age_rows(db, minutes=11):
 
 def test_failed_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db, monkeypatch):
     # Exercise the reservation path with a recording fake, never the exchange.
-    monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
+    enable_fixture_mode(monkeypatch)
     kalshi = FakeKalshi(legacy_market(40, 60))
     with Captured(execute_result=False) as cap:
         run(_evaluate_immediate_trade(make_opp(0.40, 0.60), db, kalshi, 1000))
@@ -368,7 +372,7 @@ def test_failed_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db, monkeypatc
 
 def test_raising_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db, monkeypatch):
     # Exercise the reservation path with a recording fake, never the exchange.
-    monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
+    enable_fixture_mode(monkeypatch)
     kalshi = FakeKalshi(legacy_market(40, 60))
     with Captured() as cap:
         cap.execute.side_effect = RuntimeError("boom")
@@ -380,7 +384,7 @@ def test_raising_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db, monkeypat
 
 def test_allocation_failed_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db, monkeypatch):
     # Exercise the reservation path with a recording fake, never the exchange.
-    monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
+    enable_fixture_mode(monkeypatch)
     s = make_system(db, FakeKalshi(legacy_market(40, 60)))
     with Captured(execute_result=False) as cap:
         run(s._execute_portfolio_allocations(alloc(), [make_opp(0.40, 0.60)]))
@@ -391,7 +395,7 @@ def test_allocation_failed_buy_leaves_row_open_and_next_cycle_does_not_rebuy(db,
 
 def test_stale_pass_voids_failed_row_after_ten_minutes_when_exchange_flat(db, monkeypatch):
     # Exercise the reservation path with a recording fake, never the exchange.
-    monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
+    enable_fixture_mode(monkeypatch)
     from kalshi_toolbox.jobs.execute import reconcile_stale_failed_rows
     kalshi = FakeKalshi(legacy_market(40, 60))
     with Captured(execute_result=False):
@@ -403,7 +407,8 @@ def test_stale_pass_voids_failed_row_after_ten_minutes_when_exchange_flat(db, mo
     assert _row_status(db) == [("voided", 0)]
 
 
-def test_halted_client_refuses_order_and_marks_nothing_live(db):
+def test_halted_client_refuses_order_and_marks_nothing_live(db, monkeypatch):
+    enable_fixture_mode(monkeypatch)
     """execute_position through the real code, with the client's governor gate tripping."""
     pos = Position(market_id="MKT-1", side="NO", entry_price=0.30, quantity=10,
                    timestamp=datetime.now())
@@ -412,11 +417,12 @@ def test_halted_client_refuses_order_and_marks_nothing_live(db):
     kalshi.place_order = AsyncMock(side_effect=KalshiAPIError("RISK_HALT: MANUAL_HALT"))
     ok = run(execute_position(pos, True, db, kalshi))
     assert ok is False
-    row = run(db.get_position_by_market_and_side("MKT-1", "NO"))
-    assert row.live is False or row.live == 0
+    assert not run(db.get_open_live_positions())
+    assert run(db.is_position_opening_for_market("MKT-1"))
 
 
-def test_live_buy_no_sends_no_price_not_yes_price(db):
+def test_live_buy_no_sends_no_price_not_yes_price(db, monkeypatch):
+    enable_fixture_mode(monkeypatch)
     pos = Position(market_id="MKT-1", side="NO", entry_price=0.30, quantity=10,
                    timestamp=datetime.now())
     pos.id = run(db.add_position(pos))
@@ -671,7 +677,7 @@ def _accepted_then_4xx(kalshi):
 
 def test_immediate_keeps_row_open_when_order_reached_exchange_then_raised(db, monkeypatch):
     # in-memory flag only; the client is a fake, so no order can leave the process
-    monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
+    enable_fixture_mode(monkeypatch)
     kalshi = FakeKalshi(legacy_market(40, 60))
     _accepted_then_4xx(kalshi)
     opp = make_opp(0.40, 0.60)
@@ -682,12 +688,12 @@ def test_immediate_keeps_row_open_when_order_reached_exchange_then_raised(db, mo
         run(_evaluate_immediate_trade(opp, db, kalshi, 1000))
         run(_evaluate_immediate_trade(opp, db, kalshi, 1000))  # second run
     assert len(kalshi.orders) == 1  # no re-buy
-    assert run(db.get_position_by_market_and_side("MKT-1", "YES")) is not None
+    assert run(db.is_position_opening_for_market("MKT-1"))
 
 
 def test_allocation_keeps_row_open_when_order_reached_exchange_then_raised(db, monkeypatch):
     # in-memory flag only; the client is a fake, so no order can leave the process
-    monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
+    enable_fixture_mode(monkeypatch)
     kalshi = FakeKalshi(legacy_market(40, 60))
     _accepted_then_4xx(kalshi)
     s = make_system(db, kalshi)
@@ -698,7 +704,7 @@ def test_allocation_keeps_row_open_when_order_reached_exchange_then_raised(db, m
         run(s._execute_portfolio_allocations(alloc(), [make_opp(0.40, 0.60)]))
         run(s._execute_portfolio_allocations(alloc(), [make_opp(0.40, 0.60)]))
     assert len(kalshi.orders) == 1
-    assert run(db.get_position_by_market_and_side("MKT-1", "YES")) is not None
+    assert run(db.is_position_opening_for_market("MKT-1"))
 
 
 def test_allocation_limit_failure_counts_failed_not_created(db):

@@ -14,6 +14,7 @@ Fixes:
 import asyncio
 import os
 import pytest
+from tests.entry_fakes import enable_fixture_mode, full_reply, mock_recording
 from datetime import datetime
 from unittest.mock import AsyncMock, Mock
 
@@ -106,7 +107,7 @@ def _make_position(market_id: str = "TEST-MARKET", side: str = "YES") -> Positio
     return Position(
         market_id=market_id,
         side=side,
-        entry_price=0.50,
+        entry_price=0.52,
         quantity=5,
         timestamp=datetime.now(),
         rationale="Issue #42 test",
@@ -118,19 +119,20 @@ def _make_position(market_id: str = "TEST-MARKET", side: str = "YES") -> Positio
 
 def _mock_clients(market_prices: dict):
     """Return (db_manager_mock, kalshi_client_mock) wired with the given market data."""
-    db_mock = AsyncMock()
+    db_mock = mock_recording(AsyncMock())
     db_mock.update_position_to_live = AsyncMock(return_value=None)
 
     kalshi_mock = Mock()
-    kalshi_mock.get_market = AsyncMock(return_value={"market": market_prices})
-    kalshi_mock.place_order = AsyncMock(return_value={"order": {"order_id": "ord-test-42"}})
+    kalshi_mock.get_market = AsyncMock(return_value={"market": {"status": "active", **market_prices}})
+    kalshi_mock.place_order = AsyncMock(side_effect=full_reply)
     # Ample balance so the pre-order balance guard passes by default.
     kalshi_mock.get_balance = AsyncMock(return_value={"balance": 1_000_000})
     return db_mock, kalshi_mock
 
 
-async def test_execute_skips_collection_ticker_yes_side():
+async def test_execute_skips_collection_ticker_yes_side(monkeypatch):
     """execute_position returns False and does NOT place an order for a collection ticker."""
+    enable_fixture_mode(monkeypatch)
     from kalshi_toolbox.jobs.execute import execute_position
 
     collection_market = {
@@ -153,8 +155,9 @@ async def test_execute_skips_collection_ticker_yes_side():
     kalshi_mock.place_order.assert_not_called()
 
 
-async def test_execute_skips_collection_ticker_no_side():
+async def test_execute_skips_collection_ticker_no_side(monkeypatch):
     """execute_position returns False for NO-side collection ticker too."""
+    enable_fixture_mode(monkeypatch)
     from kalshi_toolbox.jobs.execute import execute_position
 
     collection_market = {
@@ -177,8 +180,9 @@ async def test_execute_skips_collection_ticker_no_side():
     kalshi_mock.place_order.assert_not_called()
 
 
-async def test_execute_skips_zero_price():
+async def test_execute_skips_zero_price(monkeypatch):
     """execute_position returns False when ask converts to 0¢."""
+    enable_fixture_mode(monkeypatch)
     from kalshi_toolbox.jobs.execute import execute_position
 
     zero_market = {
@@ -201,8 +205,9 @@ async def test_execute_skips_zero_price():
     kalshi_mock.place_order.assert_not_called()
 
 
-async def test_execute_skips_100_cent_price():
+async def test_execute_skips_100_cent_price(monkeypatch):
     """execute_position returns False when ask converts to 100¢ for one side."""
+    enable_fixture_mode(monkeypatch)
     from kalshi_toolbox.jobs.execute import execute_position
 
     # YES ask is 0.995 which rounds to 100¢; NO ask is normal so is_tradeable passes.
@@ -227,8 +232,9 @@ async def test_execute_skips_100_cent_price():
     kalshi_mock.place_order.assert_not_called()
 
 
-async def test_execute_allows_normal_market():
+async def test_execute_allows_normal_market(monkeypatch):
     """execute_position proceeds normally for a healthy 50/50 market."""
+    enable_fixture_mode(monkeypatch)
     from kalshi_toolbox.jobs.execute import execute_position
 
     normal_market = {

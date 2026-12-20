@@ -1,6 +1,7 @@
 import asyncio
 import os
 import pytest
+from tests.entry_fakes import enable_fixture_mode, full_reply
 from unittest.mock import patch, AsyncMock
 from datetime import datetime
 
@@ -11,10 +12,11 @@ from tests.test_database import TEST_DB
 # Mark all tests in this file as async
 pytestmark = pytest.mark.asyncio
 
-async def test_execute_position_places_live_order():
+async def test_execute_position_places_live_order(monkeypatch):
     """
     Test that the execution job correctly places a live order for a non-live position.
     """
+    enable_fixture_mode(monkeypatch)
     # Arrange: Setup a test database with a non-live position
     db_path = TEST_DB
     if os.path.exists(db_path):
@@ -39,12 +41,12 @@ async def test_execute_position_places_live_order():
     # Create a mock KalshiClient
     from unittest.mock import Mock
     mock_kalshi_client = Mock()
-    mock_kalshi_client.place_order = AsyncMock(return_value={"order": {"order_id": "test-order-123"}})
+    mock_kalshi_client.place_order = AsyncMock(side_effect=full_reply)
     mock_kalshi_client.close = AsyncMock()
     # execute_position fetches live prices before ordering (issue #42 sanity guards)
     mock_kalshi_client.get_market = AsyncMock(return_value={
         "market": {
-            "yes_bid_dollars": 0.58,
+            "status": "active", "yes_bid_dollars": 0.58,
             "yes_ask_dollars": 0.60,
             "no_bid_dollars": 0.40,
             "no_ask_dollars": 0.42,
@@ -85,8 +87,9 @@ async def test_execute_position_places_live_order():
             os.remove(db_path)
 
 
-async def test_execute_position_skips_order_when_balance_insufficient():
+async def test_execute_position_skips_order_when_balance_insufficient(monkeypatch):
     """Balance guard: a live order costing more than the available balance must not be placed."""
+    enable_fixture_mode(monkeypatch)
     db_path = TEST_DB
     if os.path.exists(db_path):
         os.remove(db_path)
@@ -112,7 +115,7 @@ async def test_execute_position_skips_order_when_balance_insufficient():
     mock_kalshi_client.close = AsyncMock()
     mock_kalshi_client.get_market = AsyncMock(return_value={
         "market": {
-            "yes_bid_dollars": 0.58,
+            "status": "active", "yes_bid_dollars": 0.58,
             "yes_ask_dollars": 0.60,
             "no_bid_dollars": 0.40,
             "no_ask_dollars": 0.42,
@@ -243,4 +246,4 @@ async def test_profit_taking_orders():
         # Cleanup
         await kalshi_client.close()
         if os.path.exists(test_db):
-            os.remove(test_db) 
+            os.remove(test_db)

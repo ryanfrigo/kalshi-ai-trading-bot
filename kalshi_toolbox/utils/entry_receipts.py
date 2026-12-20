@@ -1,0 +1,118 @@
+"""Check a direct Kalshi V2 IOC buy result against its durable request.
+
+https://docs.kalshi.com/api-reference/orders/create-order-v2
+"""
+
+from dataclasses import dataclass
+from decimal import Context, Decimal, localcontext
+import re
+
+
+@dataclass(frozen=True)
+class EntryReceipt:
+    state: str
+    order_id: str | None = None
+    filled: str | None = None
+    price: str | None = None  # Dollars per contract on the purchased side
+    fee: str | None = None  # Average fee per contract, absent means unknown
+
+
+# A recovered order lookup and a direct placement have different contracts.
+# Unknown or conflicting fields stay available for private reconciliation.
+_FIELDS = frozenset({
+    "order_id", "client_order_id", "fill_count", "remaining_count", "ts_ms",
+    "average_fill_price", "average_fee_paid",
+})
+
+
+def _amount(value: object, *, count: bool = False) -> Decimal:
+    pattern = r"[0-9]{1,16}(?:\.[0-9]{1,2})?" if count else r"[0-9](?:\.[0-9]{1,12})?"
+    if not isinstance(value, str) or not re.fullmatch(pattern, value):
+        raise ValueError("Expected fixed-point digits")
+    return Decimal(value)
+
+
+def entry_receipt(
+    reply: object, *, client_order_id: str, side: str, requested: int, limit_cents: int
+) -> EntryReceipt:
+    """Keep unverified responses on hold. Never use a quote as an execution price."""
+    hold = EntryReceipt("review")
+    if not isinstance(reply, dict):
+        return hold
+    row = reply.get("order", reply)
+    if not isinstance(row, dict) or not row.keys() <= _FIELDS:
+        return hold
+    for key, value in reply.items():
+        if key != "order" and (key not in row or type(row[key]) is not type(value) or row[key] != value):
+            return hold
+    oid = row.get("order_id")
+    stamp = row.get("ts_ms")
+    if (
+        not isinstance(oid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", oid)
+        or not isinstance(client_order_id, str) or not client_order_id
+        or row.get("client_order_id") != client_order_id
+        or type(stamp) is not int or not 0 < stamp < 2**63
+        or side not in ("YES", "NO")
+        or type(requested) is not int or not 0 < requested < 2**53
+        or type(limit_cents) is not int or not 1 <= limit_cents <= 99
+    ):
+        return hold
+    try:
+        filled = _amount(row.get("fill_count"), count=True)
+        remaining = _amount(row.get("remaining_count"), count=True)
+        if remaining or filled > requested or Decimal(str(float(filled))) != filled:
+            return hold
+        if not filled:
+            if "average_fill_price" in row or "average_fee_paid" in row:
+                return hold
+            return EntryReceipt("unfilled", oid, row["fill_count"])
+        # Both bid and ask use the YES book. Store the held leg's price.
+        with localcontext(Context(prec=36)):
+            average = _amount(row.get("average_fill_price"))
+            price = average if side == "YES" else 1 - average
+            if not 0 < price * 100 <= limit_cents:
+                return hold
+        if "average_fee_paid" in row and _amount(row["average_fee_paid"]) >= 1:
+            return hold
+    except ValueError:
+        return hold
+    state = "filled" if filled == requested else "partial"
+    return EntryReceipt(state, oid, row["fill_count"], format(price, "f"), row.get("average_fee_paid"))
+
+
+def entry_ask(data: object, *, ticker: str, side: str, count: int) -> int:
+    """Read a whole-cent ask without rounding, combining quote formats or changing sides."""
+    if not isinstance(data, dict) or not isinstance(market := data.get("market"), dict):
+        raise ValueError("Missing market")
+    if (
+        any("error" in row or "errors" in row for row in (market, data))
+        or market.get("status") not in ("active", "open")
+        or market.get("ticker", ticker) != ticker
+        or side not in ("yes", "no")
+    ):
+        raise ValueError("Inactive or mismatched market")
+    modern = any(key in market for key in ("yes_ask_dollars", "no_ask_dollars"))
+    asks = {}
+    for leg in ("yes", "no"):
+        name = leg + "_ask"
+        if modern:
+            value = market.get(name + "_dollars")
+            if type(value) not in (int, float, str):
+                raise ValueError("Missing dollar ask")
+            with localcontext(Context(prec=36)):
+                cents = 100 * _amount(str(value))
+            if cents != int(cents):
+                raise ValueError("Sub-cent ask is unsupported")
+            if name in market and (type(market[name]) is not int or market[name] != cents):
+                raise ValueError("Conflicting asks")
+            asks[leg] = int(cents)
+        else:
+            asks[leg] = market.get(name)
+        if type(asks[leg]) is not int or not 1 <= asks[leg] <= 100:
+            raise ValueError("Missing or invalid ask")
+    if min(asks.values()) >= 99 or asks[side] > 99:
+        raise ValueError("Unavailable ask")
+    size = side + "_ask_size_fp"
+    if size in market and _amount(market[size], count=True) < count:
+        raise ValueError("Insufficient displayed size")
+    return asks[side]

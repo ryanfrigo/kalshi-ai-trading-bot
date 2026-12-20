@@ -1,0 +1,35 @@
+# Directional entry receipts
+
+Start with the [offline study](PAPER_STUDY.md). It needs no account. The portfolio bot is a separate application and can spend money.
+
+## Which records count
+
+The immediate and allocated directional buy paths treat a proposed price as a ceiling. A paper run records a preview in `entry_previews`. An exchange attempt records its request ID and terms in `entry_receipts` before sending. The new tables are created on initialization. A row in either table is insufficient to claim a fill.
+
+| Receipt state | Evidence | Local inventory |
+| --- | --- | --- |
+| `pending` | A request was reserved. The process may have stopped before or after dispatch. | Await reconciliation |
+| `review` | Missing, malformed, recovered or contradictory evidence | Await reconciliation |
+| `unfilled` | Explicit zero filled and zero remaining | Reservation voided |
+| `partial` | Positive fill smaller than requested, zero remaining and a valid average price | Only the filled quantity |
+| `filled` | Requested quantity filled, zero remaining and a valid average price | Filled quantity at its average price |
+
+The bot checks the [Kalshi V2 order response](https://docs.kalshi.com/api-reference/orders/create-order-v2). A direct result must identify the request, order, matching time, filled count and remaining count. A positive fill also needs the volume-weighted price. Both directions use the YES book. For example, a NO buy filled at a YES price of 0.59 carries a NO basis of 0.41 per contract. If an average fee is present, it is stored separately. A missing fee is unknown.
+
+The estimate used in the balance check follows the general fee calculation in this repository. Rates vary by market. Verify actual fees from account records before reporting performance. This check alone cannot enforce a financial allocation.
+
+## Resolving uncertainty
+
+A pending or review receipt prevents another directional buy against that database. A fresh scan, an empty inventory snapshot or a restarted process cannot establish whether an earlier request was filled. An order ID alone also leaves the request unresolved.
+
+1. Stop workers using the directory. Keep all evidence local. Do not submit another order to test the connection.
+2. Reconcile the saved request ID against the original order, all fills and any settlements. Check terminal state, counts, price, fees and ownership, including activity from other systems. Include [archived orders](https://docs.kalshi.com/api-reference/historical/get-historical-orders) when appropriate.
+3. Treat unresolved requests as potential exposure. A human operator must reconcile ambiguous claims before resuming. No automatic reset is provided.
+
+A private read-only diagnostic can count states without exporting order identifiers.
+
+```sql
+SELECT state, COUNT(*) AS requests FROM entry_receipts GROUP BY state;
+```
+
+These checks cover the directional entry helper. Market making, manual orders, exits, direct client calls and older databases require separate verification. A recorded fill does not prove that all inventory in a market belongs to this bot. Do not use shared inventory for automated exits without independent ownership evidence.

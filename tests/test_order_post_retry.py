@@ -1,9 +1,12 @@
 """An order-creating POST must never be blindly resent after an ambiguous failure."""
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 
+from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.config.trading_mode import trading_scope
 from kalshi_toolbox.clients.kalshi_client import (
     KalshiAPIError, KalshiClient, KalshiOrderOutcomeUnknown)
 
@@ -147,3 +150,67 @@ async def test_lookup_follows_cursor_to_page_two():
         "POST", POST_PATH, json_data=BODY, ambiguous_order_create=True)
     assert r["order_id"] == "p2"
     assert [m for m, _ in log].count("POST") == 1
+
+
+async def test_duplicate_json_on_created_order_is_not_fill_evidence():
+    duplicate = httpx.Response(201, content=b'{"order_id":"o","fill_count":"1","fill_count":"2"}')
+    handle, log = _router([duplicate], [])
+    with pytest.raises(KalshiOrderOutcomeUnknown):
+        await _client(handle)._make_authenticated_request(
+            "POST", POST_PATH, json_data=BODY, ambiguous_order_create=True
+        )
+    assert [method for method, _ in log] == ["POST", "GET"]
+
+
+@pytest.mark.parametrize("method", ["POST", "DELETE"])
+async def test_mode_change_during_rate_delay_cannot_reach_transport(monkeypatch, method):
+    monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
+    monkeypatch.setattr(settings.trading, "paper_trading_mode", False)
+    handle, log = _router([], [])
+    client = _client(handle)
+
+    async def switch(*_):
+        monkeypatch.setattr(settings.trading, "live_trading_enabled", False)
+        monkeypatch.setattr(settings.trading, "paper_trading_mode", True)
+
+    with trading_scope(True), patch(
+        "kalshi_toolbox.clients.kalshi_client.asyncio.sleep", side_effect=switch
+    ):
+        with pytest.raises(KalshiAPIError, match="no longer permits writes"):
+            await client._make_authenticated_request(method, POST_PATH, json_data=BODY)
+    assert not log
+
+
+async def test_late_worker_inherits_revocation_after_run_ends(monkeypatch):
+    monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
+    monkeypatch.setattr(settings.trading, "paper_trading_mode", False)
+    handle, log = _router([], [])
+    client = _client(handle)
+    release = asyncio.Event()
+
+    async def late():
+        await release.wait()
+        await client._make_authenticated_request("POST", POST_PATH, json_data=BODY)
+
+    with trading_scope(True):
+        task = asyncio.create_task(late())
+    release.set()
+    with pytest.raises(KalshiAPIError, match="no longer permits writes"):
+        await task
+    assert not log
+
+
+async def test_paper_run_cannot_be_promoted_by_a_global_setting(monkeypatch):
+    monkeypatch.setattr(settings.trading, "live_trading_enabled", False)
+    monkeypatch.setattr(settings.trading, "paper_trading_mode", True)
+    handle, log = _router([], [])
+    client = _client(handle)
+    with trading_scope(False):
+        monkeypatch.setattr(settings.trading, "live_trading_enabled", True)
+        monkeypatch.setattr(settings.trading, "paper_trading_mode", False)
+        with pytest.raises(KalshiAPIError, match="no longer permits writes"):
+            await client._make_authenticated_request("POST", POST_PATH, json_data=BODY)
+        assert await client._make_authenticated_request("GET", ORDERS_PATH) == {
+            "orders": [], "cursor": ""
+        }
+    assert log == [("GET", ORDERS_PATH)]
