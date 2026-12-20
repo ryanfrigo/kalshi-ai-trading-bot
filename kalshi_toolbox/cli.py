@@ -668,7 +668,7 @@ def cmd_fills(args: argparse.Namespace) -> None:
     asyncio.run(_f())
 
 
-def cmd_learnings(args: argparse.Namespace) -> None:
+def cmd_learnings(args: argparse.Namespace) -> int:
     """Reconcile settled outcomes into the journal, then surface candidate learnings.
 
     The integrated LEARN step: pull live settlements, join them back into
@@ -690,14 +690,10 @@ def cmd_learnings(args: argparse.Namespace) -> None:
     as_json = getattr(args, "json", False)
     today = _date.today().isoformat()
 
-    async def _l() -> None:
+    async def _l() -> int:
         from kalshi_toolbox.clients.kalshi_client import KalshiClient
-        from kalshi_toolbox.agent.settle import fetch_settlements, settlement_pnl
-        from kalshi_toolbox.agent.journal import load_journal, write_journal, DEFAULT_JOURNAL_PATH
-        from kalshi_toolbox.agent.learnings import (
-            reconcile_outcomes, calibration_table, edge_breakdown, unassigned_settlements,
-            flag_rules, append_learnings, load_learnings, DEFAULT_LEARNINGS_PATH,
-        )
+        from kalshi_toolbox.agent.settle import fetch_settlements
+        from kalshi_toolbox.agent.learning_review import review_learnings
 
         client = KalshiClient()
         try:
@@ -705,44 +701,23 @@ def cmd_learnings(args: argparse.Namespace) -> None:
         finally:
             await client.close()
 
-        settlements = [s for s in (settlement_pnl(r) for r in raw) if s]
-        journal = load_journal(strict=True)
-        reconciled, newly = reconcile_outcomes(journal, settlements)
-        if not dry and newly:
-            write_journal(reconciled, DEFAULT_JOURNAL_PATH, expected=journal)
-
-        unassigned = unassigned_settlements(reconciled, settlements)
-        calibration = calibration_table(reconciled)
-        edges = edge_breakdown(reconciled)
-        candidates = flag_rules(calibration, edges, today)
-        if dry:
-            existing = {(c.get("kind"), c.get("claim")) for c in load_learnings(DEFAULT_LEARNINGS_PATH)}
-            new_learnings = [c for c in candidates if (c.get("kind"), c.get("claim")) not in existing]
-        else:
-            new_learnings = append_learnings(candidates, DEFAULT_LEARNINGS_PATH)
-
+        report = review_learnings(raw, today, dry=dry)
         if as_json:
-            print(json.dumps({
-                "date": today,
-                "dry": dry,
-                "reconciled": newly,
-                "unassigned_settlements": unassigned,
-                "settled_total": sum(1 for r in reconciled if r.get("outcome")),
-                "calibration": calibration,
-                "edges": edges,
-                "candidates": candidates,
-                "new_learnings": new_learnings,
-            }, indent=2))
-            return
+            print(json.dumps(report, indent=2))
+            return int(report["review_required"])
+        if report["review_required"]:
+            print(report["reason"])
+            return 1
 
+        calibration = report["calibration"]
+        edges = report["edges"]
+        candidates = report["candidates"]
+        new_learnings = report["new_learnings"]
         print("=" * 64)
         print(f"  LEARNINGS — {today}{'  (DRY: no writes)' if dry else ''}")
         print("=" * 64)
-        print(f"  Reconciled this run: {newly} new outcome(s)")
-        if unassigned:
-            print(f"  Review {unassigned} settled market(s) with unassigned buys. Check attribution.")
-        settled_n = sum(1 for r in reconciled if r.get("outcome"))
-        print(f"  Settled journal trades: {settled_n} / {len(reconciled)}")
+        print(f"  Reconciled this run: {report['reconciled']} new outcome(s)")
+        print(f"  Settled journal trades: {report['settled_total']} / {report['journal_total']}")
         print()
 
         print("  CALIBRATION (predicted vs. actual win-rate)")
@@ -780,8 +755,9 @@ def cmd_learnings(args: argparse.Namespace) -> None:
             print()
             print(f"  Appended {len(new_learnings)} new learning(s) to learnings.jsonl")
         print("=" * 64)
+        return 0
 
-    asyncio.run(_l())
+    return asyncio.run(_l())
 
 
 # Next to this file, so --demo works from any directory.
@@ -2530,6 +2506,16 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
+    if args.func is cmd_learnings:
+        try:
+            status = args.func(args)
+        except Exception:
+            parser.exit(
+                1, "Learnings unavailable. Check the connection, journal and saved learnings before retrying.\n"
+            )
+        if status:
+            parser.exit(status)
+        return
     if args.func is cmd_improve:
         from kalshi_toolbox.utils.records import RecordError
 

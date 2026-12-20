@@ -155,7 +155,8 @@ def test_empty_position_with_cash_movements_cannot_silently_disappear(run):
 def test_learnings_never_settles_a_void_or_pending_record(run, flags):
     write_journal([_buy("KXA-1", **flags)])
     out = run(FakeKalshi([_raw("KXA-1")]), as_json=True)
-    assert out["reconciled"] == 0 and out["settled_total"] == 0
+    assert out["reconciled"] == 0 and out["settled_total"] is None
+    assert out["review_required"] and out["unassigned_settlements"] == 1
     assert load_journal()[0]["outcome"] is None
 
 
@@ -199,13 +200,19 @@ def test_learnings_human_dry_says_so_and_has_no_appended_line(run):
     assert "(DRY: no writes)" in out and "Appended" not in out
 
 
-def test_learnings_human_prints_na_for_missing_edge_and_price(run):
-    # Historic saved outcomes with incomplete metadata remain readable.
+def test_learnings_legacy_outcome_is_readable_but_cannot_generate_a_report(run):
     rec = _buy("KXA-1", outcome={"won": True, "pnl": 1.0})
     rec.update(edge=None, price=None, est_prob=None)
     write_journal([rec])
     out = run(FakeKalshi([_raw("KXA-1")]))
-    assert out.count("n/a") == 4  # category and side rows, entry edge and real edge each
+    assert load_journal() == [rec]
+    assert "withheld" in out.lower() and "EDGE BREAKDOWN" not in out
+
+
+def test_learnings_human_prints_na_for_missing_entry_edge(run):
+    write_journal([_buy("KXA-1", edge=None, est=None)])
+    out = run(FakeKalshi([_raw("KXA-1")]))
+    assert out.count("n/a") == 2  # one absent entry edge per table
 
 
 def test_learnings_human_shows_a_method_table_when_a_record_has_one(run):

@@ -123,43 +123,14 @@ async def learnings(dry: StrictBool = True) -> Dict[str, Any]:
     the local journal and save new learnings. No orders."""
     from datetime import date as _date
 
-    from kalshi_toolbox.agent.settle import fetch_settlements, settlement_pnl
-    from kalshi_toolbox.agent.journal import load_journal, write_journal, DEFAULT_JOURNAL_PATH
-    from kalshi_toolbox.agent.learnings import (
-        reconcile_outcomes, calibration_table, edge_breakdown, unassigned_settlements,
-        flag_rules, append_learnings, load_learnings, DEFAULT_LEARNINGS_PATH,
-    )
+    from kalshi_toolbox.agent.settle import fetch_settlements
+    from kalshi_toolbox.agent.learning_review import review_learnings
 
     if type(dry) is not bool:
         return {"ok": False, "reason": "dry must be a boolean"}
     today = _date.today().isoformat()
     raw = await _with_client(lambda c: fetch_settlements(c, limit=300))
-    settlements = [s for s in (settlement_pnl(r) for r in raw) if s]
-    journal = load_journal(strict=True)
-    reconciled, newly = reconcile_outcomes(journal, settlements)
-    if not dry and newly:
-        write_journal(reconciled, DEFAULT_JOURNAL_PATH, expected=journal)
-
-    calibration = calibration_table(reconciled)
-    edges = edge_breakdown(reconciled)
-    candidates = flag_rules(calibration, edges, today)
-    if dry:
-        existing = {(c.get("kind"), c.get("claim")) for c in load_learnings(DEFAULT_LEARNINGS_PATH)}
-        new_learnings = [c for c in candidates if (c.get("kind"), c.get("claim")) not in existing]
-    else:
-        new_learnings = append_learnings(candidates, DEFAULT_LEARNINGS_PATH)
-
-    return {
-        "date": today,
-        "dry": dry,
-        "reconciled": newly,
-        "unassigned_settlements": unassigned_settlements(reconciled, settlements),
-        "settled_total": sum(1 for r in reconciled if r.get("outcome")),
-        "calibration": calibration,
-        "edges": edges,
-        "candidates": candidates,
-        "new_learnings": new_learnings,
-    }
+    return review_learnings(raw, today, dry=dry)
 
 
 @mcp.tool(annotations=_READ_ONLY)
