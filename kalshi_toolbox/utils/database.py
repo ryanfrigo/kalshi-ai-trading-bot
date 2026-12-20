@@ -16,6 +16,7 @@ from kalshi_toolbox.utils.exit_receipts import (
     ExitIntent, ExitReceipt, UNRESOLVED_EXIT_POSITION, contracts, validate_delta,
 )
 from kalshi_toolbox.utils.exit_fills import SaleFill, check_fills, persist_fills
+from kalshi_toolbox.utils.order_evidence import identifier
 
 
 @dataclass
@@ -1149,8 +1150,6 @@ class DatabaseManager(TradingLoggerMixin):
 
     async def record_entry_preview(self, position: Position) -> bool:
         """Keep one fresh proposal per market without claiming a position."""
-        from kalshi_toolbox.utils.order_evidence import identifier
-
         if (
             position.live is not False or position.status != "open"
             or any(field is not None for field in (
@@ -1204,6 +1203,9 @@ class DatabaseManager(TradingLoggerMixin):
                            *, expected: Optional[Position] = None,
                            limit_cents: Optional[int] = None) -> bool:
         """Acknowledge only after commit. Changed evidence leaves a pending hold."""
+        identifier(client_order_id)
+        if type(position_id) is not int or position_id <= 0 or type(receipt) is not EntryReceipt:
+            raise ValueError("Invalid entry claim or receipt")
         if expected is None:
             if receipt.state in ("partial", "filled") or limit_cents is not None:
                 raise ValueError("A fill needs the original entry proposal and limit")
@@ -1213,6 +1215,17 @@ class DatabaseManager(TradingLoggerMixin):
         terms = ((expected.market_id, expected.side, expected.quantity)
                  if expected is not None else (None, None, None))
         async with aiosqlite.connect(self.db_path) as db:
+            # Read the durable request under the writer lock. Even a nonfill
+            # without a position snapshot can release the shared hold.
+            await db.execute("BEGIN IMMEDIATE")
+            cursor = await db.execute("""
+                SELECT requested_count, limit_cents FROM entry_receipts
+                WHERE position_id = ? AND client_order_id = ? AND state = 'pending'
+            """, (position_id, client_order_id))
+            saved = await cursor.fetchone()
+            if saved is None:
+                raise RuntimeError("Entry receipt is missing or has already changed")
+            receipt.check(*saved)
             cursor = await db.execute("""
                 UPDATE entry_receipts
                 SET state = ?, order_id = ?, fill_count = ?, average_price = ?,

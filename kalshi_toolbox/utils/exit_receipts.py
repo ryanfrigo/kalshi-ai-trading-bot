@@ -8,7 +8,7 @@ from decimal import Decimal
 
 from kalshi_toolbox.utils.balances import exact_amounts, fixed_count
 from kalshi_toolbox.utils.direct_receipts import verify_acknowledgement
-from kalshi_toolbox.utils.order_evidence import identifier
+from kalshi_toolbox.utils.order_evidence import identifier, order_path_id
 
 PENDING_EXIT_PREFIX = "coid:"
 
@@ -204,8 +204,8 @@ def validate_delta(
     if receipt.state == "rejected":
         if saved["state"] != "pending" or receipt != ExitReceipt.rejected():
             raise ValueError("cannot reject a submitted order")
-    elif identifier(receipt.order_id).startswith(PENDING_EXIT_PREFIX):
-        raise ValueError("invalid order id")
+    else:
+        order_path_id(receipt.order_id)
     delta = receipt.filled - prior
     proceeds = receipt.proceeds - gross
     if (

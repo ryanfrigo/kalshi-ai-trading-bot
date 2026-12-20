@@ -11,15 +11,15 @@ from typing import Callable
 
 from kalshi_toolbox.agent.order_links import OrderReferences
 from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_count
+from kalshi_toolbox.utils.entry_receipts import EntryReceipt
 from kalshi_toolbox.utils.exit_fills import FILL_ROWS, SaleFill, check_fills, verify_saved_fills
 from kalshi_toolbox.utils.exit_receipts import (
     ExitReceipt,
-    PENDING_EXIT_PREFIX,
     UNRESOLVED_EXIT_POSITION,
     contracts,
     stored_total,
 )
-from kalshi_toolbox.utils.order_evidence import identifier
+from kalshi_toolbox.utils.order_evidence import identifier, order_path_id
 from kalshi_toolbox.utils.sqlite_snapshot import read_snapshot
 
 DEFAULT_DATABASE = Path("trading_system.db")
@@ -52,36 +52,16 @@ REASONS = {
 _INVALID = (KeyError, IndexError, OSError, TypeError, ValueError, ArithmeticError, sqlite3.Error)
 
 
-@exact_amounts()
 def _entry_complete(row: sqlite3.Row) -> bool:
     identifier(row["client_order_id"])
     identifier(row["market_id"])
-    requested, limit = row["requested_count"], row["limit_cents"]
-    if (
-        row["side"] not in ("YES", "NO")
-        or type(requested) is not int
-        or requested <= 0
-        or type(limit) is not int
-        or not 1 <= limit <= 99
-    ):
+    if row["side"] not in ("YES", "NO"):
         return False
-    state = row["state"]
-    count, price, fee = row["fill_count"], row["average_price"], row["average_fee"]
-    if state == "rejected":
-        return all(value is None for value in (row["order_id"], count, price, fee))
-    if identifier(row["order_id"]).startswith(PENDING_EXIT_PREFIX):
-        return False
-    if state == "unfilled":
-        return fixed_count(count) == 0 and price is None and fee is None
-    if state not in ("filled", "partial"):
-        return False
-    filled = fixed_count(count)
-    fixed_amount(fee)
-    return (
-        0 < filled <= requested
-        and (filled == requested) == (state == "filled")
-        and 0 < fixed_amount(price) * 100 <= limit
+    receipt = EntryReceipt(
+        row["state"], row["order_id"], row["fill_count"], row["average_price"], row["average_fee"]
     )
+    receipt.check(row["requested_count"], row["limit_cents"])
+    return receipt.state != "review"
 
 
 def _unique_requests(db: sqlite3.Connection, *, sales: bool) -> bool:
@@ -223,8 +203,8 @@ def _exit_issue(db: sqlite3.Connection, row: dict) -> str | None:
             and row["fees"] is None
         )
         return None if clean else "exit_record"
-    oid = identifier(row["order_id"])
-    if oid.startswith(PENDING_EXIT_PREFIX) or row["ioc"] not in (0, 1):
+    oid = order_path_id(row["order_id"])
+    if row["ioc"] not in (0, 1):
         return "exit_record"
     if not filled:
         clean = not fills and not proceeds and row["fees"] is None
