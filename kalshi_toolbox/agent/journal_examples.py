@@ -1,4 +1,4 @@
-"""Four fictional copies for the local checker. No account client or runtime files."""
+"""Fictional copies for the local checker. No account client or runtime files."""
 
 import json
 import os
@@ -10,12 +10,14 @@ from kalshi_toolbox.agent.order_terms import apply_terminal
 from kalshi_toolbox.agent.request_index import entry, index_path
 
 EXAMPLES = ("timeout", "accepted", "partial", "lost")
+RESTORES = ("rollback", "restored")
 
 
-def _write(path: Path, record: dict) -> None:
+def _write(path: Path, *records: dict) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as out:
-        out.write(json.dumps(record) + "\n")
+        for record in records:
+            out.write(json.dumps(record) + "\n")
 
 
 @contextmanager
@@ -63,3 +65,27 @@ def example(name: str):
         if name != "lost":
             _write(path, row)
         yield path
+
+
+@contextmanager
+def restore_example(name: str):
+    """The short restore has a valid matching index but lacks the last order."""
+    if name not in RESTORES:
+        raise ValueError("Unknown restore example")
+    with example("partial") as path:
+        first = json.loads(path.read_bytes())
+        ids = dict(order_id="second-order", client_order_id="second-request")
+        second = dict(
+            first,
+            ts="2025-01-02T12:00:00+00:00",
+            terminal_receipt=dict(first["terminal_receipt"], **ids),
+            **ids,
+        )
+        reference = path.with_name("reference.jsonl")
+        copy = path.with_name("restore.jsonl")
+        original = [first, second]
+        restored = original[:1] if name == "rollback" else original
+        for target, rows in ((reference, original), (copy, restored)):
+            _write(target, *rows)
+            _write(index_path(target), *(entry(row) for row in rows))
+        yield reference, copy
