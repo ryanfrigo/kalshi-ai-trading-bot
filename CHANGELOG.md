@@ -31,6 +31,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- [Portfolio pagination](docs/STRATEGY_REVIEW.md#portfolio-page-completeness) requires an explicit final cursor. Incomplete pages block guarded entries, reductions and request recovery. Custom adapters must preserve the actual cursor.
 - The SQLite tracker now waits for open requests across the whole ledger. Unresolved entries and exits can prevent other sales. All four claim and receipt methods must confirm commits with `True`. [Upgrade notes](docs/EXIT_RECEIPTS.md).
 - In the example bot, an uncertain exchange write or unconfirmed receipt stops other tasks from submitting or canceling orders. A history lookup remains available. An order ID alone cannot restore the current run.
 - The [preview installer](docs/INSTALL.md) checks a separate copy of the download and reuses a verified environment. Pressing Enter skips account setup and installing uv. Git worktrees must be updated with Git.

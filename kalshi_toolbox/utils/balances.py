@@ -145,7 +145,7 @@ async def checked_portfolio_cents(client) -> tuple[int, int]:
         if not isinstance(page, dict) or not isinstance(page.get("market_positions"), list):
             raise ValueError("invalid positions")
         # Some responses contain market rows only.
-        return {"event_positions": page.get("event_positions", []), "cursor": page.get("cursor")}
+        return {**page, "event_positions": page.get("event_positions", [])}
 
     for row in await fetch_all_pages(events, "event_positions"):
         fixed_amount(row["event_exposure_dollars"])

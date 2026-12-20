@@ -304,6 +304,12 @@ The account check does not reconstruct fills, verify the full cash ledger or enf
 
 The separate `brief` command exposes private data and can persist governor state. It pages through positions and resting orders, preserves fractional holdings and reports failed reads. Balance fields are null after an incomplete balance read. Treat all totals as incomplete when `read_errors` is nonempty. The agent’s whole-contract close helper rounds holdings down and can leave a fractional remainder. Verify residuals and actual fills directly.
 
+### Portfolio page completeness
+
+Adapters for paged positions, orders, fills and settlements must preserve the [response cursor](https://docs.kalshi.com/getting_started/pagination). An empty string marks the final page. Pass the next cursor unchanged even when the current page contains no rows. Missing, null, repeated or whitespace-containing cursors, and pages with an error field, require review. A match on an earlier page cannot establish that an order ID is unique. Reads limited to a recent window still cannot establish full account coverage.
+
+Guarded purchases and single-position reductions can now stop on previously accepted replies. Update [custom adapters and fixtures](../CONTRIBUTING.md#simulating-portfolio-pages) to preserve the marker returned by the source. Never fill in a missing cursor on a real reply. Reconcile incomplete reads before acting.
+
 ### Interrupted daily orders
 
 The daily example writes a private `intent` to `daily_orders.jsonl` in the governor runtime before calling the client. It saves the request ID, ticker, contract count and NO limit in cents. A confirmed refusal adds a `rejected` record. A usable exchange ID and initial fill count produce an `acknowledged` record. Acknowledgement alone does not establish final execution. The dry run does not write this file.

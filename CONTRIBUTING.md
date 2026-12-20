@@ -30,6 +30,19 @@ Try the [fictional account exercise](docs/INVESTIGATION.md#contributor-exercise)
 
 The [tour](docs/TOUR.md#updating-the-exercises) bundles three fictional exercises. If you change any of them, regenerate the handout and include it with your patch. Never use a real account as a fixture.
 
+### Simulating portfolio pages
+
+Include a `cursor` in every fake response. An empty page can still lead to an order or position. Use an opaque string for the next page and an empty string on the last one. The [pagination guide](https://docs.kalshi.com/getting_started/pagination) explains the exchange convention.
+
+```python
+client.get_orders.side_effect = [
+    {"orders": [], "cursor": "opaque-next"},
+    {"orders": [fictional_order], "cursor": ""},
+]
+```
+
+For incomplete replies, assert that guards block submission and that unresolved requests stay under review. See [the fake-client tests](tests/test_portfolio_pagination.py).
+
 ## Rules for a pull request
 
 1. One change per pull request. Keep the diff small.

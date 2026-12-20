@@ -12,6 +12,7 @@ from kalshi_toolbox.agent.settlement_math import settlement_cash
 from kalshi_toolbox.risk.risk_governor import runtime_file
 from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_count
 from kalshi_toolbox.utils.order_evidence import identifier, require_primary
+from kalshi_toolbox.utils.pagination import PaginationError, portfolio_cursor
 from kalshi_toolbox.utils.records import RecordError, append_locked, read_records, same_records, writer_lock
 
 DEFAULT_SETTLEMENTS_PATH = "data/runtime/settlements.jsonl"
@@ -183,10 +184,13 @@ async def fetch_settlements(kalshi_client, limit: int = 200) -> List[Dict[str, A
             "GET", "/trade-api/v2/portfolio/settlements", params=params)
         if not isinstance(resp, dict) or not isinstance(resp.get("settlements"), list):
             raise RecordError("Malformed settlements page")
-        out.extend(unseen_settlements(out, resp["settlements"]))
-        cursor = resp.get("cursor")
-        if not isinstance(cursor, str) or (cursor and not cursor.strip()) or cursor in seen:
+        try:
+            cursor = portfolio_cursor(resp)
+        except PaginationError:
+            raise RecordError("Invalid settlements page or cursor") from None
+        if cursor in seen:
             raise RecordError("Invalid or repeated settlements cursor")
+        out.extend(unseen_settlements(out, resp["settlements"]))
         if cursor == "" or len(out) >= limit:
             return out[:limit]
         seen.add(cursor)
