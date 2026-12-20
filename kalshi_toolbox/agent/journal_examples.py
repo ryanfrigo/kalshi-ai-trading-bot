@@ -11,6 +11,7 @@ from kalshi_toolbox.agent.request_index import entry, index_path
 
 EXAMPLES = ("timeout", "accepted", "partial", "lost")
 RESTORES = ("rollback", "restored")
+OVERLAPS = ("duplicate", "shared", "separate")
 
 
 def _write(path: Path, *records: dict) -> None:
@@ -67,6 +68,16 @@ def example(name: str):
         yield path
 
 
+def _second(first: dict, ticker: str) -> dict:
+    ids = dict(order_id="second-order", client_order_id="second-request", ticker=ticker)
+    return dict(
+        first,
+        ts="2025-01-02T12:00:00+00:00",
+        terminal_receipt=dict(first["terminal_receipt"], **ids),
+        **ids,
+    )
+
+
 @contextmanager
 def restore_example(name: str):
     """The short restore has a valid matching index but lacks the last order."""
@@ -74,13 +85,7 @@ def restore_example(name: str):
         raise ValueError("Unknown restore example")
     with example("partial") as path:
         first = json.loads(path.read_bytes())
-        ids = dict(order_id="second-order", client_order_id="second-request")
-        second = dict(
-            first,
-            ts="2025-01-02T12:00:00+00:00",
-            terminal_receipt=dict(first["terminal_receipt"], **ids),
-            **ids,
-        )
+        second = _second(first, first["ticker"])
         reference = path.with_name("reference.jsonl")
         copy = path.with_name("restore.jsonl")
         original = [first, second]
@@ -89,3 +94,19 @@ def restore_example(name: str):
             _write(target, *rows)
             _write(index_path(target), *(entry(row) for row in rows))
         yield reference, copy
+
+
+@contextmanager
+def overlap_example(name: str):
+    """Two separate fictional copies with a shared ID, a common market or neither."""
+    if name not in OVERLAPS:
+        raise ValueError("Unknown overlap example")
+    with example("partial") as path:
+        first = json.loads(path.read_bytes())
+        second = first
+        if name != "duplicate":
+            second = _second(first, first["ticker"] if name == "shared" else "OTHER")
+        other = path.with_name("other.jsonl")
+        _write(other, second)
+        _write(index_path(other), entry(second))
+        yield path, other
