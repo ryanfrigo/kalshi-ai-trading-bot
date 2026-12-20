@@ -8,6 +8,7 @@ import re
 from contextlib import contextmanager
 from decimal import Context, Decimal, Inexact, localcontext
 
+from kalshi_toolbox.utils.account_scope import require_primary
 from kalshi_toolbox.utils.pagination import fetch_all_pages, successful_read
 
 _DOLLARS = re.compile(r"[0-9]{1,17}(?:\.[0-9]{1,6})?")
@@ -82,12 +83,11 @@ def validate_balance_reply(response: object) -> None:
     """
     if not isinstance(response, dict):
         raise ValueError("invalid balance response")
+    # Only the top-level fields describe the requested scope. The optional
+    # balance_breakdown covers all subaccounts, even on a scoped request.
+    require_primary(response)
     updated = response.get("updated_ts", 0)
-    if (
-        not successful_read(response)
-        or type(updated) is not int
-        or not 0 <= updated < 2**63
-    ):
+    if not successful_read(response) or type(updated) is not int or not 0 <= updated < 2**63:
         raise ValueError("invalid balance response")
 
 

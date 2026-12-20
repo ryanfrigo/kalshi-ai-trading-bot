@@ -23,6 +23,13 @@ BAD = [
     {"updated_ts": -1},
     {"updated_ts": True},
     {"updated_ts": 2**63},
+    {"subaccount": 0, "subaccount_number": 1},
+    {"subaccount": 3, "subaccount_number": 0},
+    *[
+        {key: value}
+        for key in ("subaccount", "subaccount_number", "exchange_index")
+        for value in (None, False, 0.0, "0", 1, -1, SAMPLE)
+    ],
 ]
 
 
@@ -90,3 +97,19 @@ async def test_successful_adapter_keeps_unknown_metadata_and_never_changes_the_s
     assert await KalshiClient.get_balance(client) == {**reply, "balance": 113}
     assert "balance" not in reply
     assert balance_cents(reply) == (113, 3)
+
+
+def test_explicit_primary_scope_keeps_the_reported_cash_and_mark():
+    # The breakdown aggregates other subaccounts and cannot replace the requested balance.
+    response = {
+        "balance": 1402,
+        "portfolio_value_dollars": "8.050001",
+        "subaccount": 0,
+        "subaccount_number": 0,
+        "exchange_index": 0,
+        "balance_breakdown": [
+            {"exchange_index": 0, "balance": "317.00"},
+            {"exchange_index": 1, "balance": "444.00"},
+        ],
+    }
+    assert balance_cents(response) == (1402, 805)

@@ -5,6 +5,10 @@ import re
 from contextlib import aclosing
 from decimal import Decimal
 
+from kalshi_toolbox.utils.account_scope import (
+    require_primary as require_primary,
+    require_primary_subaccount as require_primary_subaccount,
+)
 from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_count, signed_count
 from kalshi_toolbox.utils.pagination import iter_pages
 
@@ -48,22 +52,6 @@ def direction(row: dict) -> str:
     if outcome not in ("yes", "no") or ("book_side" in row and book != outcome):
         raise ValueError("invalid direction")
     return outcome
-
-
-def require_primary_subaccount(row: dict) -> None:
-    """The account report compares exchange partitions independently."""
-    for key in ("subaccount_number", "subaccount"):
-        value = row.get(key, 0)
-        if type(value) is not int or value != 0:
-            raise ValueError("primary account only")
-
-
-def require_primary(row: dict) -> None:
-    """The default order client cannot certify another exchange partition."""
-    require_primary_subaccount(row)
-    exchange = row.get("exchange_index", 0)
-    if type(exchange) is not int or exchange != 0:
-        raise ValueError("unexpected exchange")
 
 
 def position_size(row: dict, ticker: str) -> Decimal:
