@@ -1323,8 +1323,8 @@ def cmd_close_all(args: argparse.Namespace) -> None:
     Each position gets a limit sell at the current best bid for its side
     — marketable, but no guaranteed fill if the book is thin.
 
-    Exits 1 if the positions can't be read, or any position wasn't sold: a
-    stop that silently left something open is worse than one that says so.
+    Exits 1 on unreadable inventory, rejected orders or unconfirmed IOC fills.
+    An accepted resting order does not prove the account is flat.
     """
     import uuid
 
@@ -1339,6 +1339,7 @@ def cmd_close_all(args: argparse.Namespace) -> None:
     print()
     print("  WARNING: this places sell orders at the current best bid.")
     print("  You may realize a loss on positions trading below entry.")
+    print("  Includes manual positions and other bots. Check ownership before using this.")
     print("  Stop the bot first (Ctrl-C) before running this command.")
     print()
 
@@ -1353,8 +1354,12 @@ def cmd_close_all(args: argparse.Namespace) -> None:
         from kalshi_toolbox.clients.kalshi_client import KalshiClient
         from kalshi_toolbox.jobs.execute import _order_outcome, _sellable_contracts
         from kalshi_toolbox.strategies.safe_compounder import _fetch_all_pages
+        from kalshi_toolbox.utils.order_receipts import check_resting_page, exit_acknowledgment
         client = KalshiClient()
         rows: list = []
+
+        async def resting_page(**kw) -> dict:
+            return check_resting_page(await client.get_orders(**kw))
 
         async def positions_page(**kw) -> dict:
             # A null list can't be told from a bad reply: never report "no positions" on one.
@@ -1454,25 +1459,25 @@ def cmd_close_all(args: argparse.Namespace) -> None:
 
                 try:
                     resp = await client.place_order(**order_params)
-                    if resp and "order" in resp:
-                        print(
-                            f"  ✅ {ticker}: sell {quantity} {side.upper()} "
-                            f"@ {best_bid_cents}¢ — order_id={resp['order'].get('order_id', '?')}"
-                        )
-                        placed += 1
-                    else:
-                        print(f"  ❌ {ticker}: unexpected response {resp}")
-                        failed += 1
-                except Exception as exc:
-                    print(f"  ❌ {ticker}: order failed — {exc}")
+                except Exception:
+                    print(f"  ❌ {ticker}: sell unconfirmed. Check order status before retrying.")
                     failed += 1
+                    continue
+                try:
+                    label = exit_acknowledgment(resp, order_params)
+                except ValueError as exc:
+                    print(f"  ❌ {ticker}: {exc}. Reconcile fills before retrying.")
+                    failed += 1
+                    continue
+                print(f"  ✅ {ticker}: {label} for {quantity} {side.upper()} @ {best_bid_cents}¢")
+                placed += 1
 
             print()
             # A resting order on the held side can fill after the sell and rebuild the
             # position. close-all cancels nothing, so it only names them.
             sides = {t: "yes" if c > 0 else "no" for t, c in market_positions}
             try:
-                resting = await _fetch_all_pages(client.get_orders, "orders", status="resting")
+                resting = await _fetch_all_pages(resting_page, "orders", status="resting")
                 on_held = [o for o in resting if isinstance(o, dict) and o.get("ticker") in sides]
                 add_back = sorted({o["ticker"] for o in on_held
                                    if _order_outcome(o) == sides[o["ticker"]]})
@@ -1483,9 +1488,9 @@ def cmd_close_all(args: argparse.Namespace) -> None:
                 if unread:
                     print(f"  ❌ Resting orders it can't read on: {', '.join(unread)}.")
                     failed += 1
-            except Exception as exc:
+            except Exception:
                 # An unverified stop isn't a verified one: this exits 1 too.
-                print(f"  ❌ Couldn't check for resting orders that add back — {exc}")
+                print("  ❌ Couldn't check for resting orders. Review outstanding exposure.")
                 failed += 1
 
             print(f"  {'Placed' if live_mode else 'Would place'}: {placed} | Failed: {failed}")

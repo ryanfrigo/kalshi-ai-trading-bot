@@ -435,3 +435,72 @@ def test_dry_run_exits_1_when_a_live_run_would_leave_something_open(run):
     Fake.default_book = {}
     code, out = run(_rows(("A", "2.00")), live=False)
     assert code == 1 and Fake.placed == [] and "Would place: 0 | Failed: 1" in out
+
+
+@pytest.mark.parametrize("fields", [
+    {"fill_count": "0.00"}, {"fill_count_fp": "0.25"}, {"fill_count": 1},
+    {"fill_count": "1.74"}, {"fill_count": "1.751"}, {"fill_count": "2.00"},
+    {"fill_count": "-1.75"}, {"fill_count": True}, {"fill_count": "NaN"}, {},
+    {"fill_count_fp": "1.75", "fill_count": "0.00"},
+    {"fill_count": "1.75", "remaining_count": "0.10"},
+    {"fill_count": "1.75", "remaining_count_fp": None},
+    {"fill_count": "1.75", "ticker": "OTHER"},
+    {"fill_count": "1.75", "client_order_id": "wrong-request"},
+])
+def test_ioc_exit_requires_receipt_for_exactly_the_requested_quantity(run, fields):
+    Fake.place_reply = {"order": {"order_id": "o", **fields}, "reduce_only_ioc": True}
+    code, out = run(_rows(("A", "1.75")))
+    assert code == 1 and len(Fake.placed) == 1
+    assert "Placed: 0 | Failed: 1" in out and "IOC" in out
+
+
+@pytest.mark.parametrize("fields", [
+    {"fill_count": "1.75"}, {"fill_count_fp": 1.75, "remaining_count_fp": "0.00"},
+    {"fill_count_fp": "1.75", "fill_count": "1.75", "remaining_count": 0},
+])
+def test_ioc_complete_fill_accepts_fractional_quantities(run, fields):
+    Fake.place_reply = {"order": {"order_id": "o", **fields}, "reduce_only_ioc": True}
+    code, out = run(_rows(("A", "-1.75")))
+    assert code == 0 and len(Fake.placed) == 1
+    assert "Placed: 1 | Failed: 0" in out and "IOC" in out
+
+
+@pytest.mark.parametrize("reply", [
+    {"order": {}}, {"order": None}, {"order": {"order_id": ""}},
+    {"order": {"order_id": False}}, {"order": {"order_id": "o", "ticker": "OTHER"}},
+    {"order": {"order_id": "o"}, "error": "omit-this"},
+    {"order": {"order_id": "o", "status": "rejected"}},
+    {"order": {"order_id": "o", "fill_count": "0.49", "time_in_force": "immediate_or_cancel"}},
+    {"order": {"order_id": "o"}, "reduce_only_ioc": "false"},
+])
+def test_ambiguous_order_acknowledgment_is_not_a_success_and_never_retries(run, reply):
+    Fake.place_reply = reply
+    code, out = run(_rows(("A", "1.00")))
+    assert code == 1 and len(Fake.placed) == 1
+    assert "Placed: 0 | Failed: 1" in out and "omit-this" not in out
+
+
+@pytest.mark.parametrize("reply", [
+    {"orders": None}, {"orders": False}, {"orders": {}}, {"orders": ""},
+    {"orders": [], "cursor": False}, {"orders": [], "error": "omit-this"},
+    {"orders": [None]}, {"orders": [{"ticker": " "}]},
+])
+def test_invalid_resting_page_fails_even_after_a_sell_was_accepted(run, reply):
+    Fake.all_resting = reply
+    code, out = run(_rows(("A", "1.00")))
+    assert code == 1 and len(Fake.placed) == 1
+    assert "Placed: 1 | Failed: 1" in out and "omit-this" not in out
+
+
+def test_later_null_resting_page_is_not_the_end_of_verified_orders(run, monkeypatch):
+    original = Fake.get_orders
+
+    async def pages(self, ticker=None, cursor=None, **kw):
+        if ticker is not None:
+            return await original(self, ticker=ticker, cursor=cursor, **kw)
+        return {"orders": None} if cursor == "p" else {"orders": [], "cursor": "p"}
+
+    monkeypatch.setattr(Fake, "get_orders", pages)
+    code, out = run(_rows(("A", "1.00")), live=False)
+    assert code == 1 and Fake.placed == []
+    assert "Would place: 1 | Failed: 1" in out
