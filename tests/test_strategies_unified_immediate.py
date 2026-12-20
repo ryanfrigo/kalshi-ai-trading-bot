@@ -932,40 +932,6 @@ def test_mm_unified_small_account_places_nothing(db):
     assert res["orders_placed"] == 0
 
 
-# ------------------------------------------------- jobs.trade fallback path
-
-@pytest.mark.xfail(strict=True, reason=(
-    "OWNER DECISION: activates the legacy fallback. "
-    "_fallback_legacy_trading calls execute_position(position, kalshi_client, "
-    "db_manager) but the signature is (position, live_mode, db_manager, "
-    "kalshi_client). The call raises TypeError on every market, is swallowed by "
-    "the per-market except, and the fallback silently never trades. (A signature "
-    "with a default for kalshi_client would instead treat the client object as "
-    "live_mode=True, i.e. a truthy 'live' flag.)"))
-def test_fallback_legacy_trading_calls_execute_position_correctly():
-    from kalshi_toolbox.jobs import trade
-    from kalshi_toolbox.jobs.execute import execute_position as real
-
-    pos = Position(market_id="M", side="YES", entry_price=0.4, quantity=3,
-                   timestamp=datetime.now())
-    dbm = MagicMock()
-    dbm.get_eligible_markets = AsyncMock(return_value=[SimpleNamespace(market_id="M")])
-    with patch.object(trade, "DatabaseManager", return_value=dbm), \
-            patch.object(trade, "KalshiClient", return_value=MagicMock()), \
-            patch.object(trade, "XAIClient", return_value=MagicMock()), \
-            patch.object(trade, "make_decision_for_market", AsyncMock(return_value=pos)), \
-            patch.object(trade, "execute_position",
-                         create_autospec_async(real)):
-        res = run(trade._fallback_legacy_trading())
-    assert res.total_positions == 1
-
-
-def create_autospec_async(fn):
-    from unittest.mock import create_autospec
-    m = create_autospec(fn, return_value=True)
-    return m
-
-
 def test_mm_simulated_orders_report_only_hypothetical_notional():
     mm = _mm()
     opp = _opportunity(mm)

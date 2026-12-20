@@ -44,6 +44,8 @@ An old row without a label can have ambiguous provenance. Keep automatic trading
 
 ## Resolving uncertainty
 
+The scheduled job initializes its database and checks its original mode before opening clients. It runs the selected strategy once. A job exception ends that attempt and releases the clients. The compatibility entry point uses the same job. There is no second strategy run on failure. A scheduler can still start a later cycle, so stop workers when evidence is missing.
+
 A pending or review receipt prevents another directional buy against that database. A fresh scan, an empty inventory snapshot or a restarted process cannot establish whether an earlier request was filled. An order ID alone also leaves the request unresolved.
 
 1. Stop workers using the directory. Keep all evidence local. Do not submit another order to test the connection.
