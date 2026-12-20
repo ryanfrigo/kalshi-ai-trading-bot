@@ -7,9 +7,14 @@ import pytest
 from kalshi_toolbox.strategies.portfolio.immediate import _evaluate_immediate_trade
 from kalshi_toolbox.strategies.portfolio.models import DirectionalActivity
 from kalshi_toolbox.strategies.unified_trading_system import TradingSystemConfig, UnifiedAdvancedTradingSystem
+from tests import test_strategies_unified_immediate as immediate
 from tests.test_strategies_unified_immediate import (
-    Captured, FakeKalshi, alloc, db, legacy_market, make_opp, make_system, run, sane_settings,  # noqa: F401
+    Captured, FakeKalshi, alloc, legacy_market, make_opp, make_system, run,
 )
+
+# Share only the isolated account and settings fixtures with the immediate entry tests.
+db = immediate.db
+sane_settings = immediate.sane_settings
 
 
 @pytest.mark.parametrize("cap", [0, -1, True, float("inf"), float("nan"), 0.01, "1000"])
