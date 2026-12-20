@@ -1262,14 +1262,12 @@ async def test_read_only_tools_send_only_gets_and_never_touch_the_order_path(ex,
     assert ex.gets_only() and ex.posts == [], [r for r in ex.log if r[0] != "GET"]
     assert out["brief"]["positions"][0]["ticker"] == "T-A"
     assert out["history"]["total_trades"] == 1
-    # Local files those tools write (none is the account, none is an order):
-    # brief/trade's governor check persists its baseline, and scores creates the
-    # category-score tables in ./trading_system.db. settle appends to the
-    # settlements log only when there are new settlements (none here).
+    # A brief has no authority to create a baseline or lock. Only the
+    # score tables change here. There are no new settlements to record.
+    assert out["brief"]["governor"]["preview"]
     changed = {k for k in after if before.get(k) != after[k]}
-    lock = "data/runtime/risk_governor_state.json.lock"
-    assert changed == {"data/runtime/risk_governor_state.json", lock, "trading_system.db"}, changed
-    assert after[lock] == b""
+    assert changed == {"trading_system.db"}, changed
+    assert before.keys() <= after.keys()
 
 
 async def test_learnings_default_dry_writes_no_journal_or_learnings(ex, tmp_path):

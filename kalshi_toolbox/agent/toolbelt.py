@@ -272,10 +272,18 @@ async def account_brief(kalshi_client, governor=None) -> Dict[str, Any]:
     """Structured situational awareness: governor verdict, equity, positions,
     resting orders. Read-only. ``read_errors`` names reads this noticed failed, came back
     malformed or were cut short. It holds tickers, so don't publish it as is. An empty
-    list isn't proof of completeness: it only means none of these checks tripped."""
+    list isn't proof of completeness: it only means none of these checks tripped.
+
+    The built-in governor provides an in-memory preview. It never initializes a
+    baseline here. Third-party check adapters must provide their own read-only
+    implementation. Account values and identifiers in this result stay private.
+    """
+    from kalshi_toolbox.risk.preview import Preview, governor_preview
     from kalshi_toolbox.risk.risk_governor import RiskGovernor
 
-    gov = governor or RiskGovernor(kalshi_client=kalshi_client)
+    gov = governor if governor is not None else RiskGovernor()
+    builtin = isinstance(gov, RiskGovernor)
+    before = Preview.capture(gov) if builtin else None
 
     read_errors = []
     try:
@@ -283,9 +291,6 @@ async def account_brief(kalshi_client, governor=None) -> Dict[str, Any]:
     except Exception:
         cash = pv = 0
         read_errors.append("balance")
-    # The governor interprets zero as unavailable and preserves its baseline.
-    # Retain null in the human-facing result when the balance read failed.
-    decision = await gov.check(current_equity_cents=cash + pv)
 
     async def position_page(**params):
         response = await kalshi_client.get_positions(**params)
@@ -371,8 +376,17 @@ async def account_brief(kalshi_client, governor=None) -> Dict[str, Any]:
     except Exception:
         read_errors.append("resting_orders")
 
+    if builtin:
+        current = None if "balance" in read_errors else cash + pv
+        summary = governor_preview(gov, before, current)
+        if current is not None and summary["daily_pnl_cents"] is None:
+            read_errors.append("governor")
+    else:
+        # Preserve the public injection point for custom check adapters.
+        summary = (await gov.check(current_equity_cents=cash + pv)).to_dict()
+
     return {
-        "governor": decision.to_dict(),
+        "governor": summary,
         "cash": cash / 100.0 if "balance" not in read_errors else None,
         "portfolio": pv / 100.0 if "balance" not in read_errors else None,
         "equity": (cash + pv) / 100.0 if "balance" not in read_errors else None,

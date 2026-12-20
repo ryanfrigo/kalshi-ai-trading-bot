@@ -59,11 +59,17 @@ async def _with_client(fn):
 
 @mcp.tool(annotations=_READ_ONLY)
 async def brief() -> Dict[str, Any]:
-    """Structured situational awareness: governor verdict, equity, positions,
-    resting orders. Read-only; places no order. Mirrors ``cli.py brief``."""
+    """Private account values, orders and a read-only governor preview.
+
+    No order or baseline write. A missing or stale baseline requires review.
+    Keep these figures and identifiers private. Mirrors ``cli.py brief``.
+    """
     from kalshi_toolbox.agent.toolbelt import account_brief
 
-    return await _with_client(lambda c: account_brief(c))
+    try:
+        return await _with_client(lambda c: account_brief(c))
+    except Exception:
+        raise RuntimeError("Account preview unavailable. Verify local settings and connection.") from None
 
 
 @mcp.tool(annotations=_READ_ONLY)

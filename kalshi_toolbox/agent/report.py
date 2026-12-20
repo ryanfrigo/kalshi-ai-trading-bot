@@ -43,7 +43,11 @@ def _account_section(equity: Optional[Dict[str, Any]]) -> List[str]:
     errors = equity.get("read_errors") or []
     balance_read = "balance" not in errors
     # A corrupt state file leaves the governor no baselines to measure from.
-    state_ok = not any(r.startswith("STATE_CORRUPT") for r in gov.get("reasons") or [])
+    state_ok = (
+        not any(r.startswith("STATE_CORRUPT") for r in gov.get("reasons") or [])
+        and gov.get("drawdown_pct") is not None
+        and gov.get("daily_pnl_cents") is not None
+    )
     unavailable = "unavailable (read failed)"
     equity_cell = f"${float(equity.get('equity', 0)):,.2f}" if balance_read else unavailable
     cash_cell = f"${float(equity.get('cash', 0)):,.2f}" if balance_read else unavailable
@@ -86,6 +90,12 @@ def _account_section(equity: Optional[Dict[str, Any]]) -> List[str]:
                 f"| Day P&L | {_money(gov.get('daily_pnl_cents', 0) / 100)} |",
             ]
         lines.append(f"| Governor halted | {'YES' if gov.get('halted') else 'no'} |")
+    if gov.get("preview"):
+        lines += [
+            "",
+            "_The governor is a read-only preview. It cannot authorize orders, reset the day "
+            "or save a new peak. Missing or stale baselines require separate review._",
+        ]
     if rebase and balance_read:
         lines += [
             "",

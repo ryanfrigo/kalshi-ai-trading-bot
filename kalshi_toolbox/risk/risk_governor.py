@@ -48,11 +48,14 @@ def _env_runtime_dir() -> Optional[Path]:
     raw = os.environ.get(RUNTIME_DIR_ENV, "").strip()
     if not raw:
         return None
-    p = Path(raw).expanduser()
+    try:
+        p = Path(raw).expanduser()
+    except RuntimeError:
+        raise ValueError(f"{RUNTIME_DIR_ENV} must resolve to an absolute path") from None
     if not p.is_absolute():
         # A relative dir would resolve against the cwd: the halt flag would go
         # unseen and the state would reset. Fail closed instead.
-        raise ValueError(f"{RUNTIME_DIR_ENV} must be an absolute path, got {raw!r}")
+        raise ValueError(f"{RUNTIME_DIR_ENV} must be an absolute path")
     return p
 
 
