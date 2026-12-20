@@ -1249,6 +1249,36 @@ def statement(page, javascript):
 
 def forecast_lab(page, javascript):
     visit(page, "/tools/forecast-lab")
+    timing = page.locator("#timing")
+    expect(timing).to_contain_text("−$6.08")
+    expect(timing.locator("tbody tr:last-child")).to_contain_text("+$6.60+$0.52")
+    if javascript:
+        page.get_by_role("link", name="Test response time").press("Enter")
+        expect(timing.get_by_role("heading")).to_be_in_viewport()
+        delay = timing.get_by_role("slider", name="Response time")
+        delay.press("ArrowLeft")
+        expect(timing).to_contain_text("caught the first quote")
+        expect(timing.locator("strong[data-loss]")).to_have_text("$0.00")
+        delay.press("ArrowRight")
+        expect(timing).to_contain_text("−$6.08")
+        timing.get_by_role("slider", name="Cost per request").fill("14")
+        expect(timing.locator("tbody tr:last-child td:last-child")).to_have_text("$0.00")
+        timing.get_by_role("button", name="3,001 ms").press("Enter")
+        expect(timing).to_contain_text("Unscored")
+        expect(timing).to_contain_text("−$0.56")
+        delay.press("End")
+        expect(timing).to_contain_text("unanswered")
+        timing.locator("summary").press("Enter")
+        expect(timing.locator("pre")).to_contain_text("--requests ../timing.jsonl --compare-requests")
+        with page.expect_download() as result:
+            timing.get_by_role("button", name="Save timing.jsonl").press("Enter")
+        assert result.value.suggested_filename == "timing.jsonl"
+        log = [json.loads(row) for row in result.value.path().read_bytes().splitlines()]
+        assert len(log) == 4
+        assert all(r["cost_microusd"] == 140000 and r["available_at"] is None for r in log)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    else:
+        expect(timing.locator("input").first).to_be_hidden()
     sample = page.get_by_role("region", name="Compare forecast errors")
     weights = sample.get_by_role("radio")
     items = sample.locator("[aria-live=polite]")

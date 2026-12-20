@@ -36,6 +36,10 @@ Try this in five minutes
    separate checkout of the repository. Download Python runs the full
    48-market sample on Python 3.12 or newer with no packages required.
 
+Search for Response time to compare the same forecast across two quotes.
+Change 1,000 ms to 1,001 ms and check how many contracts can fill.
+Save the fictional requests to replay the same settings in Python.
+
 The two-bot replay is a separate exercise. Open Compare all 6 seeds and
 leave seed 2 out. Which bot now has the higher average? Select a result
 to replay it. Save comparison downloads a printable report.

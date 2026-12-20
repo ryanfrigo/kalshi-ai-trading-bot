@@ -165,7 +165,8 @@ export default function Workbench() {
           </button>}
         </div>
         <pre><code>python3 -SB -m kalshi_toolbox.paper --demo --rule ../paper-inputs/rule.json{pinned && " --compare ../paper-inputs/baseline.json"}{view === "stress" && " --holdout-pct 25"}</code></pre>
-        <p><a href={GITHUB_URL + "/blob/4dc97edddf130c0158ce72842a6c0614faf51ad4/docs/PAPER_STUDY.md"}
+        <p><a href="/tools/forecast-lab#timing">Test response time <Icon name="arrow" size={13}/></a></p>
+        <p><a href={GITHUB_URL + "/blob/7bb6178eeb468784fd164fe69785701cc3d2608d/docs/PAPER_STUDY.md"}
           target="_blank" rel="noopener noreferrer">Test your own books and forecasts <Icon name="northeast" size={13}/></a></p>
       </details>
     </div>

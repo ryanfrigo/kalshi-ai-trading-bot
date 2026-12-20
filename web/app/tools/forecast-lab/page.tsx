@@ -3,12 +3,13 @@ import PageHeader from "@/components/PageHeader";
 import { pageMetadata } from "@/lib/metadata";
 import { GITHUB_URL, PREVIEW } from "@/lib/quickstart";
 import Forecast from "./Forecast";
+import Timing from "./Timing";
 import ui from "./forecast.module.css";
 
 export const metadata = pageMetadata({
   canonical: "/tools/forecast-lab",
   title: "Forecast lab · Compare Brier scores by fill and event",
-  description: "Score a model against a 50¢ entry price in two fictional markets. See how repeated fills on one event can reverse the result.",
+  description: "Score a model by fill and by event. Change the delay of a forecast, inspect what could fill and replay the fictional requests in Python.",
 });
 
 export default function ForecastPage() {
@@ -27,11 +28,13 @@ export default function ForecastPage() {
           and profit separately.</p>
       </div>
       <div className={ui.links}>
+        <a href="#timing">Test response time <Icon name="down"/></a>
         <a href="/tools/win-rate-lab">Test a 90% win rate <Icon name="arrow"/></a>
         <a href="/guide/sample#evaluation">Check what AI costs <Icon name="arrow"/></a>
         <a href={GITHUB_URL + "/blob/" + PREVIEW + "/tests/test_strategy_review.py#L74-L81"}
           target="_blank" rel="noopener noreferrer">Original Python example <Icon name="northeast"/></a>
       </div>
     </section>
+    <Timing/>
   </main>;
 }

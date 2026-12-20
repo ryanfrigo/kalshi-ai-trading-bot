@@ -34,6 +34,8 @@ test("a question goes straight to the most useful page", () => {
     "MCP permissions": "/lab#access",
     "ai bill": "/guide/sample#bill",
     "model budget": "/guide/sample#budget",
+    "response time": "/tools/forecast-lab#timing",
+    "latency": "/tools/forecast-lab#timing",
     "per day": "/guide/sample#planner",
     "walkthrough": "/start.html",
     "paper trading": "/replay#replay",

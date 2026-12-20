@@ -11,6 +11,12 @@
 
 The [replay](https://kalshi-community.vercel.app/replay) runs a different two-bot exercise with a synthetic signal advantage. Some reference tools use the public preview revision in [lib/quickstart.ts](lib/quickstart.ts). Their setup commands include that revision. No performance example here is a live result.
 
+### Test a delayed forecast
+
+In [Response time](https://kalshi-community.vercel.app/tools/forecast-lab#timing), switch between 1,000 and 1,001 milliseconds. Each of four fictional events has two recorded quotes. The same 70% forecast gets the same score, but only four of 20 contracts fill in the later run. Set the request charge to 14¢ to find its break-even point. Try an unanswered call to see which costs remain.
+
+Expand **Replay these requests in Python** and save `timing.jsonl` beside your checkout. Run the displayed command from the repository root. The [request log test](tests/timing.test.mjs) checks both presets against the public fixtures and runs the download through [the Python replay](../docs/PAPER_STUDY.md#pay-once-per-forecast-request). Only the observed quotes are available in this example. The difference does not predict the effect of one millisecond in an actual market.
+
 ### Reproduce a reference example
 
 The preview revision has its own [installation guide](https://github.com/ryanfrigo/kalshi-ai-trading-bot/blob/cef358a552dbaa494969fabc64ad8f317efbe34b/docs/PREVIEW.md), [practice inputs](https://github.com/ryanfrigo/kalshi-ai-trading-bot/blob/cef358a552dbaa494969fabc64ad8f317efbe34b/docs/PRACTICE.md), [AI examples](https://github.com/ryanfrigo/kalshi-ai-trading-bot/blob/cef358a552dbaa494969fabc64ad8f317efbe34b/docs/AI_LAB.md) and [restart tests](https://github.com/ryanfrigo/kalshi-ai-trading-bot/blob/cef358a552dbaa494969fabc64ad8f317efbe34b/tests/test_journal_restart.py). The builder at the top of the site works with this repository's default branch.
