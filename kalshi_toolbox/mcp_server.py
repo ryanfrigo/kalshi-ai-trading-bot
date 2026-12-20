@@ -187,35 +187,20 @@ async def policy() -> Dict[str, Any]:
 
 @mcp.tool(annotations=_READ_ONLY)
 async def status() -> Dict[str, Any]:
-    """Portfolio balance, position value, and active event positions. Read-only.
-    Mirrors ``cli.py status`` as structured JSON."""
+    """Private balance, open market count and events with positive cost basis.
 
-    from kalshi_toolbox.utils.balances import balance_cents
-    from kalshi_toolbox.utils.pagination import fetch_all_pages
+    Read-only. Realized P&L is before fees. Zero event cost does not imply zero
+    holdings. Separate reads cannot establish ownership or trading readiness.
+    """
+    from kalshi_toolbox.agent.status import portfolio_status
 
-    async def _run(c):
-        cash_cents, pv_cents = balance_cents(await c.get_balance())
-        cash, pv = cash_cents / 100.0, pv_cents / 100.0
-        positions = await fetch_all_pages(c.get_positions, "event_positions")
-        active = [
-            {
-                "event": p.get("event_ticker"),
-                "exposure": float(p.get("event_exposure_dollars", "0") or 0),
-                "cost": float(p.get("total_cost_dollars", "0") or 0),
-                "realized_pnl": float(p.get("realized_pnl_dollars", "0") or 0),
-                "fees": float(p.get("fees_paid_dollars", "0") or 0),
-            }
-            for p in positions
-            if float(p.get("event_exposure_dollars", "0") or 0) > 0
-        ]
-        return {
-            "cash": round(cash, 2),
-            "portfolio": round(pv, 2),
-            "equity": round(cash + pv, 2),
-            "active_positions": active,
-        }
-
-    return await _with_client(_run)
+    message = "Portfolio status unavailable. Check the connection and account records privately."
+    try:
+        return await _with_client(portfolio_status)
+    except ConnectionError:
+        raise ConnectionError(message) from None
+    except Exception:
+        raise RuntimeError(message) from None
 
 
 @mcp.tool(annotations=_READ_ONLY)

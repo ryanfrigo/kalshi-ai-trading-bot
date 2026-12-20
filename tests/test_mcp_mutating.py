@@ -47,6 +47,7 @@ class Exchange:
         self.portfolio_value = 0
         self.markets = {"T-A": active_market("T-A")}
         self.positions = {}             # ticker -> position_fp string
+        self.event_positions = []
         self.resting = []
         self.posts = []
         self.bypass = []
@@ -81,7 +82,7 @@ class Exchange:
             t = q.get("ticker", [None])[0]
             rows = [{"ticker": k, "position_fp": v} for k, v in self.positions.items()
                     if t is None or k == t]
-            return httpx.Response(200, json={"market_positions": rows, "event_positions": [],
+            return httpx.Response(200, json={"market_positions": rows, "event_positions": self.event_positions,
                                              "cursor": ""})
         if path.startswith("/trade-api/v2/markets/"):
             t = path.rsplit("/", 1)[-1]
@@ -1230,6 +1231,11 @@ def _snapshot(root: Path):
 async def test_read_only_tools_send_only_gets_and_never_touch_the_order_path(ex, tmp_path):
     import sqlite3
     ex.positions["T-A"] = "3.00"
+    ex.event_positions = [{
+        "event_ticker": "T", "event_exposure_dollars": "1.00",
+        "total_cost_dollars": "1.00", "total_cost_shares_fp": "3.00",
+        "realized_pnl_dollars": "0.00", "fees_paid_dollars": "0.02",
+    }]
     # History and scores read the same local database. Isolate history before
     # the scorer initializes its own tables in that file.
     db = tmp_path / "trading_system.db"
@@ -1261,6 +1267,8 @@ async def test_read_only_tools_send_only_gets_and_never_touch_the_order_path(ex,
 
     assert ex.gets_only() and ex.posts == [], [r for r in ex.log if r[0] != "GET"]
     assert out["brief"]["positions"][0]["ticker"] == "T-A"
+    assert out["status"]["open_market_count"] == 1
+    assert out["status"]["active_positions"][0]["fees"] == 0.02
     assert out["history"]["total_trades"] == 1
     # A brief has no authority to create a baseline or lock. Only the
     # score tables change here. There are no new settlements to record.

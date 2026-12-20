@@ -200,13 +200,25 @@ async def test_brief_is_read_only_passthrough(patched_client):
 # ---------------------------------------------------------------------------
 
 def _event_row(event, exposure="1.00"):
-    return {"event_ticker": event, "event_exposure_dollars": exposure}
+    return {
+        "event_ticker": event, "event_exposure_dollars": exposure,
+        "total_cost_dollars": exposure, "total_cost_shares_fp": "4.00",
+        "realized_pnl_dollars": "0.00", "fees_paid_dollars": "0.01",
+    }
+
+
+def _status_page(ticker, rows, cursor=""):
+    return {
+        "event_positions": rows,
+        "market_positions": [{"ticker": ticker, "position_fp": "4.00"}],
+        "cursor": cursor,
+    }
 
 
 async def test_status_follows_the_positions_cursor(patched_client):
     pages = {
-        None: {"event_positions": [_event_row("P1")], "cursor": "next"},
-        "next": {"event_positions": [_event_row("P2", "2.50"), _event_row("FLAT", "0")], "cursor": ""},
+        None: _status_page("P1-A", [_event_row("P1")], "next"),
+        "next": _status_page("P2-B", [_event_row("P2", "2.50"), _event_row("FLAT", "0")]),
     }
     patched_client.get_balance.return_value = {"balance": 1_000, "portfolio_value": 350}
     patched_client.get_positions.side_effect = lambda cursor=None, **_: pages[cursor]
@@ -216,13 +228,14 @@ async def test_status_follows_the_positions_cursor(patched_client):
     assert [p["event"] for p in out["active_positions"]] == ["P1", "P2"]
     assert out["active_positions"][1]["exposure"] == 2.5
     assert out["equity"] == 13.5
+    assert out["open_market_count"] == 2
 
 
 async def test_status_raises_on_a_failed_later_page(patched_client):
     def page(cursor=None, **_):
         if cursor:
             raise ConnectionError("down")
-        return {"event_positions": [_event_row("P1")], "cursor": "next"}
+        return _status_page("P1-A", [_event_row("P1")], "next")
 
     patched_client.get_balance.return_value = {"balance": 0, "portfolio_value": 0}
     patched_client.get_positions.side_effect = page
@@ -236,5 +249,5 @@ async def test_status_raises_on_an_unreadable_reply(patched_client):
     patched_client.get_balance.return_value = {"balance": 0, "portfolio_value": 0}
     patched_client.get_positions.return_value = {}
 
-    with pytest.raises(RuntimeError, match="malformed event_positions page"):
+    with pytest.raises(RuntimeError, match="Portfolio status unavailable"):
         await server.status()
