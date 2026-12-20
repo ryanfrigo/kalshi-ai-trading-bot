@@ -233,8 +233,6 @@ async def _screen(client, today: date) -> tuple[list[str], list[bytes]]:
     cash = equity = 0
     try:
         balance = await client.get_balance()
-        if not isinstance(balance, dict) or "error" in balance:
-            raise ValueError
         available, value = balance_cents(balance)
         marks.append(evidence_key(balance))
         if available + value <= 0:

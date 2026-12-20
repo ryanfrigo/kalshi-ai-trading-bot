@@ -514,16 +514,18 @@ class KalshiClient(TradingLoggerMixin):
 
     async def get_balance(self) -> Dict[str, Any]:
         """Preserve dollar fields and supply whole-cent aliases for older consumers."""
-        from kalshi_toolbox.utils.balances import amount_cents
+        from kalshi_toolbox.utils.balances import amount_cents, validate_balance_reply
 
         response = await self._make_authenticated_request("GET", "/trade-api/v2/portfolio/balance")
-        if not isinstance(response, dict):
-            raise KalshiAPIError("invalid balance response")
-        result = dict(response)
-        for field in ("balance", "portfolio_value"):
-            if field + "_dollars" in response:
-                result[field] = amount_cents(response, field)
-        return result
+        try:
+            validate_balance_reply(response)
+            result = dict(response)
+            for field in ("balance", "portfolio_value"):
+                if field in response or field + "_dollars" in response:
+                    result[field] = amount_cents(response, field)
+            return result
+        except ValueError:
+            raise KalshiAPIError("invalid balance response") from None
     
     async def get_positions(self, ticker: Optional[str] = None,
                             limit: Optional[int] = None,

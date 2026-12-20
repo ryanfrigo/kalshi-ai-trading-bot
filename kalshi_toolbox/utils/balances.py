@@ -72,20 +72,45 @@ def signed_count(raw: object) -> Decimal:
     return fixed_count(raw)
 
 
+def validate_balance_reply(response: object) -> None:
+    """An error or incomplete read takes precedence over any accompanying cash fields.
+
+    Some adapters supply HTTP status metadata. A last-update timestamp,
+    if present, describes a balance change and cannot prove a fresh read.
+    """
+    if not isinstance(response, dict):
+        raise ValueError("invalid balance response")
+    status = response.get("status_code", 200)
+    updated = response.get("updated_ts", 0)
+    if (
+        "error" in response
+        or type(status) is not int
+        or status != 200
+        or response.get("empty_body", False) is not False
+        or response.get("success", True) is not True
+        or type(updated) is not int
+        or not 0 <= updated < 2**63
+    ):
+        raise ValueError("invalid balance response")
+
+
 def amount_cents(response: dict, field: str) -> int:
     """Use nonnegative fixed-point dollars, falling back to integer cents.
 
     Risk decisions never spend a fractional cent. If both representations
     exist they must agree at whole-cent precision. Do not echo private values.
     """
-    if not isinstance(response, dict) or field not in ("balance", "portfolio_value"):
+    validate_balance_reply(response)
+    if field not in ("balance", "portfolio_value"):
         raise ValueError("invalid balance response")
     cents = response.get(field)
-    if field in response and (type(cents) is not int or cents < 0):
+    if field in response and (type(cents) is not int or not 0 <= cents < 2**63):
         raise ValueError(f"invalid {field} in cents")
     key = field + "_dollars"
     if key in response:
         parsed = int(money_math().multiply(100, fixed_amount(response[key])))
+        if parsed >= 2**63:
+            raise ValueError(f"invalid {field} in cents")
         if cents is not None and cents != parsed:
             raise ValueError(f"conflicting {field} units")
         return parsed
