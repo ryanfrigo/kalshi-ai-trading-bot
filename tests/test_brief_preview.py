@@ -95,7 +95,7 @@ async def test_a_brief_never_creates_or_replaces_an_unusable_baseline(
     assert "governor" in result["read_errors"]
     assert NOTE not in json.dumps(result) and str(tmp_path) not in json.dumps(result)
     text = page(result)
-    assert "Day P&L" not in text and "Drawdown from peak" not in text
+    assert "Equity change today" not in text and "Drawdown from peak" not in text
     assert "Governor halted | YES" in text and "read-only preview" in text
 
 
@@ -266,3 +266,19 @@ async def test_brief_tool_withholds_connection_details(monkeypatch, fault):
         str(failure.value) == "Account preview unavailable. Verify local settings and connection."
     )
     assert failure.value.__suppress_context__
+
+
+async def test_private_brief_warning_reaches_the_report_without_identifiers(tmp_path, guard):
+    class Incomplete(Client):
+        async def get_positions(self, **params):
+            return {"market_positions": [{"ticker": "SAMPLE-PRIVATE"}], "cursor": ""}
+
+    seed(guard)
+    before = snapshot(tmp_path)
+    brief = await account_brief(Incomplete(), governor=guard)
+    assert "SAMPLE-PRIVATE" in str(brief["read_errors"])
+    rendered = page(brief)
+    assert "Account review required" in rendered
+    assert "Governor halted | YES" in rendered
+    assert "SAMPLE-PRIVATE" not in rendered and "Equity change today" not in rendered
+    assert snapshot(tmp_path) == before

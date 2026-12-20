@@ -17,6 +17,10 @@ from decimal import Decimal
 from fractions import Fraction
 from typing import Any, Dict, List, Optional
 
+from kalshi_toolbox.utils.balances import fixed_amount, fixed_count
+from kalshi_toolbox.utils.order_evidence import order_path_id
+from kalshi_toolbox.utils.position_book import checked_ticker, unique_ticker
+
 __all__ = ["render_report"]
 
 
@@ -113,32 +117,90 @@ def _matches_governor(gov: dict, total: int) -> bool:
     return True
 
 
+def _messages(values: object) -> bool:
+    return isinstance(values, (list, tuple)) and all(
+        isinstance(value, str) and value.strip() for value in values
+    )
+
+
+def _open_count(rows: object, partial: bool, marked: bool) -> tuple[str, bool]:
+    """A mark with no inventory or a repeated market cannot certify a flat book."""
+    if not isinstance(rows, list) or (not rows and marked):
+        return "unavailable (read failed)", False
+    seen = set()
+    try:
+        for row in rows:
+            unique_ticker(row, "ticker", seen)
+            if "count" in row and (not _number(row["count"]) or not fixed_count(str(row["count"]))):
+                raise ValueError
+            if "side" in row and row["side"] not in ("YES", "NO"):
+                raise ValueError
+    except ValueError:
+        return "unavailable (read failed)", False
+    if partial:
+        return f"at least {len(seen)} (read incomplete)", False
+    return str(len(seen)), True
+
+
+def _orders_valid(rows: object) -> bool:
+    """Validate the optional private brief format without rendering its order details."""
+    if not isinstance(rows, list):
+        return False
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            return False
+        try:
+            identity = order_path_id(row.get("order_id"))
+            checked_ticker(row.get("ticker"))
+            if identity in seen or not fixed_count(row.get("remaining")):
+                return False
+            seen.add(identity)
+            if row.get("outcome_side") not in (None, "yes", "no"):
+                return False
+            if row.get("no_price") is not None and not 0 < fixed_amount(row["no_price"]) < 1:
+                return False
+        except ValueError:
+            return False
+    return True
+
+
 def _account_section(equity: Optional[Dict[str, Any]]) -> List[str]:
-    if not equity:
+    if not isinstance(equity, dict) or not equity:
         return [
             "## Account",
             "",
             "_Live account snapshot unavailable this run (rendered offline)._",
             "",
         ]
-    gov = equity.get("governor") or {}
-    # Read errors can include tickers. Never interpolate them or the halt note.
-    errors = equity.get("read_errors") or []
+    # Raw diagnostic strings may contain market names, notes or local paths.
+    original = equity.get("governor", {})
+    gov = original if isinstance(original, dict) else {}
+    raw_errors = equity.get("read_errors")
+    errors = [] if raw_errors is None else raw_errors
+    if not _messages(errors):
+        errors = ["balance", "positions"]
     total, cash = _account_cents(equity.get("equity")), _account_cents(equity.get("cash"))
     balance_read = (
         "balance" not in errors and total is not None and cash is not None and cash <= total
     )
+    marked = balance_read and total > cash
+    if "portfolio" in equity:
+        mark = _account_cents(equity["portfolio"])
+        marked = marked or (mark is not None and mark > 0)
+        balance_read = balance_read and mark == total - cash
     unavailable = "unavailable (read failed)"
-    positions = equity.get("positions")
-    open_cell = unavailable
-    if isinstance(positions, list):
-        incomplete = any(isinstance(e, str) and e.startswith("position") for e in errors)
-        open_cell = f"at least {len(positions)} (read incomplete)" if incomplete else str(len(positions))
+    open_cell, complete = _open_count(
+        equity.get("positions"),
+        any(e.startswith("position") for e in errors),
+        marked,
+    )
     lines = [
         "## Account (whole account)",
         "",
-        "These are **whole-account** figures. Equity changes can include external cash flows "
-        "and positions traded by hand or by another program. Review the journal separately.",
+        "These are **whole-account** figures. Equity changes include external cash flows "
+        "such as deposits and withdrawals, plus positions traded by hand or by another program. "
+        "Reconcile cash flows and trade ownership before attributing profit.",
         "",
         "| Metric | Value |",
         "|---|---|",
@@ -147,28 +209,38 @@ def _account_section(equity: Optional[Dict[str, Any]]) -> List[str]:
         f"| Open positions | {open_cell} |",
     ]
     observed = gov.get("current_equity_cents", total)
+    reasons = gov.get("reasons", [])
     consistent = (
         balance_read
+        and complete
+        and not errors
+        and ("resting_orders" not in equity or _orders_valid(equity["resting_orders"]))
+        and isinstance(original, dict)
+        and ("halted" not in gov or type(gov["halted"]) is bool)
+        and _messages(reasons)
+        and not (gov.get("halted") is False and reasons)
         and type(observed) is int
         and observed == total
-        and not any(str(r).startswith("STATE_CORRUPT") for r in gov.get("reasons") or [])
+        and not any(r.startswith(("STATE_CORRUPT", "SNAPSHOT_")) for r in reasons)
     )
     rebase = equity.get("rebase")
     peak = None
     if rebase is not None and balance_read:
         peak = _peak_history(rebase, gov, total) if consistent and isinstance(rebase, dict) else None
         lines.append(peak or "| Peak history unavailable | Review the saved peaks and account snapshot. |")
+    needs_review = not consistent
     if gov:
         dd = gov.get("drawdown_pct")
         daily = gov.get("daily_pnl_cents")
         valid = consistent and _matches_governor(gov, total)
+        needs_review = needs_review or not valid
         if valid:
             label = "Drawdown from peak"
             if isinstance(rebase, dict):
                 label = f"Drawdown since governor re-baseline ({_date(rebase.get('date'))})"
             lines += [
                 f"| {label} | {dd}% |",
-                f"| Day P&L | {'-' if daily < 0 else '+'}{_dollars(daily)} |",
+                f"| Equity change today | {'-' if daily < 0 else '+'}{_dollars(daily)} |",
             ]
         elif balance_read:
             lines.append("| Daily figures unavailable | Verify the saved baseline and snapshot. |")
@@ -176,13 +248,19 @@ def _account_section(equity: Optional[Dict[str, Any]]) -> List[str]:
         if valid and gov.get("halted") is False:
             status = "no"
         lines.append(f"| Governor halted | {status} |")
+    if needs_review:
+        lines += [
+            "",
+            "**Account review required.** Verify the balance, holdings, resting orders and "
+            "saved baseline before using the risk figures. Some reads are incomplete or inconsistent.",
+        ]
     if peak:
         lines += [
             "",
             "_The all-time drawdown includes external cash flows and positions outside the "
             "journal. The peak covers recorded observations only._",
         ]
-    if gov.get("preview"):
+    if gov.get("preview") is True:
         lines += [
             "",
             "_The governor is a read-only preview. It cannot authorize orders, reset the day "
@@ -411,7 +489,8 @@ def render_report(
     ``equity`` is the (optional) ``account_brief`` snapshot; ``settle_summary``
     is ``settle.summarize_settlements`` output; ``edge`` is
     ``edge.edge_report`` output; ``policy`` is the persisted Edge Policy or
-    ``None``.
+    ``None``. The legacy ``daily_pnl_cents`` input measures a change in whole-account
+    equity. The report labels it accordingly because it includes external flows.
     """
     lines: List[str] = [
         "# Account Record Report",
