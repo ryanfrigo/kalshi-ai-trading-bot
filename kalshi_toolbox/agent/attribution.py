@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -10,16 +11,21 @@ from typing import NamedTuple
 
 from kalshi_toolbox.agent.journal import compatible_with_account, is_rejection
 from kalshi_toolbox.agent.order_terms import verify_saved_terms
-from kalshi_toolbox.utils.balances import exact_amounts, fixed_count, require_whole_alias
+from kalshi_toolbox.utils.balances import (
+    exact_amounts,
+    fixed_amount,
+    fixed_count,
+    require_whole_alias,
+)
+from kalshi_toolbox.utils.exposure import resting_prices
 from kalshi_toolbox.utils.order_evidence import (
     direction as _direction,
     identifier as _identifier,
     requested_direction as _legacy,
     require_primary_subaccount as _primary,
 )
-from kalshi_toolbox.utils.pagination import fetch_all_pages
+from kalshi_toolbox.utils.pagination import fetch_all_pages, successful_read
 from kalshi_toolbox.utils.records import read_records
-
 
 MESSAGES = {
     "journal_linked": "Matched an exchange order to a journal entry. The operator is unverified.",
@@ -45,22 +51,83 @@ class _Fill(NamedTuple):
     direction: str
     quantity: Decimal
     request: str | None
+    trade: str | None
+    taker: bool | None
+    yes_price: Decimal | None
+    fee: Decimal | None
+    created: datetime | None
+    second: int | None
 
 
+# datetime.fromisoformat accepts arbitrary separators and can silently lose
+# precision. Do not collapse two executions into the same instant.
+_STAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+    r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-5][0-9])"
+)
+
+
+def _timestamp(raw: str) -> datetime:
+    if isinstance(raw, str) and _STAMP.fullmatch(raw):
+        try:
+            return datetime.fromisoformat(raw).astimezone(timezone.utc)
+        except (ValueError, OverflowError):
+            pass
+    raise ValueError("invalid execution timestamp")
+
+
+@exact_amounts()
 def _fill(row: dict) -> _Fill:
+    if not isinstance(row, dict) or not successful_read(row):
+        raise ValueError("invalid fill")
     _primary(row)
     ticker = _identifier(row.get("ticker", row.get("market_ticker")))
     exchange = row.get("exchange_index")
     qty = fixed_count(row["count_fp"])
     require_whole_alias(row, "count", qty, 1)
     request = _identifier(row["client_order_id"]) if "client_order_id" in row else None
+    trade = _identifier(row["trade_id"]) if "trade_id" in row else None
+    fee = fixed_amount(row["fee_cost"]) if "fee_cost" in row else None
+    # Check the original strings before a whole-cent alias can reduce precision.
+    for field in ("yes_price_dollars", "no_price_dollars"):
+        if field in row and fixed_amount(row[field]).as_tuple().exponent < -4:
+            raise ValueError("invalid fill price")
+    yes, no = resting_prices(row)
+    if yes is None and no is not None:
+        yes = 1 - no
+    created = _timestamp(row["created_time"]) if "created_time" in row else None
+    second = int(created.replace(microsecond=0).timestamp()) if created else None
+    if "ts" in row:
+        if (
+            type(row["ts"]) is not int
+            or row["ts"] < 0
+            or (second is not None and second != row["ts"])
+        ):
+            raise ValueError("invalid fill time")
+        second = row["ts"]
     if (
-        row.get("market_ticker", ticker) != ticker
+        ("is_taker" in row and type(row["is_taker"]) is not bool)
+        or row.get("market_ticker", ticker) != ticker
         or qty <= 0
         or ("exchange_index" in row and (type(exchange) is not int or exchange < 0))
     ):
         raise ValueError("invalid fill")
-    return _Fill(_identifier(row["order_id"]), ticker, exchange, _direction(row), qty, request)
+    # Keep optional execution evidence when removing archive overlap. A
+    # repeated ID cannot hide an amended fee or a different transaction.
+    return _Fill(
+        _identifier(row["order_id"]),
+        ticker,
+        exchange,
+        _direction(row),
+        qty,
+        request,
+        trade,
+        row.get("is_taker"),
+        yes,
+        fee,
+        created,
+        second,
+    )
 
 
 @exact_amounts()
@@ -95,9 +162,10 @@ def _classify(parts: list[_Fill], decisions: list[dict], manual: bool) -> str:
         if (
             first.ticker == row["ticker"]
             and first.direction == _legacy(row)
-            and ("exchange_index" not in row or (
-                type(row["exchange_index"]) is int and row["exchange_index"] == first.exchange
-            ))
+            and (
+                "exchange_index" not in row
+                or (type(row["exchange_index"]) is int and row["exchange_index"] == first.exchange)
+            )
             and sum(p.quantity for p in parts) <= quantity
         ):
             return "journal_linked"
@@ -177,13 +245,6 @@ def review_sources(
         result["orders"] = dict(sorted(counts.items()))
         result["journal_routes"] = dict(sorted(routes.items()))
     return result
-
-
-def _timestamp(raw: str) -> datetime:
-    stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    if stamp.tzinfo is None:
-        raise ValueError("missing timestamp offset")
-    return stamp
 
 
 async def primary_fills(client, since: str, now: datetime) -> list[dict]:
