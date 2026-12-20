@@ -20,6 +20,23 @@ export function preset(rule: Rule) {
     ', min_edge=' + rule.min_edge + ', cost=' + rule.cost + ', move=' + rule.move + ')\nSAMPLE = ' + rule.sample;
 }
 
+export function ruleJson(rule: Rule) {
+  check(rule);
+  const { method, limit, size, min_edge, cost, move, sample } = rule;
+  return JSON.stringify({
+    format: "kalshibot.rule.v1", sample, rule: { method, limit, size, min_edge, cost, move },
+  }, null, 2) + "\n";
+}
+
+export function comparison(current: Rule, pinned: Rule | null) {
+  return Array.from({ length: 6 }, (_, n) => {
+    const sample = n + 1;
+    const result = totals(run({ ...current, sample }));
+    const reference = pinned ? totals(run({ ...pinned, sample })).net : null;
+    return { sample, ...result, reference, delta: reference === null ? null : result.net - reference };
+  });
+}
+
 export function python(rule: Rule) {
   return bundle.source.replace(preset(defaultRule), preset(rule));
 }

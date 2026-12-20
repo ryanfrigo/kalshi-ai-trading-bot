@@ -483,6 +483,29 @@ def strategy_builder(page, javascript):
     expect(board).to_contain_text("$3.09")
     if not javascript:
         return
+    board.get_by_role("button", name="Pin as baseline").click()
+    board.get_by_role("button", name="Forecast", exact=True).press("Enter")
+    board.get_by_role("button", name="Compare samples").click()
+    expect(results).to_contain_text("Total net-$7.06")
+    expect(results).to_contain_text("Profitable2 / 6")
+    expect(results).to_contain_text("Beat baseline5 / 6")
+    board.get_by_role("button", name="Performance", exact=True).click()
+    board.get_by_role("slider", name="Cost per forecast").press("ArrowRight")
+    expect(results).to_contain_text("-$0.60 vs baseline")
+    board.get_by_role("button", name="Compare samples").click()
+    expect(results.get_by_role("button", name=re.compile("^Sample 1"))).to_contain_text("-$0.60")
+    board.get_by_role("combobox", name="Market sample").select_option("3")
+    local = board.locator("summary",has_text="Run locally")
+    local.press("Enter")
+    for file, method in (("rule.json", "forecast"), ("baseline.json", "yes")):
+        with page.expect_download() as part:
+            board.get_by_role("button",name=file,exact=True).click()
+        assert part.value.suggested_filename == file
+        plan = json.loads(part.value.path().read_bytes())
+        assert plan["format"] == "kalshibot.rule.v1"
+        assert plan["sample"] == 3 and plan["rule"]["method"] == method
+    local.press("Enter")
+    board.get_by_role("button", name="Reset").click()
     log = board.get_by_role("region", name="Decision log")
     expect(log).not_to_contain_text("-$0.00")
     log.get_by_role("button", name="Explain market 1", exact=True).press("Enter")

@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { money } from "@/lib/quotes";
-import { run, totals, type Rule, type Row } from "@/lib/workbench";
+import { comparison, run, totals, type Rule, type Row } from "@/lib/workbench";
 import { Icon } from "./Icon";
 import ui from "./workbench.module.css";
 
@@ -28,7 +28,7 @@ function curves(rows: Row[]) {
   return { net, gross, x, y, ticks, line };
 }
 
-export function ProfitChart({rows, stats, rule}: {rows: Row[]; stats: ReturnType<typeof totals>; rule: Rule}) {
+export function ProfitChart({rows, stats, rule, pinned}: {rows: Row[]; pinned: Rule | null; stats: ReturnType<typeof totals>; rule: Rule}) {
   const id = useId();
   const [index, inspect] = useState<number | null>(null);
   const {net, gross, x, y, ticks, line} = curves(rows);
@@ -36,11 +36,16 @@ export function ProfitChart({rows, stats, rule}: {rows: Row[]; stats: ReturnType
   const label = i === 0 ? "Start" : "Market " + i;
   const selected = index === null || i === 0 ? null : rows[i - 1];
   const costs = stats.fees + stats.cost;
+  const saved = pinned && run({...pinned, sample:rule.sample});
+  const difference = saved ? net[i] - (saved[i-1]?.total ?? 0) : null;
   return <div className={ui.performance}>
     <div className={ui.summary} role="status" aria-atomic="true">
       <div>
         <p>Net P&amp;L {index !== null && <span>· {label}</span>}</p>
         <strong>{signed(net[i])}</strong>
+        {difference !== null && <p className={ui.delta} data-sign={Math.sign(difference)}>
+          {signed(difference)} vs baseline
+        </p>}
       </div>
       <div className={ui.legend}>
         <span>After costs</span><span>Before costs</span>
@@ -91,16 +96,38 @@ export function ProfitChart({rows, stats, rule}: {rows: Row[]; stats: ReturnType
   </div>;
 }
 
-export function SampleComparison({rule, select}: {rule: Rule; select: (n: number) => void}) {
-  const all = [1,2,3,4,5,6].map(sample => ({sample, ...totals(run({...rule,sample}))}));
+export function SampleComparison({rule, pinned, select}: {rule: Rule; pinned: Rule | null; select: (n: number) => void}) {
+  const all = comparison(rule, pinned);
   const max = Math.max(1, ...all.map(item => Math.abs(item.net)));
-  return <div className={ui.comparison}>
-    <p>Same rule, six sets of 48 fictional markets. Select a sample to inspect its trades.</p>
-    <div className={ui.sampleLabels}><span>Sample</span><span>Traded</span><span>Net P&amp;L</span></div>
+  const better = all.filter(r => r.delta !== null && r.delta > 0).length;
+  const positive = all.filter(r => r.net > 0).length;
+  const total = all.reduce((sum, item) => sum + item.net, 0);
+  return <div className={ui.comparison} data-pinned={!!pinned}>
+    <div className={ui.ranking} role="status">
+      <dl>
+        <div><dt>Total net</dt><dd>{signed(total)}</dd></div>
+        <div><dt>Profitable</dt><dd>{positive} <small>/ 6</small></dd></div>
+        {pinned && <div><dt>Beat baseline</dt><dd>{better} <small>/ 6</small></dd></div>}
+      </dl>
+      <p>{pinned ? "Both rules see the same 48 fictional markets per sample." : "Each sample uses 48 fictional markets. Select a row to inspect the trades."}</p>
+    </div>
+    <div className={ui.sampleLabels}>
+      <span>Sample</span>
+      {pinned ? <><span className={ui.pairCount}>Traded</span><span>Baseline</span><span>Current</span><span>Change</span></> : <><span>Traded</span><span>Net P&amp;L</span></>}
+    </div>
     {all.map(r => <button key={r.sample} type="button" onClick={() => select(r.sample)} aria-current={r.sample === rule.sample}>
-      <span>Sample {r.sample}</span><span>{r.fills} / 48</span>
-      <span className={ui.bars} aria-hidden="true"><i data-loss={r.net < 0} style={{width: Math.abs(r.net)/max*50+"%"}}/></span>
-      <span>{signed(r.net)}</span><Icon name="arrow" size={15}/>
+      <span>Sample {r.sample}</span>
+      {r.reference !== null && r.delta !== null ? <>
+        <span className={ui.pairCount}>{r.fills} / 48</span>
+        <span>{signed(r.reference)}</span>
+        <span>{signed(r.net)}</span>
+        <span className={ui.delta} data-sign={Math.sign(r.delta)}>{signed(r.delta)}</span>
+      </> : <>
+        <span>{r.fills} / 48</span>
+        <span className={ui.bars} aria-hidden="true"><i data-loss={r.net < 0} style={{width: Math.abs(r.net)/max*50+"%"}}/></span>
+        <span>{signed(r.net)}</span>
+      </>}
+      <Icon name="arrow" size={15}/>
     </button>)}
   </div>;
 }

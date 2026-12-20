@@ -25,6 +25,8 @@ export default function ToolGrid({ children }: { children: ReactNode }) {
   }
 
   useLayoutEffect(() => {
+    let frame = 0;
+    let disposed = false;
     function restore() {
       const { kalshiTools: back, ...other } = history.state ?? {};
       if (!back || !Number.isInteger(back.slot) || !Number.isInteger(back.top)
@@ -35,20 +37,31 @@ export default function ToolGrid({ children }: { children: ReactNode }) {
       // Keep the framework's own routing state intact.
       try { history.replaceState(other, ""); } catch { /* Read-only viewer. */ }
       setDrop(back.drop);
-      const box = link.getBoundingClientRect();
-      const header = document.querySelector("header")?.getBoundingClientRect().height ?? 0;
-      const top = Math.max(header + 8, Math.min(back.top, innerHeight - box.height - 8));
-      // An earlier keyboard scroll can still be moving. Use a document
-      // coordinate so that motion cannot change the origin of this jump.
-      window.scrollTo({ top: window.scrollY + box.top - top, behavior: "instant" });
-      link.focus({ preventScroll: true });
+      // Measure after the saved example and the two local fonts have settled.
+      // On a narrow screen a single wrapped label can move the directory.
+      const previous = document.activeElement;
+      void document.fonts.ready.then(() => {
+        if (disposed) return;
+        frame = requestAnimationFrame(() => {
+          if (document.activeElement !== previous || !link.isConnected) return;
+          const box = link.getBoundingClientRect();
+          const header = document.querySelector("header")?.getBoundingClientRect().height ?? 0;
+          const top = Math.max(header + 8, Math.min(back.top, innerHeight - box.height - 8));
+          window.scrollTo({ top: window.scrollY + box.top - top, behavior: "instant" });
+          link.focus({ preventScroll: true });
+        });
+      });
     }
     restore();
     function resume(event: PageTransitionEvent) {
       if (event.persisted) restore();
     }
     window.addEventListener("pageshow", resume);
-    return () => window.removeEventListener("pageshow", resume);
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(frame);
+      window.removeEventListener("pageshow", resume);
+    };
   }, []);
 
   return (

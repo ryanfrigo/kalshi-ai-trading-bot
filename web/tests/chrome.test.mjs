@@ -26,8 +26,8 @@ test("every UI class referenced from a CSS module has a selector", () => {
 
 test("the social preview uses local artwork, a 1200 by 630 capture and the project mark", () => {
   const html = read("scripts/share-card.html");
-  assert.match(html, /Build your own/);
-  assert.match(html, /Kalshi bot/);
+  assert.match(html, /Kalshi strategy<br>builder/);
+  assert.match(html, /Run it in Python/);
   assert.match(html, /terrain\.svg/);
   assert.doesNotMatch(html, /https?:|<script|[0-9]% profit/i);
   const png = readFileSync("public/og-image.png");
@@ -42,7 +42,7 @@ test("the social preview uses local artwork, a 1200 by 630 capture and the proje
 
 test("link previews point to the page a visitor shared", async () => {
   const { pageMetadata } = await import("../lib/metadata.ts");
-  for (const canonical of ["/","/lab","/guide","/guide/sample","/reference/kalshi-fields","/reference/checkup",
+  for (const canonical of ["/","/replay","/lab","/guide","/guide/sample","/reference/kalshi-fields","/reference/checkup",
     "/tools/bot-starter","/tools/kalshi-edge-calculator","/tools/kalshi-fee-calculator","/tools/win-rate-lab"]) {
     const data = pageMetadata({ title:"Example", description:"A short example", canonical });
     assert.equal(data.alternates.canonical, canonical);

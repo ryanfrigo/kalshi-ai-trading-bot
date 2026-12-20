@@ -5,7 +5,7 @@ const images = [{
   url: "/og-image.png",
   width: 1200,
   height: 630,
-  alt: "KalshiBot. Build your own Kalshi bot. Open-source Python tools for paper trading.",
+  alt: "KalshiBot strategy builder. Test a rule, inspect every fill and run it in Python.",
 }];
 
 type Details = { canonical: string; title: string; description: string };

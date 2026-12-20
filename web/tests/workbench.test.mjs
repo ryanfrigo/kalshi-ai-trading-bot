@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import bundle from "../lib/workbench-source.json" with { type: "json" };
-import { defaultRule, run, ledger, python, orderCap, totals } from "../lib/workbench.ts";
+import { defaultRule, run, comparison, ruleJson, ledger, python, orderCap, totals } from "../lib/workbench.ts";
 
 test("default display explains a gross win that became a loss", () => {
   const rows = run(defaultRule);
@@ -56,4 +56,28 @@ test("downloaded Python and browser agree on every decision, including skips", (
       assert.equal(script.stdout.replaceAll("\r\n", "\n"), ledger(run(rule)));
     }
   }
+});
+
+test("a pinned baseline follows each sample and never switches the current rule", () => {
+  const a = { ...defaultRule, method: "forecast", cost: 1 };
+  const b = { ...defaultRule, sample: 4 };
+  const paired = comparison(a, b);
+  assert.equal(paired.length, 6);
+  assert.deepEqual(paired.map(row => row.delta), paired.map(({sample}) =>
+    totals(run({...a,sample})).net - totals(run({...b,sample})).net));
+  assert.equal(paired[0].delta, -60);
+  assert.equal(paired[0].reference, -111);
+  assert.equal(paired[0].net, -171);
+  assert.equal(b.sample, 4);
+  assert.equal(comparison(a, null)[0].delta, null);
+});
+
+test("only the public rule fields enter a data-only export", () => {
+  const saved = JSON.parse(ruleJson({ ...defaultRule, secret: "ignored" }));
+  assert.deepEqual(saved, {
+    format: "kalshibot.rule.v1",
+    sample: 1,
+    rule: { method: "yes", limit: 60, size: 5, min_edge: 2, cost: 0, move: 0 },
+  });
+  assert.throws(() => ruleJson({ ...defaultRule, method: "call" }));
 });

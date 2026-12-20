@@ -4,9 +4,19 @@
 
 1. Change the price limit or switch to **Forecast**. Both modes use the same 48 fictional markets.
 2. Open a row in **Decision log** to see the quantity, fee and settlement. **Compare samples** keeps the rule fixed across six sets.
-3. Click **Download Python**. Review the file, then run `python3 strategy.py --csv` with Python 3.12+. Compare the result with **Full CSV** in the browser.
+3. Choose **Pin as baseline**, change the rule, then open **Compare samples**. Count profitable samples separately from improvements over the baseline.
+4. Open **Run locally** for a pair of rule files and the [local comparison workflow](../docs/PAPER_STUDY.md).
+5. Click **Download Python**. Review the file, then run `python3 strategy.py --csv` with Python 3.12+. Compare the result with **Full CSV** in the browser.
 
 The [replay](https://kalshi-community.vercel.app/replay) runs a different two-bot exercise with a synthetic signal advantage. Some reference tools use the public preview revision in [lib/quickstart.ts](lib/quickstart.ts). Their setup commands include that revision. No performance example here is a live result.
+
+### Reproduce a reference example
+
+The preview revision has its own [installation guide](https://github.com/ryanfrigo/kalshi-ai-trading-bot/blob/cef358a552dbaa494969fabc64ad8f317efbe34b/docs/PREVIEW.md), [practice inputs](https://github.com/ryanfrigo/kalshi-ai-trading-bot/blob/cef358a552dbaa494969fabc64ad8f317efbe34b/docs/PRACTICE.md), [AI examples](https://github.com/ryanfrigo/kalshi-ai-trading-bot/blob/cef358a552dbaa494969fabc64ad8f317efbe34b/docs/AI_LAB.md) and [restart tests](https://github.com/ryanfrigo/kalshi-ai-trading-bot/blob/cef358a552dbaa494969fabc64ad8f317efbe34b/tests/test_journal_restart.py). The builder at the top of the site works with this repository's default branch.
+
+## Try a first contribution
+
+In the [workshop](https://kalshi-community.vercel.app/contribute), decide which parts of a fictional book can be used safely. Compare the [original parser](https://github.com/ryanfrigo/kalshi-ai-trading-bot/commit/a14f50be00baae92bac6a61447821e1b1a857f26) and the [fix](https://github.com/ryanfrigo/kalshi-ai-trading-bot/commit/d1f2dc9333e5559024647481d8d61c4e7dc6a17f). The exercise includes a standalone regression test. Keep real trade records out of reproductions.
 
 ## Local development
 

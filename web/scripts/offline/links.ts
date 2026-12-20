@@ -20,6 +20,8 @@ const anchor = /^[a-zA-Z0-9_-]*$/;
 
 export function locationParts(hash: string): [string, string] {
   const value = hash.replace(/^#/, "");
+  const old = value.replace(/^\/#/, "");
+  if (["replay", "ai-costs", "compare-seeds", "how-it-works"].includes(old)) return ["/replay", old];
   if (!value.startsWith("/")) return ["/", anchor.test(value) ? value : ""];
   const [page, target = ""] = value.split("#");
   return [path.test(page) ? page : "/missing", anchor.test(target) ? target : ""];

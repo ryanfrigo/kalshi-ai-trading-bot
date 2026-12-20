@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { defaultRule, ledger, preset, python, orderCap, run, sourceRevision, totals, type Rule } from "@/lib/workbench";
+import { useEffect, useState } from "react";
+import { defaultRule, ledger, preset, python, orderCap, ruleJson, run, sourceRevision, totals, type Rule } from "@/lib/workbench";
 import { downloadText } from "@/lib/download";
 import { money } from "@/lib/quotes";
 import { GITHUB_URL } from "@/lib/site";
@@ -25,7 +25,7 @@ function Slider({ name, value, min, max, unit = "¢", change }: {
   </label>;
 }
 
-function Controls({ rule, change, reset }: {rule: Rule; change: (patch: Partial<Rule>) => void; reset: () => void}) {
+function Controls({ rule, pinned, pin, change, reset }: {rule: Rule; pinned: Rule | null; pin: () => void; change: (patch: Partial<Rule>) => void; reset: () => void}) {
   const forecast = rule.method === "forecast";
   return <section className={ui.controls} aria-label="Entry rule">
     <div className={ui.ruleHeader}>
@@ -48,6 +48,13 @@ function Controls({ rule, change, reset }: {rule: Rule; change: (patch: Partial<
         <Slider name="Cost per forecast" min={0} max={100} value={rule.cost} change={cost => change({cost})}/>
       </>}
     </div>
+    <button type="button" className={ui.pin} aria-pressed={!!pinned} onClick={pin}>
+      <Icon name={pinned ? "check" : "layers"} size={16}/> {pinned ? "Clear baseline" : "Pin as baseline"}
+    </button>
+    {pinned && <p className={ui.pinned} role="status">
+      Baseline · {pinned.method === "forecast" ? "Forecast" : pinned.method.toUpperCase()} · {pinned.size} at {pinned.limit}¢ max · {pinned.move}¢ move
+      {pinned.method === "forecast" && <> · {pinned.min_edge}¢ min. edge · {pinned.cost}¢ per forecast</>}
+    </p>}
     <div className={ui.cap}><span>Max order incl. fee</span><strong>{money(orderCap(rule))}</strong></div>
     <p className={ui.explain} data-forecast={forecast}>
       {forecast ? "The example uses noisy forecasts. In Python, supply your own YES probability by hand or from a model." :
@@ -74,6 +81,14 @@ function Export({ rule }: {rule: Rule}) {
 export default function Workbench() {
   const [rule, setRule] = useState(defaultRule);
   const [compare, setCompare] = useState(false);
+  const [pinned, setPinned] = useState<Rule | null>(null);
+  // Older bookmarks pointed at the replay when it lived on the homepage.
+  useEffect(() => {
+    if (location.protocol === "file:" || location.pathname !== "/") return;
+    if (["#replay", "#how-it-works", "#compare-seeds", "#ai-costs"].includes(location.hash)) {
+      location.replace("/replay" + location.hash);
+    }
+  }, []);
   const rows = run(rule);
   const stats = totals(rows);
   const change = (patch: Partial<Rule>) => setRule(current => ({ ...current, ...patch }));
@@ -88,7 +103,8 @@ export default function Workbench() {
     </div>
     <noscript>Enable JavaScript to edit the rule or <a href={GITHUB_URL + "/blob/" + sourceRevision + "/kalshi_toolbox/workbench.py"}>open the standalone Python file</a>.</noscript>
     <div className={ui.board}>
-      <Controls rule={rule} change={change} reset={() => { setRule(defaultRule); setCompare(false); }}/>
+      <Controls rule={rule} pinned={pinned} change={change} pin={() => setPinned(pinned ? null : rule)}
+        reset={() => { setRule(defaultRule); setCompare(false); setPinned(null); }}/>
       <section className={ui.results} aria-label="Simulation results">
         <div className={ui.toolbar}>
           <div className={ui.views} role="group" aria-label="View results">
@@ -102,8 +118,8 @@ export default function Workbench() {
             <Icon name="down" size={15}/>
           </label>
         </div>
-        {compare ? <SampleComparison rule={rule} select={sample => { change({sample}); setCompare(false); }}/> :
-          <ProfitChart rows={rows} stats={stats} rule={rule}/>}
+        {compare ? <SampleComparison rule={rule} pinned={pinned} select={sample => { change({sample}); setCompare(false); }}/> :
+          <ProfitChart pinned={pinned} rows={rows} stats={stats} rule={rule}/>}
       </section>
     </div>
     <div className={ui.notes}>
@@ -116,9 +132,20 @@ export default function Workbench() {
           No AI service or trading account is connected.</p>
       </details>
       <details>
-        <summary><Icon name="code" size={16}/> Python settings <Icon name="down" size={14}/></summary>
+        <summary><Icon name="code" size={16}/> Run locally <Icon name="down" size={14}/></summary>
         <pre><code>{preset(rule)}</code></pre>
-        <p>The download includes these settings and the whole simulator. With Python 3.12+, run <code>python3 strategy.py --csv</code> to print the ledger.</p>
+        <p>The Python download includes the simulator. Run <code>python3 strategy.py --csv</code> to print your decisions.</p>
+        <h3>Use the repository</h3>
+        <p>Save the files in a private folder called <code>paper-inputs</code> beside your checkout. From the repository root, run with Python 3.12+.</p>
+        <div className={ui.saveRules}>
+          <button type="button" onClick={() => downloadText("rule.json", ruleJson(rule), "application/json")}><Icon name="download" size={14}/> rule.json</button>
+          {pinned && <button type="button" onClick={() => downloadText("baseline.json", ruleJson({...pinned, sample: rule.sample}), "application/json")}>
+            <Icon name="download" size={14}/> baseline.json
+          </button>}
+        </div>
+        <pre><code>python3 -SB -m kalshi_toolbox.paper --demo --rule ../paper-inputs/rule.json{pinned && " --compare ../paper-inputs/baseline.json"}</code></pre>
+        <p><a href={GITHUB_URL + "/blob/e401c8aed77736e3ee560dcc5bae55285a1dc88e/docs/PAPER_STUDY.md"}
+          target="_blank" rel="noopener noreferrer">Test your own books and forecasts <Icon name="northeast" size={13}/></a></p>
       </details>
     </div>
     <DecisionTable key={preset(rule)} rows={rows} rule={rule} download={() =>
