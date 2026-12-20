@@ -125,8 +125,9 @@ def test_buy_cost_exactly_at_cap_passes_and_one_cent_over_blocks():
     cap_pct = settings.trading.max_position_size_pct
     equity = 100_000  # $1,000 -> cap = $1000 * pct/100
     cap_dollars = equity / 100 * cap_pct / 100
-    count = 10
+    count = 200  # $100 / 200 = 50¢, a valid per-contract limit.
     price_at_cap = int(round(cap_dollars / count * 100))  # cents per contract
+    assert 1 <= price_at_cap < 99
     c = _client()
     from unittest.mock import AsyncMock
     with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor.check", new=AsyncMock(return_value=_ok(equity))):

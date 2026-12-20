@@ -284,6 +284,28 @@ The CLI, MCP status tool, portfolio scripts and legacy compounder use this reade
 
 Check account scope before comparing [orders](https://docs.kalshi.com/api-reference/orders/get-orders) with positions. An unrestricted key can see all subaccounts by default on the orders endpoint while the positions request defaults to the primary account. Pagination does not reconcile these scopes, time differences between reads or ownership.
 
+## Check order terms without sending anything
+
+Use `build_order_v2_payload` for an offline translation. It creates a dictionary and never opens a connection. From an installed checkout, inspect a fictional NO request.
+
+```python
+from kalshi_toolbox.clients.kalshi_client import build_order_v2_payload
+
+body = build_order_v2_payload("DEMO", "example-only", "no", "buy", 1.25,
+                              type_="market", no_price=40)
+assert body["count"] == "1.25"
+assert (body["side"], body["price"]) == ("ask", "0.6000")
+assert body["time_in_force"] == "immediate_or_cancel"
+```
+
+The principal at the limit is 1.25 × 40¢ = 50¢. The [V2 order book](https://docs.kalshi.com/api-reference/orders/create-order-v2) quotes the YES leg on both sides. The client uses the requested NO cost when checking the cap. The comparison uses the serialized quantity and exact percentage, including equality. It excludes fees, existing holdings and other commitments. Reserve those separately and verify the market supports the quantity and tick size.
+
+**Compatibility.** This legacy interface accepts a single integer price from 1 to 99 cents for the selected side. For 40¢, supply `40`. Passing `0.40`, `40.0` or both prices raises an error. Sub-cent prices are unsupported here. Counts accept positive Python integers or floats with at most two decimal places. An extra decimal now fails even when rounding down would have fit. Never round up to clear a refusal.
+
+Use `market` for a priced immediate-or-cancel request or `limit` for a resting request. An optional expiration takes positive whole Unix seconds on a limit order. A reduce-only exception forces immediate-or-cancel and omits expiration. An unknown order type cannot default to a resting request. Each submission needs its own valid client order ID. Invalid local terms raise `KalshiInvalidOrder`, both a `KalshiOrderNotSent` and a `ValueError`.
+
+Run `python -m pytest -q tests/test_order_terms.py tests/test_reduce_only_exit.py` to check the boundaries with fake exchange calls.
+
 ## Resolving uncertainty
 
 ### Recovering a request after a timeout

@@ -270,14 +270,12 @@ def test_fractional_count_equal_to_held_passes():
     assert len(client.posts) == 1
 
 
-def test_count_serializing_to_held_passes():
-    # 40.004 serializes to "40.00", equal to held, so the exemption applies; the
-    # decision follows the wire value, not the raw float.
-    assert f"{40.004:.2f}" == "40.00"
+def test_extra_precision_is_rejected_even_if_rounding_would_equal_held():
+    # 40.004 used to become 40.00. Reject it before considering the exemption.
     client = _client(_pos("40.00"))
-    with _gov(LIMIT_HALT):
+    with _gov(LIMIT_HALT), pytest.raises(KalshiAPIError):
         _place(client, "sell", "yes", 40.004)
-    assert client.posts[0]["count"] == "40.00"
+    assert client.posts == []
 
 
 def test_count_serializing_above_held_blocked():

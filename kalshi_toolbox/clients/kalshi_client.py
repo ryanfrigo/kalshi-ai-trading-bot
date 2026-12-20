@@ -8,11 +8,11 @@ import base64
 import hashlib
 import hmac
 import json
-import math
 import os
+import re
 import time
-from decimal import ROUND_DOWN, Decimal
 from datetime import datetime, timedelta
+from fractions import Fraction
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Union
 from urllib.parse import urlencode
@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.config.trading_mode import run_blocks_write
+from kalshi_toolbox.utils.account_pages import hundredths
 from kalshi_toolbox.utils.order_lookup import check_create_identity, check_request_id, recover_recent_order
 from kalshi_toolbox.utils.strict_json import loads as strict_loads
 from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin
@@ -44,6 +45,10 @@ class KalshiOrderNotSent(KalshiAPIError):
     """A local check refused the order before transport was invoked."""
 
 
+class KalshiInvalidOrder(KalshiOrderNotSent, ValueError):
+    """Invalid local terms. Also a ValueError for legacy argument checks."""
+
+
 class KalshiOrderOutcomeUnknown(KalshiAPIError):
     """An order-creating POST may have landed but could not be confirmed.
 
@@ -53,12 +58,24 @@ class KalshiOrderOutcomeUnknown(KalshiAPIError):
     """
 
 
+def _buy_within_cap(payload: dict, equity_cents: int, cap_pct: float) -> bool:
+    """Compare the serialized principal to the exact percent of whole-cent equity."""
+    if (type(equity_cents) is not int or not 0 < equity_cents < 2**53
+            or type(cap_pct) not in (int, float) or not 0 < cap_pct <= 100):
+        return False
+    # Dollars per contract × hundredths of a contract = cents.
+    # The API price is on the YES book. A buy on the ask side buys NO.
+    yes = Fraction(payload["price"])
+    cost_cents = (yes if payload["side"] == "bid" else 1 - yes) * hundredths(payload["count"])
+    return cost_cents <= equity_cents * Fraction(str(cap_pct)) / 100
+
+
 def build_order_v2_payload(
     ticker: str,
     client_order_id: str,
     side: str,
     action: str,
-    count: int,
+    count: int | float,
     type_: str = "market",
     yes_price: Optional[int] = None,
     no_price: Optional[int] = None,
@@ -79,22 +96,40 @@ def build_order_v2_payload(
     ``reduce_only`` adds Kalshi's reduce_only flag and forces immediate_or_cancel
     (the exchange rejects reduce_only on anything else); expiration_time is GTC-only.
     """
-    side_l = side.lower()
-    action_l = action.lower()
+    if type(ticker) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", ticker):
+        raise ValueError("Invalid ticker")
+    if type(client_order_id) is not str:
+        raise ValueError("Invalid client_order_id")
+    if client_order_id:
+        check_request_id(client_order_id)
+    if type(type_) is not str or type_ not in ("market", "limit"):
+        raise ValueError("Expected order type 'market' or 'limit'")
+    if type(reduce_only) is not bool:
+        raise ValueError("Expected a boolean reduce_only flag")
+    if expiration_ts is not None and (
+        type_ != "limit" or type(expiration_ts) is not int or not 0 < expiration_ts < 2**63
+    ):
+        raise ValueError("Expiration requires a limit order and positive whole Unix seconds")
+    if type(count) not in (int, float) or not 0 < count < 10**13:
+        raise ValueError("Expected a positive contract count")
+    units = hundredths(count)
+    side_l = side.lower() if type(side) is str else None
+    action_l = action.lower() if type(action) is str else None
     if action_l not in ("buy", "sell"):
         raise ValueError(f"action must be 'buy' or 'sell', got {action!r}")
 
-    if side_l == "yes":
-        yes_leg_cents = yes_price
-    elif side_l == "no":
-        if no_price is None:
-            raise ValueError("no_price required for NO orders")
-        yes_leg_cents = 100 - no_price
-    else:
+    if side_l not in ("yes", "no"):
         raise ValueError(f"side must be 'yes' or 'no', got {side!r}")
-
-    if yes_leg_cents is None:
-        raise ValueError("a price (yes_price/no_price) is required")
+    if yes_price is not None and no_price is not None:
+        raise ValueError("Give only the price for the selected side")
+    price = yes_price if side_l == "yes" else no_price
+    if price is None:
+        if side_l == "no":
+            raise ValueError("no_price required for NO orders")
+        raise ValueError("a price (yes_price) is required")
+    if type(price) is not int or not 1 <= price <= 99:
+        raise ValueError("Use an integer price from 1 through 99 cents")
+    yes_leg_cents = price if side_l == "yes" else 100 - price
 
     # buy YES or sell NO => bid (buy the YES leg); sell YES or buy NO => ask.
     is_bid = (action_l == "buy" and side_l == "yes") or (action_l == "sell" and side_l == "no")
@@ -108,15 +143,15 @@ def build_order_v2_payload(
     payload: Dict[str, Any] = {
         "ticker": ticker,
         "side": new_side,
-        "count": f"{float(count):.2f}",
-        "price": f"{yes_leg_cents / 100:.4f}",
+        "count": f"{units // 100}.{units % 100:02d}",
+        "price": f"0.{yes_leg_cents:02d}00",
         "time_in_force": tif,
         "self_trade_prevention_type": "taker_at_cross",
     }
     if client_order_id:
         payload["client_order_id"] = client_order_id
-    if expiration_ts and tif == "good_till_canceled":
-        payload["expiration_time"] = int(expiration_ts)
+    if expiration_ts is not None and tif == "good_till_canceled":
+        payload["expiration_time"] = expiration_ts
     if reduce_only:
         payload["reduce_only"] = True
     return payload
@@ -591,7 +626,7 @@ class KalshiClient(TradingLoggerMixin):
         client_order_id: str,
         side: str,
         action: str,
-        count: int,
+        count: int | float,
         type_: str = "market",
         yes_price: Optional[int] = None,
         no_price: Optional[int] = None,
@@ -605,10 +640,10 @@ class KalshiClient(TradingLoggerMixin):
             client_order_id: Unique client order ID
             side: "yes" or "no"
             action: "buy" or "sell"
-            count: Number of contracts
+            count: Positive number of contracts with up to two decimals
             type_: Order type ("market" or "limit")
-            yes_price: Yes price in cents (for limit orders)
-            no_price: No price in cents (for limit orders)
+            yes_price: Integer cents for YES only, including immediate orders
+            no_price: Integer cents for NO only, including immediate orders
             expiration_ts: Order expiration timestamp
         
         Returns:
@@ -616,12 +651,12 @@ class KalshiClient(TradingLoggerMixin):
         """
         try:
             check_request_id(client_order_id)
+            payload = build_order_v2_payload(
+                ticker, client_order_id, side, action, count, type_,
+                yes_price, no_price, expiration_ts,
+            )
         except ValueError as exc:
-            raise KalshiOrderNotSent(str(exc)) from None
-        payload = build_order_v2_payload(
-            ticker, client_order_id, side, action, count, type_,
-            yes_price, no_price, expiration_ts,
-        )
+            raise KalshiInvalidOrder(str(exc)) from None
         reduce_only = False
         # --- risk governor gate ---
         # Every order passes the risk governor: daily-loss / drawdown halts and
@@ -648,24 +683,15 @@ class KalshiClient(TradingLoggerMixin):
                     r.startswith(("DAILY_LOSS:", "DRAWDOWN:")) for r in decision.reasons)
                 if limit_only and action.lower() == "sell":
                     held = await self._held_on_side(ticker, side)
-                    # Compare what is actually sent (count at 2dp, as the payload
-                    # serializes it) to held rounded DOWN to 2dp, never up.
+                    # Refuse unsupported precision on either side of the comparison.
                     if self._within_held(count, held):
                         # held is not net of resting orders; reduce_only is the backstop.
                         gate_error = None
                         reduce_only = True
-            else:
-                # Cost of the leg being bought: the explicit price for that side.
-                # (A buy NO costs the NO price, not the YES leg.)
-                side_price = yes_price if side.lower() == "yes" else no_price
-                if side_price is not None and action.lower() == "buy":
-                    cost = side_price / 100.0 * float(count)
-                    equity = decision.current_equity_cents / 100.0
-                    cap = equity * settings.trading.max_position_size_pct / 100.0
-                    if cost > cap:
-                        gate_error = (f"POSITION_CAP: order cost ${cost:.2f} exceeds "
-                                      f"{settings.trading.max_position_size_pct:.0f}% of "
-                                      f"equity ${equity:.2f}")
+            elif action.lower() == "buy" and not _buy_within_cap(
+                payload, decision.current_equity_cents, settings.trading.max_position_size_pct
+            ):
+                gate_error = "POSITION_CAP: invalid limit or order principal above cap"
         except Exception as gate_exc:  # governor infra failure: fail closed
             gate_error = f"RISK_GATE_UNAVAILABLE: {gate_exc}"
             try:
@@ -699,14 +725,13 @@ class KalshiClient(TradingLoggerMixin):
     
     @staticmethod
     def _within_held(count: Any, held: Optional[float]) -> bool:
-        """True iff the serialized count is positive and <= held floored to 2dp."""
-        if held is None or isinstance(count, bool) or not isinstance(count, (int, float)):
+        """Compare positive, representable quantities in hundredths of a contract."""
+        if type(count) not in (int, float) or type(held) not in (int, float):
             return False
-        if not (math.isfinite(count) and math.isfinite(held)):
+        try:
+            return 0 < hundredths(count) <= hundredths(held)
+        except ValueError:
             return False
-        sent = Decimal(f"{count:.2f}")
-        held_floor = Decimal(str(held)).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
-        return 0 < sent <= held_floor
 
     async def _held_on_side(self, ticker: str, side: str) -> Optional[float]:
         """Contracts currently held on ``side`` of ``ticker``; None if unconfirmable."""
