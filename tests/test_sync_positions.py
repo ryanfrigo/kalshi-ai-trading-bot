@@ -207,3 +207,75 @@ def test_the_script_exit_code_follows_the_sync(world, monkeypatch, reply, code):
     with pytest.raises(SystemExit) as e:
         runpy.run_path(str(script), run_name="__main__")
     assert e.value.code == code
+
+
+@pytest.mark.parametrize("row", [
+    {"ticker": "B"}, _row("B", None), _row("B", ""), _row("B", False), _row("B", True),
+    _row("B", []), _row("B", 0), _row("B", " "), _row("B", "1e-9999"),
+    _row("B", "1.001"), _row(" ", "1.00"), _row(" B", "1.00"), _row([], "0.00"),
+    _row("NEW1", "0.00"), _row("NEW1", "-1.00"), _row("NEW1", "5.00"),
+])
+async def test_bad_later_row_never_replaces_an_existing_stop(world, row):
+    await _seed(world.db_path)
+    world.pages = {None: {"market_positions": [_row("NEW1")], "cursor": "p"},
+                   "p": {"market_positions": [row], "cursor": ""}}
+    assert await sp.sync_positions_to_database() is False
+    assert _rows(world.db_path) == OLD_ONLY
+    with sqlite3.connect(world.db_path) as db:
+        assert db.execute("SELECT stop_loss_price FROM positions").fetchall() == [(0.2,)]
+
+
+@pytest.mark.parametrize("change", [
+    {}, {"cursor": None}, {"cursor": False}, {"cursor": 0}, {"cursor": "  "},
+    {"cursor": "", "error": "omit-this"}, {"cursor": "", "errors": ["omit-this"]},
+])
+async def test_only_a_complete_successful_response_can_clear_positions(world, change, capsys):
+    await _seed(world.db_path)
+    world.pages = {None: {"market_positions": [], **change}}
+    assert await sp.sync_positions_to_database() is False
+    assert _rows(world.db_path) == OLD_ONLY
+    output = capsys.readouterr()
+    assert "omit-this" not in output.out + output.err
+
+
+@pytest.mark.parametrize("row", [_row("NEW", "7.00"), _row("OLD", "-7.00"),
+                                  _row("OLD", "7.01"), {"ticker": "OLD"}])
+async def test_same_row_count_does_not_prove_reconciliation(world, row, capsys):
+    await _seed(world.db_path)
+    world.pages = {None: {"market_positions": [row], "cursor": ""}}
+    assert await sp.verify_sync() is False
+    assert "Sync successful" not in capsys.readouterr().out
+    assert _rows(world.db_path) == OLD_ONLY
+
+
+async def test_verification_accepts_matching_fractional_signed_contracts(world):
+    await _seed(world.db_path)
+    world.pages = {None: {"market_positions": [_row("NEW", "-0.05")], "cursor": ""}}
+    assert await sp.sync_positions_to_database() is True
+    assert await sp.verify_sync() is True
+
+
+async def test_failed_verification_reports_already_written_rows(world, monkeypatch, capsys):
+    await _seed(world.db_path)
+    world.pages = {None: {"market_positions": [_row("NEW")], "cursor": ""}}
+
+    async def failed():
+        return False
+
+    monkeypatch.setattr(sp, "verify_sync", failed)
+    assert await sp.main() is False
+    assert _rows(world.db_path) == [("NEW", "YES", 5)]
+    output = capsys.readouterr().out
+    assert "already replaced" in output and "no database rows changed" not in output
+
+
+@pytest.mark.parametrize("market", [
+    {"market": {**MARKET["market"], "ticker": "OTHER"}},
+    _quotes(yes_bid="0.7", yes_ask="0.4"), _quotes(yes_ask="1.2"),
+])
+async def test_mismatched_or_crossed_quote_cannot_replace_history(world, market):
+    await _seed(world.db_path)
+    world.pages = {None: {"market_positions": [_row("NEW1")], "cursor": ""}}
+    world.markets = {"NEW1": market}
+    assert await sp.sync_positions_to_database() is False
+    assert _rows(world.db_path) == OLD_ONLY

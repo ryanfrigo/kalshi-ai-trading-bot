@@ -3,18 +3,20 @@
 Position Sync Tool
 
 This script syncs your current Kalshi positions into the database
-so local reports show accurate data.
+for a local inventory snapshot. It cannot reconstruct historical cost or P&L.
 
 It reads every position and its market first, then replaces every local position
 row in one transaction. A failed read changes nothing. Entry prices become today's
 mid, and stops, strategy and exit-order ids on the old rows are lost. Closed-status
 rows are deleted too, and markets.has_position stays 1 on markets that lost their row.
 
-Stop the bot first: a run writing this table between the read and the commit is lost.
+Stop the bot and back up the database first. A concurrent write can be lost.
+A match verifies ticker, side and quantity only. Synced positions do not
+establish which process or user opened them.
 """
 
 import asyncio
-import math
+import re
 import sys
 import os
 from dataclasses import asdict
@@ -37,12 +39,30 @@ async def _read_all_positions(kalshi_client) -> List[Dict]:
     """Every market_positions row, or raise. A null list can't be told from a bad reply,
     and this list decides which local rows survive."""
     rows: List[Dict] = []
+    seen = set()
 
     async def page(**kw):
         resp = await kalshi_client.get_positions(**kw)
         if not isinstance(resp, dict) or not isinstance(resp.get('market_positions'), list):
             raise RuntimeError("positions reply has no market_positions list")
-        rows.extend(resp['market_positions'])
+        # A destructive replacement needs an explicit end to pagination.
+        # https://docs.kalshi.com/getting_started/pagination
+        cursor = resp.get("cursor")
+        if (not isinstance(cursor, str) or not cursor.isprintable()
+                or any(c.isspace() for c in cursor) or "error" in resp or "errors" in resp):
+            raise RuntimeError("incomplete positions response")
+        for row in resp["market_positions"]:
+            ticker = row.get("ticker") if isinstance(row, dict) else None
+            if (not isinstance(ticker, str) or not ticker or not ticker.isprintable()
+                    or any(c.isspace() for c in ticker) or ticker in seen):
+                raise RuntimeError("invalid or repeated position ticker")
+            # signed_position defaults an absent field to flat. Never let that
+            # fallback or a rounded-to-zero malformed count decide a deletion.
+            raw = row.get("position_fp")
+            if not isinstance(raw, str) or not re.fullmatch(r"-?[0-9]{1,13}(?:\.[0-9]{1,2})?", raw):
+                raise RuntimeError("unreadable fixed-point position count")
+            seen.add(ticker)
+            rows.append(row)
         return resp
 
     await _fetch_all_pages(page, 'market_positions')
@@ -74,20 +94,18 @@ async def sync_positions_to_database():
         total_value = 0
 
         for kalshi_pos in market_positions:
-            ticker = kalshi_pos.get('ticker')
+            ticker = kalshi_pos["ticker"]
             position_count = signed_position(kalshi_pos)
-            if not math.isfinite(position_count):
-                raise RuntimeError(f"position row has an unreadable count: {kalshi_pos}")
             if position_count == 0:
                 continue
-            if not ticker:
-                raise RuntimeError(f"position row has no ticker: {kalshi_pos}")
 
             # Get market data for pricing
             market_data = await kalshi_client.get_market(ticker)
             if not market_data or 'market' not in market_data:
                 raise RuntimeError(f"no market data for {ticker}")
             market_info = market_data['market']
+            if market_info.get('ticker', ticker) != ticker:
+                raise RuntimeError('quote belongs to a different market')
 
             # Determine side and current price
             side = 'YES' if position_count > 0 else 'NO'
@@ -96,7 +114,7 @@ async def sync_positions_to_database():
             # The exit logic reads this as an entry price, so half a quote can't stand in
             yes_bid, yes_ask, no_bid, no_ask = get_market_prices(market_info)
             bid, ask = (yes_bid, yes_ask) if position_count > 0 else (no_bid, no_ask)
-            if not (bid > 0 and ask > 0 and 0 < current_price < 1):
+            if not (0 < bid <= ask <= 1 and 0 < current_price < 1):
                 raise RuntimeError(f"no two-sided {side} quote for {ticker}: bid {bid}, ask {ask}")
 
             new_positions.append(Position(
@@ -140,10 +158,8 @@ async def sync_positions_to_database():
         
         return True
         
-    except Exception as e:
-        print(f"❌ Error syncing positions: {e}")
-        import traceback
-        traceback.print_exc()
+    except Exception as exc:
+        print(f"❌ Position sync failed ({type(exc).__name__}). Check the source and database.")
         return False
         
     finally:
@@ -181,35 +197,30 @@ async def close_database_position(db_manager: DatabaseManager, position: Positio
         await db.commit()
 
 
-async def verify_sync():
-    """Verify the sync worked correctly."""
-    
+async def verify_sync() -> bool:
+    """Compare actual holdings. Matching counts alone can hide a different market or side."""
     print("\n🔍 Verifying sync results...")
-    
     kalshi_client = KalshiClient()
     db_manager = DatabaseManager()
-    
     try:
         await db_manager.initialize()
-        
-        # Get Kalshi positions
-        kalshi_positions = await _read_all_positions(kalshi_client)
-        kalshi_active = len([p for p in kalshi_positions if signed_position(p) != 0])
-        
-        # Get database positions
-        db_positions = await db_manager.get_open_positions()
-        
-        print(f"📊 Kalshi active positions: {kalshi_active}")
-        print(f"💾 Database open positions: {len(db_positions)}")
-        
-        if kalshi_active == len(db_positions):
-            print("✅ Sync successful - counts match!")
-        else:
-            print("⚠️ Counts don't match - may need to run sync again")
-            
-    except Exception as e:
-        print(f"❌ Error verifying sync: {e}")
-        
+        rows = await _read_all_positions(kalshi_client)
+        expected = sorted(
+            (row["ticker"], "YES" if count > 0 else "NO", abs(count))
+            for row in rows if (count := signed_position(row)) != 0
+        )
+        positions = await db_manager.get_open_positions()
+        actual = sorted((p.market_id, p.side, p.quantity) for p in positions)
+        print(f"📊 Kalshi active positions: {len(expected)}")
+        print(f"💾 Database open positions: {len(actual)}")
+        if actual != expected:
+            print("⚠️ Holdings differ. Reconcile tickers, sides and quantities before continuing.")
+            return False
+        print("✅ Sync successful - counts match, including ticker, side and quantity.")
+        return True
+    except Exception as exc:
+        print(f"❌ Could not verify positions ({type(exc).__name__}).")
+        return False
     finally:
         await kalshi_client.close()
         await db_manager.close()
@@ -221,14 +232,16 @@ async def main():
     print("🔄 Position Database Sync Tool")
     print("=" * 50)
     print("This will sync your current Kalshi positions into the database")
-    print("so `cli.py status` and `cli.py history` show accurate counts and P&L.")
+    print("This replaces local position history, entry prices and stops. It cannot recover P&L.")
     print()
     
     # Run sync
     success = await sync_positions_to_database()
     
     if success:
-        await verify_sync()
+        if not await verify_sync():
+            print("\n❌ Local rows already replaced. Verification failed. Reconcile before continuing.")
+            return False
         print("\n🎉 Position sync complete!")
     else:
         print("\n❌ Sync failed, no database rows changed - check errors above")
