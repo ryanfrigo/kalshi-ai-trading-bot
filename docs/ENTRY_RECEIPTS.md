@@ -191,6 +191,23 @@ An old row without a label can have ambiguous provenance. Keep automatic trading
 
 The local reservation must still match its original strategy and rationale when the bot claims it and when it records a reply. If ownership changes before submission, the buy stops. If it changes while a reply is in flight, the pending receipt remains for review. Stale cleanup skips owner-managed rows and checks the original terms and absence of a receipt in one database transaction. A local match cannot detect a trade on another device between exchange reads.
 
+### How much can be priced?
+
+Run the [read-only position report](../kalshi_toolbox/risk/position_report.py) with four invented holdings. It requires no account, network or packages in demo mode.
+
+```sh
+python3 -SB -m kalshi_toolbox.risk.position_report --demo
+python3 -SB -m kalshi_toolbox.risk.position_report --demo --json
+```
+
+Half a YES contract at a bid of $0.4001 and one quarter of a NO contract at $0.61 have a combined bid value of **$0.35255**. Rounding each row to cents would hide detail. A third holding has a zero bid and the fourth quote failed. Both stay unpriced. Their reported exposure is **$1.36**. The subtotal covers only two holdings. A zero-bid market and a failed request count separately. Neither is proof of a loss.
+
+With a configured client, `--equity` **replaces** `--demo` and requests authenticated [position data](https://docs.kalshi.com/api-reference/portfolio/get-positions) plus [market quotes](https://docs.kalshi.com/api-reference/market/get-market). Pass current equity in dollars for that same scope. Do not put private figures in shared shell history. The tool makes no order calls. It checks [fractional quantities](https://docs.kalshi.com/getting_started/fixed_point_migration), keeps all nonzero positions and rejects ambiguous inventory. A missing or unusable quote withholds that group's value and the overall bid total. `complete` describes quote coverage only.
+
+**Changes for script users.** The [original script](../scripts/portfolio_risk.py) still works. Series names are masked unless you request `--show-families`. Treat even masked totals as private. Check `complete` before using `total_value_bid_marked`, which can now be null. `marked_subtotal` and `unmarked_exposure` explain why. The legacy cost and maximum-loss fields mirror reported exposure. Use `exposure_pct_equity` for concentration. A prefix can group unrelated dates and miss correlations across series.
+
+A displayed bid provides an indication only. The tool does not check available depth, include resting orders or fees, verify ownership, reconcile external cash flows, or calculate realizable liquidation value. Quotes arrive at different times. Never use these totals as a statement of performance or authorization to trade.
+
 ## When a position or order list is incomplete
 
 An exit needs both a confirmed holding and the resting orders against it. The single-ticker guards stop on a missing, malformed or nonempty [pagination cursor](https://docs.kalshi.com/getting_started/pagination), even when a page is short. They also stop on an error, an unrelated ticker, duplicate position rows or contradictory order directions. No partial page can establish that a reservation is safe to clear.
