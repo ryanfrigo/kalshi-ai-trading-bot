@@ -451,7 +451,8 @@ class _FillClient(_MarketClient):
         self.order = order
         self.held = held
     async def get_positions(self, ticker=None):
-        return {"cursor": "", "market_positions": [{"ticker": ticker, "position_fp": self.held}]}
+        rows = [{"ticker": "KXX-1", "position_fp": self.held}] if ticker in (None, "KXX-1") else []
+        return {"cursor": "", "market_positions": rows}
     async def _held_on_side(self, ticker, side):
         return max(0.0, float(self.held) * (1 if side == "yes" else -1))
     async def place_order(self, **kw):

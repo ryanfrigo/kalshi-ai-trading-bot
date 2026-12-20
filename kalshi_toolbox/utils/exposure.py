@@ -2,10 +2,12 @@
 
 import hashlib
 import json
+from contextlib import aclosing
+from copy import deepcopy
 from dataclasses import dataclass
 from decimal import Decimal
 
-from kalshi_toolbox.utils.balances import fixed_amount, fixed_count, money_math
+from kalshi_toolbox.utils.balances import fixed_amount, fixed_count, money_math, require_whole_alias
 from kalshi_toolbox.utils.order_evidence import (
     direction,
     identifier,
@@ -17,7 +19,7 @@ from kalshi_toolbox.utils.order_values import (
     reported_limit as reported_limit,
     resting_prices as resting_prices,
 )
-from kalshi_toolbox.utils.pagination import fetch_all_pages
+from kalshi_toolbox.utils.pagination import MAX_PAGES, fetch_all_pages, iter_pages, successful_read
 
 
 def matches_market(row: dict, ticker: str) -> bool:
@@ -97,6 +99,95 @@ def evidence_key(rows: object) -> bytes:
     return hashlib.sha256(data.encode("ascii")).digest()
 
 
+def _remember(rows: dict[str, str], row: dict, field: str) -> None:
+    """Freeze each row before another page can reuse the adapter's buffers."""
+    if not isinstance(row, dict) or not successful_read(row):
+        raise ValueError("Invalid portfolio record")
+    require_primary(row)
+    key = identifier(row.get(field))
+    if key in rows:
+        raise ValueError("Repeated portfolio record")
+    rows[key] = evidence_key(row).hex()
+
+
+async def review_positions(
+    client, ticker: str, *, max_pages: int = MAX_PAGES
+) -> tuple[dict | None, bytes]:
+    """Return one holding and an in-memory comparison of all supplied positions.
+
+    Unfiltered pages can cover multiple markets per event. Never infer a
+    market's parent from its name. Legacy readers may omit event summaries.
+    https://docs.kalshi.com/api-reference/portfolio/get-positions
+    """
+    markets: dict[str, str] = {}
+    events: dict[str, str] = {}
+    coverage: set[bool] = set()
+    selected = None
+
+    async def read(**params):
+        page = await client.get_positions(**params)
+        if not isinstance(page, dict):
+            raise ValueError("Missing positions")
+        coverage.add("event_positions" in page)
+        totals = page.get("event_positions", [])
+        if len(coverage) != 1 or not isinstance(totals, list):
+            raise ValueError("Inconsistent event coverage")
+        for event in totals:
+            _remember(events, event, "event_ticker")
+            if "event_exposure_dollars" in event:
+                cost = fixed_amount(event["event_exposure_dollars"])
+                require_whole_alias(event, "event_exposure", cost, 100)
+        return page
+
+    stream = iter_pages(read, "market_positions", ticker=None, page_size=None, max_pages=max_pages)
+    async with aclosing(stream):
+        async for page in stream:
+            for row in page:
+                _remember(markets, row, "ticker")
+                market = row["ticker"]
+                if "position_fp" not in row:
+                    raise ValueError("Missing fixed-point position")
+                holding_cost(row, market)
+                if market == ticker:
+                    selected = deepcopy(row)
+    return selected, evidence_key([markets, events if True in coverage else None])
+
+
+async def review_resting(
+    client, ticker: str, *, max_pages: int = MAX_PAGES
+) -> tuple[list[dict], bytes]:
+    """Return the selected orders while comparing every visible working order."""
+    seen, requests, selected = {}, set(), []
+    stream = iter_pages(
+        client.get_orders,
+        "orders",
+        status="resting",
+        ticker=None,
+        page_size=None,
+        max_pages=max_pages,
+    )
+    async with aclosing(stream):
+        async for page in stream:
+            for row in page:
+                _remember(seen, row, "order_id")
+                if row.get("client_order_id") not in (None, ""):
+                    request = identifier(row["client_order_id"])
+                    if request in requests:
+                        raise ValueError("Repeated resting request")
+                    requests.add(request)
+                resting_cost(row)
+                direction(row)
+                if matches_market(row, ticker):
+                    selected.append(deepcopy(row))
+    return selected, evidence_key(seen)
+
+
+def funding_key(balance: dict) -> bytes:
+    """Keep sub-cent changes visible without comparing volatile read timestamps."""
+    terms = ("balance", "portfolio_value", "balance_dollars", "portfolio_value_dollars")
+    return evidence_key({name: balance[name] for name in terms if name in balance})
+
+
 @dataclass(frozen=True, repr=False)
 class SaleReview:
     ticker: str
@@ -122,7 +213,8 @@ async def available_to_sell(
         position = position_for(positions, ticker)
         signed = position_size(position, ticker) if position is not None else Decimal(0)
         if position is not None:
-            holding_cost(position, ticker)  # Matching snapshots can still contain conflicting units.
+            # Matching snapshots can still contain conflicting units.
+            holding_cost(position, ticker)
         held = max(signed if side.lower() == "yes" else signed.copy_negate(), Decimal(0))
         position_key = evidence_key(position)
     else:

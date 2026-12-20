@@ -487,7 +487,7 @@ async def test_final_entry_check_includes_later_pages(ex, monkeypatch, recheck):
         page = await original(self, **kwargs)
         final, cursor = _IN_PLACE_ORDER.get(), kwargs.get("cursor")
         seen.append((final, cursor))
-        assert kwargs["ticker"] == "T-A" and kwargs["status"] == "resting"
+        assert kwargs["ticker"] is None and kwargs["status"] == "resting"
         rows = [_resting_entry("first"), _resting_entry("second")]
         if final:
             if recheck == "reordered":

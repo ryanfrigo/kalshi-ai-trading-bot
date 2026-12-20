@@ -36,9 +36,9 @@ from kalshi_toolbox.utils.fees import affordable_contracts
 from kalshi_toolbox.utils.market_quote import MarketQuote, fetch_active_quote
 from kalshi_toolbox.utils.exposure import (
     SaleReview, available_to_sell, evidence_key, holding_cost, holding_quantity, matches_market,
-    position_for, resting_cost, resting_terms,
+    funding_key, position_for, resting_cost, resting_terms, review_positions, review_resting,
 )
-from kalshi_toolbox.utils.order_evidence import direction, identifier, position_size
+from kalshi_toolbox.utils.order_evidence import direction, position_size
 from kalshi_toolbox.utils.records import RecordError
 from kalshi_toolbox.utils.pagination import fetch_all_pages
 
@@ -215,7 +215,7 @@ async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
 class _Commitments:
     cents: int
     opposite: bool
-    evidence: bytes | None
+    evidence: tuple[bytes, bytes] | None
 
 
 async def _committed_cents(kalshi_client, ticker: str, price_cents: int) -> int:
@@ -232,13 +232,26 @@ async def _entry_commitments(kalshi_client, ticker: str, price_cents: int, *,
     limit. Count the full contract face when the cost is unavailable.
     Include both sides and never net a resting exit against a holding.
     """
-    options = dict(ticker=ticker, page_size=None, max_pages=_EXPOSURE_MAX_PAGES)
-    held = await fetch_all_pages(kalshi_client.get_positions, "market_positions", **options)
-    resting = await fetch_all_pages(kalshi_client.get_orders, "orders", status="resting", **options)
-    position = position_for(held, ticker)
+    evidence = None
+    if snapshot:
+        # Size this market only. A change anywhere else can still invalidate
+        # the decision, even when cash and the account mark stay constant.
+        position, holdings = await review_positions(
+            kalshi_client, ticker, max_pages=_EXPOSURE_MAX_PAGES
+        )
+        resting, working = await review_resting(
+            kalshi_client, ticker, max_pages=_EXPOSURE_MAX_PAGES
+        )
+        evidence = (holdings, working)
+    else:
+        options = dict(ticker=ticker, page_size=None, max_pages=_EXPOSURE_MAX_PAGES)
+        held = await fetch_all_pages(kalshi_client.get_positions, "market_positions", **options)
+        resting = await fetch_all_pages(
+            kalshi_client.get_orders, "orders", status="resting", **options
+        )
+        position = position_for(held, ticker)
     total = Decimal(0)
     context = money_math()
-    orders = {}
     opposite = False
     if position is not None:
         size, cost = holding_cost(position, ticker)
@@ -250,20 +263,11 @@ async def _entry_commitments(kalshi_client, ticker: str, price_cents: int, *,
     for order in resting:
         if matches_market(order, ticker):
             size, cost = resting_cost(order)
-            if snapshot:
-                oid = identifier(order.get("order_id"))
-                if oid in orders:
-                    raise ValueError("Repeated resting order")
-                orders[oid] = order
             outcome = direction(order) if snapshot else resting_terms(order)[0]
             if side is not None and outcome is not None and side != outcome:
                 opposite = True
             reserve = max(context.multiply(cost, 100), context.multiply(size, price_cents))
             total = context.add(total, reserve)
-    # A cost alone can hide a position flip, a replacement or a changed
-    # limit. Compare complete rows independent of page order. Keep private
-    # account evidence in memory only, outside the journal and order body.
-    evidence = evidence_key([position, orders]) if snapshot else None
     return _Commitments(math.ceil(total), opposite, evidence)
 
 
@@ -467,7 +471,8 @@ async def place_guarded_order(
     bal = await kalshi_client.get_balance()
     try:
         cash = amount_cents(bal, "balance")
-    except ValueError:
+        funding = funding_key(bal) if quote is not None and not dry else None
+    except (ValueError, TypeError):
         return {"ok": False, "reason": "cash_unreadable"}
     try:
         commitments = await _entry_commitments(
@@ -526,9 +531,11 @@ async def place_guarded_order(
         if equity != decision.current_equity_cents or commitments.evidence is None:
             return False
         latest = await _entry_commitments(kalshi_client, ticker, price_cents, snapshot=True, side=side)
-        now, marks = balance_cents(await kalshi_client.get_balance())
+        current = await kalshi_client.get_balance()
+        now, marks = balance_cents(current)
         limit = settings.trading.max_position_size_pct
-        return (now == cash and now + marks == equity and latest == commitments
+        return (funding_key(current) == funding and now == cash and now + marks == equity
+                and latest == commitments
                 and type(limit) is type(configured) and limit == configured)
 
     return await _submit_journaled(
