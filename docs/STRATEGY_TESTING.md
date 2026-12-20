@@ -6,6 +6,7 @@ Pick a question and a baseline before you open a test window. For example, does 
 | --- | --- | --- |
 | Two price or forecast rules | [Browser builder](https://kalshi-community.vercel.app/) | Side, size, price, fees and visible depth across fictional samples |
 | Timestamps and public books | [Paper runner](PAPER_STUDY.md) | Partial fills, correlated contracts, forecast age, costs and unresolved exposure |
+| Two rules chosen using past results | `python3 -SB -m kalshi_toolbox.paper --demo --walk-forward 3 --compare examples/forecast.json` | [Would switching have helped](PAPER_STUDY.md#would-switching-rules-have-helped) after paying to monitor both rules? |
 | One group of markets still open | `python3 -SB -m examples.09_forward_check` | [Record the decisions first](PAPER_STUDY.md#record-decisions-before-settlement) and score every market later without rerunning the strategy |
 | A Python function | `python cli.py backtest --demo --strategy examples/07_backtest_strategy.py` | Daily entry logic and the simulator's order and risk checks |
 

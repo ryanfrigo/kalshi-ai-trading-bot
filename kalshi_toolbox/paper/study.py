@@ -346,11 +346,17 @@ def evaluate(
     return _evaluate(books, forecasts, outcomes, _freeze(rule, books, forecasts, limits), limits)
 
 
-def _evaluate(books, forecasts, outcomes, rule: Rule | Plan, limits: Limits) -> Report:
+def _evaluate(
+    books, forecasts, outcomes, rule: Rule | Plan, limits: Limits,
+    *, charges: tuple[Request, ...] | None = None,
+) -> Report:
+    """Explicit charges also fund observation of an unselected forecast rule."""
     ledger = _Ledger(limits)
     plan = rule if isinstance(rule, Plan) else None
-    itemized = rule.method == "forecast" and isinstance(forecasts, RequestLog)
-    calls = forecasts.attempts if itemized else ()
+    if charges is None and rule.method == "forecast" and isinstance(forecasts, RequestLog):
+        charges = forecasts.attempts
+    itemized = charges is not None
+    calls = charges or ()
     if itemized:
         rule = replace(rule, cost=0)
     scores: dict[str, tuple[int, int]] = {}

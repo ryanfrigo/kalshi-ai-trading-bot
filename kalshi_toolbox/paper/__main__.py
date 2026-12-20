@@ -46,6 +46,10 @@ def _parser():
     )
     split = parser.add_mutually_exclusive_group()
     split.add_argument(
+        "--walk-forward", type=int, metavar="WINDOWS",
+        help="compare past winners with fixed A on a warmup and at least two test windows",
+    )
+    split.add_argument(
         "--holdout-pct",
         type=int,
         metavar="PERCENT",
@@ -96,7 +100,8 @@ def run(args) -> dict:
     overrides = {"cash": args.cash_cents, "per_order": args.order_cents,
                  "per_event": args.event_cents, "forecast_age": args.max_age}
     supplied = {k: v for k, v in overrides.items() if v is not None}
-    split = args.holdout_pct is not None or args.holdout_from is not None
+    walk = args.walk_forward is not None
+    split = walk or args.holdout_pct is not None or args.holdout_from is not None
     if args.score:
         if not args.sha256 or any((args.freeze, a, b, args.rule, args.compare, args.sample,
                                    supplied, split, args.decisions, args.explain)):
@@ -118,7 +123,9 @@ def run(args) -> dict:
     if args.decisions and not args.json:
         raise ValueError("Detailed output requires --json")
     rule, sample = records.load_rule(args.rule) if args.rule else (RULE, SAMPLE)
-    if args.requests and rule.method != "forecast":
+    if walk and (not args.compare or b or args.decisions or args.explain):
+        raise ValueError("Use --walk-forward with --compare, one shared source and aggregate output")
+    if args.requests and rule.method != "forecast" and not walk:
         raise ValueError("Use --requests with a forecast rule")
     limits = Limits(**supplied)
     if args.demo:
@@ -149,6 +156,14 @@ def run(args) -> dict:
 
         return freeze(args.freeze, inputs[0], inputs[1], rule=rule, other=second,
                       other_forecasts=alternate, limits=limits)
+    if walk:
+        from kalshi_toolbox.paper.windows import walk_forward
+
+        return {
+            "source": "fictional" if args.demo else "local", "sample": sample,
+            "limits": asdict(limits), "rule": asdict(rule), "comparison_rule": asdict(second),
+            **walk_forward(*inputs, rule=rule, other=second, windows=args.walk_forward, limits=limits),
+        }
     if split:
         if args.decisions:
             raise ValueError("Holdout checks produce aggregates only. Omit --decisions")
@@ -323,6 +338,31 @@ def _print_holdout(report: dict):
         print(f"Holdout +{extra}¢ skipped because a total move would exceed 10¢")
 
 
+def _print_windows(report):
+    warmup = report["warmup"]
+    print(f"Warmup · {_count(warmup['events'], 'event')} · A {_amount(warmup['a_cents'])} · "
+          f"B {_amount(warmup['b_cents'])} · monitoring {_amount(warmup['monitoring_cents'])}")
+    print("A is fixed. Choose B only when it led in completed prior windows.")
+    print("Each window starts with fresh cash. The choice pays for monitoring both rules.")
+    print("Window   Events   Prior B−A   Pick     A net     B net    Selected")
+    for i, row in enumerate(report["windows"], 1):
+        prior = "none" if row["prior_gap_cents"] is None else _amount(row["prior_gap_cents"])
+        print(f"{i:>6}   {row['events']:>6}   {prior:>9}   {row['choice']:>4}   "
+              f"{_amount(row['a_cents']):>7}   {_amount(row['b_cents']):>7}   "
+              f"{_amount(row['selected_cents']):>9}")
+    if report["missing"]:
+        print(f"{_count(report['missing'], 'outcome')} pending. Combined totals withheld.")
+        return
+    summary = report["summary"]
+    print(f"Selected {_amount(summary['selected_cents'])} · fixed A {_amount(summary['baseline_cents'])} · "
+          f"gap {_amount(summary['gap_cents'])} · monitoring {_amount(summary['monitoring_cents'])} included")
+    for row in [summary, *report["stress"]]:
+        print(f"+{row['extra_cents']}¢ move · gap after setup {_amount(row['gap_after_setup_cents'])} · "
+              f"without best event {_amount(row['gap_after_setup_without_best_event_cents'])}")
+    for move in report["skipped_extra_cents"]:
+        print(f"+{move}¢ move unavailable. A rule would exceed 10¢ of adverse movement.")
+
+
 def _print_forward(report):
     label = "Fictional" if report["source"] == "fictional" else "Local records"
     print(f"{label} · paper only · {_count(report['markets'], 'market')} · {_count(report['events'], 'event')}")
@@ -363,6 +403,9 @@ def main():
         return
     label = f"Fictional sample {report['sample']}" if args.demo else "Local records"
     print(f"{label} · paper only")
+    if "windows" in report:
+        _print_windows(report)
+        return
     if "split" in report:
         _print_holdout(report)
         return

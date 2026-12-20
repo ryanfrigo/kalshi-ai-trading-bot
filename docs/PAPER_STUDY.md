@@ -122,6 +122,50 @@ python3 -SB -m kalshi_toolbox.paper --books ../paper-inputs/books.jsonl \
 
 Changing rules after seeing these outcomes turns this slice into development data. Reserve new observations before drawing another conclusion. A positive comparison can still be a loss. Inspect absolute net, traded events, costs, missing observations and unresolved positions before interpreting it.
 
+## Would switching rules have helped?
+
+Start with fixed rule A and one alternative B. Split the recording into one warmup and three test windows. At each new window, choose B only if its cumulative net in fully observed prior windows exceeds A's. Keep A on a tie or if nothing has finished.
+
+```sh
+python3 -SB -m kalshi_toolbox.paper --demo --walk-forward 3 --compare examples/forecast.json
+```
+
+On fictional sample 1, the forecast rule leads by $8.14 after the warmup. The next 12 events cost it $6.13 while buying YES earns $2.72. By the second decision the lead has vanished.
+
+| Window | Prior B minus A | Pick | Fixed A | Forecast B | Selected after monitoring |
+| --- | ---: | :---: | ---: | ---: | ---: |
+| First | +$8.14 | B | +$2.72 | −$6.13 | −$6.13 |
+| Second | −$0.71 | A | +$0.47 | +$3.82 | +$0.35 |
+| Third | +$2.64 | B | +$3.08 | −$0.16 | −$0.16 |
+
+The second window costs 12¢ to keep observing B even though A was selected. Over all three tests the selector loses $5.94 and fixed A earns $6.27. Counting the 12¢ warmup forecast bill brings the gap to **−$12.33**. The warmup's hypothetical trades never enter the test profit.
+
+### Try the same experiment in Python
+
+```python
+from kalshi_toolbox.paper.study import synthetic
+from kalshi_toolbox.paper.windows import walk_forward
+from kalshi_toolbox.workbench import Rule
+
+for sample in range(1, 7):
+    result = walk_forward(
+        *synthetic(sample), rule=Rule("yes"), other=Rule("forecast", cost=1), windows=3,
+    )
+    base = result["summary"]
+    stressed = result["stress"][-1]
+    print(sample, base["gap_after_setup_cents"],
+          base["gap_after_setup_without_best_event_cents"], stressed["gap_after_setup_cents"])
+```
+
+Require all three gaps to be positive on four of six samples. Only samples 3 and 6 qualify. Replace the second rule with `Rule("no")` to try two price rules. None qualify. These six familiar fixtures help find mistakes in the evaluation. Reserve new data before making a performance claim.
+
+### How to read the windows
+
+- **Inputs.** Use `--books`, `--outcomes`, `--rule` and `--compare` for recordings. Add one shared `--forecasts` file or [request log](#pay-once-per-forecast-request) when using a forecast. Python also accepts [trusted decision functions](STRATEGY_TESTING.md#write-a-decision-function). The callback sees each eligible quote once, in time order.
+- **Timing.** Fix the market list, observation schedule, window count and candidate rules ahead of time. Windows group distinct event debut timestamps as evenly as possible. Ties stay together. A later quote or listing from the same event stays with that event. A prior window becomes eligible only after its last settlement and recorded charge, strictly before the next choice. Overlap can delay a whole window. Missing outcomes, even on skips, withhold combined totals.
+- **Costs.** The selector pays once for the shared stream. A forecast rule's standalone net includes that same cost. A standalone price rule needs no forecasts. For this comparison the estimate covers every snapshot, including skipped and unusable books. Recorded attempts replace that estimate and include failed calls. Charges affect available cash at the time incurred. Each window rounds total forecast cost up to whole cents.
+- **Interpretation.** Each window gets fresh paper cash. Overlapping windows can commit that budget simultaneously. The sums compare experiments and do not represent one funded account. Removing the strongest relative event subtracts its contribution without reallocating capital. Worse-price checks keep the original selections and proposals. The report omits price moves beyond the 10¢ bound. Use `--json` for the aggregate figures.
+
 ## Explain a change in profit
 
 [Open the missed fill](https://kalshi-community.vercel.app/#missed-fill) or replay the same case in Python. This example uses worse prices and produces a higher simulated profit.
