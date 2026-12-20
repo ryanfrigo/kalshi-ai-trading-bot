@@ -7,7 +7,12 @@ from dataclasses import dataclass
 import re
 
 from kalshi_toolbox.utils.account_scope import require_primary
-from kalshi_toolbox.utils.balances import balance_cents, fixed_amount, require_whole_alias
+from kalshi_toolbox.utils.balances import (
+    balance_cents,
+    fixed_amount,
+    has_position_mark,
+    require_whole_alias,
+)
 from kalshi_toolbox.utils.exposure import holding_cost
 from kalshi_toolbox.utils.pagination import fetch_all_pages
 
@@ -43,8 +48,7 @@ async def read_portfolio(client, *, allow_cash_only: bool = False) -> Portfolio:
     """
     balance = await client.get_balance()
     cash, mark = balance_cents(balance)
-    # A sub-cent mark still requires inventory even when it rounds down to zero.
-    marked = mark > 0 or fixed_amount(balance.get("portfolio_value_dollars", "0")) > 0
+    marked = has_position_mark(balance)
     markets, events = set(), set()
     held = 0
 

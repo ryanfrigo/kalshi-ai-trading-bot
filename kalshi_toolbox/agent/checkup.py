@@ -20,7 +20,7 @@ from kalshi_toolbox.risk.risk_governor import (
     resolve_state_path, roll_state, runtime_file,
 )
 from kalshi_toolbox.utils.balances import (
-    balance_cents, exact_amounts, fixed_count, signed_count,
+    balance_cents, exact_amounts, fixed_count, has_position_mark, signed_count,
 )
 from kalshi_toolbox.utils.daily_receipts import DEFAULT_DAILY_PATH, DailyReceipts
 from kalshi_toolbox.utils.exposure import evidence_key, holding_cost, matches_market, resting_cost
@@ -139,13 +139,14 @@ def _basis_above(rows: list, holdings: dict[str, Decimal], cap: Decimal) -> bool
     """Compare the exchange's remaining cost basis, excluding fees, with the cap in dollars."""
     above = False
     for row in rows:
-        if row["ticker"] in holdings:
-            if "market_exposure_dollars" not in row:
-                raise ValueError("missing cost basis")
-            _, cost = holding_cost(row, row["ticker"])
-            if cost > holdings[row["ticker"]]:
-                raise ValueError("invalid cost basis")
-            above |= cost > cap
+        ticker = row["ticker"]
+        if ticker in holdings and "market_exposure_dollars" not in row:
+            raise ValueError("missing cost basis")
+        # Fully exited markets can carry past trading volume, but no remaining cost.
+        _, cost = holding_cost(row, ticker)
+        if cost > holdings.get(ticker, 0):
+            raise ValueError("invalid cost basis")
+        above |= cost > cap
     return above
 
 
@@ -231,12 +232,14 @@ async def _screen(client, today: date) -> tuple[list[str], list[bytes]]:
     marks = []
     issues = []
     cash = equity = 0
+    marked = False
     try:
         balance = await client.get_balance()
         available, value = balance_cents(balance)
         marks.append(evidence_key(balance))
         if available + value <= 0:
             raise ValueError
+        marked = has_position_mark(balance)
         cash, equity = available, available + value
     except Exception:
         issues.append("balance")
@@ -254,6 +257,9 @@ async def _screen(client, today: date) -> tuple[list[str], list[bytes]]:
         }
     except Exception:
         issues.append("positions")
+    else:
+        if marked and not positions:
+            issues.append("positions")
     resting = OrderReferences()
     try:
         order_rows = await fetch_all_pages(client.get_orders, "orders", status="resting")

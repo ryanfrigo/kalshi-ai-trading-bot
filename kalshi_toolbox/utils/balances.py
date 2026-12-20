@@ -121,6 +121,13 @@ def balance_cents(response: dict) -> tuple[int, int]:
     return amount_cents(response, "balance"), amount_cents(response, "portfolio_value")
 
 
+def has_position_mark(response: dict) -> bool:
+    """A positive sub-cent mark still needs holdings to explain it."""
+    return amount_cents(response, "portfolio_value") > 0 or (
+        fixed_amount(response.get("portfolio_value_dollars", "0")) > 0
+    )
+
+
 def legacy_position_estimate(row: object) -> float:
     """Compatibility estimate for older account snapshots with no portfolio mark.
 

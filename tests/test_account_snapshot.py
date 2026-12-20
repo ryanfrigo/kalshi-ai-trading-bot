@@ -311,3 +311,64 @@ async def test_client_reusing_the_same_mutated_dictionary_cannot_erase_the_chang
             return self.payload
 
     assert await checkup(Reused(), today=TODAY) == ["snapshot_changed"]
+
+
+@pytest.mark.parametrize("mark", [None, "0", "0.000001", "0.99", "10.00"])
+@pytest.mark.parametrize("include_flat_row", [True, False])
+async def test_flat_inventory_cannot_back_a_positive_mark(book, tmp_path, mark, include_flat_row):
+    from kalshi_toolbox.agent.journal import write_journal
+
+    write_journal([])
+    client = Moving()
+    initial = {"balance": 10000, "portfolio_value": 0}
+    if mark is not None:
+        initial = {"balance": 10000, "portfolio_value_dollars": mark}
+
+    async def balance():
+        client.round += 1
+        return initial
+
+    async def positions(**params):
+        flat = {"ticker": CANARY, "position_fp": "0.00", "market_exposure_dollars": "0"}
+        return {"market_positions": [flat] if include_flat_row else [], "event_positions": [], "cursor": ""}
+
+    async def orders(**params):
+        return {"orders": [], "cursor": ""}
+
+    client.get_balance = balance
+    client.get_positions = positions
+    client.get_orders = orders
+    before = snapshot(tmp_path)
+    issues = await checkup(client, today=TODAY)
+    assert issues == ([] if mark in (None, "0") else ["positions"])
+    assert client.round == (2 if not issues else 1)
+    assert before == snapshot(tmp_path)
+
+
+@pytest.mark.parametrize("bad", [
+    {"market_exposure_dollars": "0.000001"},
+    {"market_exposure_dollars": "PRIVATE"},
+    {"market_exposure": 2},
+    {"market_exposure": False},
+])
+async def test_flat_history_cannot_conceal_bad_basis_on_another_market(book, tmp_path, bad):
+    def change(_, section, rows):
+        if section == "positions":
+            rows[1].update(bad)
+
+    client = Moving(change)
+    before = snapshot(tmp_path)
+    assert await checkup(client, today=TODAY) == ["basis"]
+    assert client.round == 1 and before == snapshot(tmp_path)
+
+
+async def test_flat_history_without_basis_and_open_contracts_at_zero_mark_are_supported(book):
+    def change(_, section, rows):
+        if section == "positions":
+            del rows[1]["market_exposure_dollars"]
+        elif section == "balance":
+            rows.update(balance_dollars="100.00", portfolio_value_dollars="0.00")
+
+    client = Moving(change)
+    assert await checkup(client, today=TODAY) == []
+    assert client.round == 2
