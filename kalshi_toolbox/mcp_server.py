@@ -343,6 +343,8 @@ async def trade(
     around them. ``override_policy=True`` can override a readable policy block.
     An unreadable policy stops both previews and confirmed requests. Order
     details remain sensitive. Halt and policy replies omit private notes.
+    An opposite holding or working order blocks entry. Review ownership
+    separately and never infer permission to close an existing position.
     """
     from kalshi_toolbox.agent.toolbelt import place_guarded_order
 

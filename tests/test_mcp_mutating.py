@@ -454,7 +454,8 @@ def _resting_entry(oid="before"):
 
 
 @pytest.mark.parametrize("problem", ["duplicate", "missing", "invalid", "direction"])
-async def test_unidentified_entry_commitments_never_reserve(ex, problem):
+@pytest.mark.parametrize("confirm", [True, False])
+async def test_unidentified_entry_commitments_never_reserve(ex, problem, confirm):
     order = _resting_entry()
     ex.resting.append(order)
     if problem == "duplicate":
@@ -465,7 +466,7 @@ async def test_unidentified_entry_commitments_never_reserve(ex, problem):
         order["order_id"] = " "
     else:
         del order["book_side"]
-    result = await server.trade(ticker="T-A", side="yes", count=1, confirm=True)
+    result = await server.trade(ticker="T-A", side="yes", count=1, confirm=confirm)
     assert result["reason"] == "exposure_unreadable"
     assert ex.gets_only() and not _journal_lines()
 
@@ -745,6 +746,44 @@ async def test_cap_counts_resting_buys(ex):
     await server.trade(ticker="T-A", side="yes", count=200, confirm=True)
     total = sum(float(p["count"]) * float(p["price"]) for p in ex.posts)
     assert total <= 100.0
+
+
+@pytest.mark.parametrize("side,held", [("yes", "-"), ("no", "")])
+@pytest.mark.parametrize("quantity", ["0.01", "1.00", "3.00"])
+@pytest.mark.parametrize("confirm", [True, False])
+async def test_new_entry_cannot_net_an_opposite_holding(ex, side, held, quantity, confirm):
+    ex.positions["T-A"] = held + quantity
+    result = await server.trade(
+        ticker="T-A", side=side, count=1, override_policy=True, confirm=confirm
+    )
+    assert result == {"ok": False, "reason": "opposite_exposure"}
+    assert ex.gets_only() and not _journal_lines()
+
+
+@pytest.mark.parametrize("side,opposite", [("yes", "no"), ("no", "yes")])
+@pytest.mark.parametrize("kind", ["book", "outcome", "sell", "buy"])
+@pytest.mark.parametrize("confirm", [True, False])
+async def test_new_entry_cannot_conflict_with_a_working_order(ex, side, opposite, kind, confirm):
+    terms = {
+        "book": {"book_side": "ask" if side == "yes" else "bid"},
+        "outcome": {"outcome_side": opposite},
+        "sell": {"action": "sell", "side": side},
+        "buy": {"action": "buy", "side": opposite},
+    }[kind]
+    ex.resting.append({"ticker": "T-A", "order_id": "private-id", "remaining_count_fp": "0.01",
+                       "status": "resting", **terms})
+    result = await server.trade(ticker="T-A", side=side, count=1, confirm=confirm)
+    assert result == {"ok": False, "reason": "opposite_exposure"}
+    assert ex.gets_only() and not _journal_lines()
+
+
+@pytest.mark.parametrize("side,held", [("yes", "1.01"), ("no", "-1.01")])
+async def test_matching_exposure_still_counts_against_entry_cap(ex, side, held):
+    ex.positions["T-A"] = held
+    ex.resting.append({"ticker": "T-A", "order_id": "same", "remaining_count_fp": "1.00",
+                       "status": "resting", "outcome_side": side})
+    result = await server.trade(ticker="T-A", side=side, count=500, price=0.5, confirm=True)
+    assert result["count"] == 195 and len(ex.posts) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1175,7 +1214,7 @@ async def test_every_live_post_passes_through_the_client_gate(ex):
     """The fixture records any non-GET sent outside KalshiClient.place_order as a
     bypass (asserted at teardown). Drive both tools live and check the count."""
     ex.positions["T-A"] = "5.00"
-    await server.trade(ticker="T-A", side="no", count=2, confirm=True)
+    await server.trade(ticker="T-A", side="yes", count=2, confirm=True)
     await server.close(ticker="T-A", count=1, confirm=True)
     assert len(ex.posts) == 2 and ex.bypass == []
 

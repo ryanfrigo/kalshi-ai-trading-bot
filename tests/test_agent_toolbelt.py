@@ -222,10 +222,10 @@ class _ExposureClient(_MarketClient):
         return self._orders[cursor]
 
 
-def _buy(client, tmp_path):
+def _buy(client, tmp_path, side="no"):
     # $800 equity -> 10% cap = 8000c; at 90c one ticker may hold at most 88 contracts.
     return asyncio.run(place_guarded_order(
-        client, ticker="KXT", side="no", count=88, price=0.90, est_prob=0.99,
+        client, ticker="KXT", side=side, count=88, price=0.90, est_prob=0.99,
         governor=_Governor(), dry=True, journal_path=str(tmp_path / "j.jsonl"),
         policy_path=str(tmp_path / "none.json")))
 
@@ -236,6 +236,30 @@ def test_legacy_position_field_counts_as_held(tmp_path):
     res = _buy(client, tmp_path)
     assert res["ok"] is False
     assert "capped to 0" in res["reason"]
+
+
+@pytest.mark.parametrize("route", ["cli", "python"])
+@pytest.mark.parametrize("dry", [True, False])
+def test_opposite_commitment_on_a_later_page_blocks_entry_before_intent(tmp_path, route, dry):
+    client = _ExposureClient(orders={
+        None: {"cursor": "more", "orders": []},
+        "more": {"cursor": "", "orders": [
+            {"ticker": "KXT", "remaining_count_fp": "0.01", "order_id": "working",
+             "outcome_side": "yes", "yes_price_dollars": "0.51"}]},
+    })
+    journal = tmp_path / "j.jsonl"
+    result = asyncio.run(place_guarded_order(
+        client, ticker="KXT", side="no", count=1, price=0.90, governor=_Governor(),
+        dry=dry, submission_route=route, journal_path=str(journal),
+        policy_path=str(tmp_path / "none.json")))
+    assert result == {"ok": False, "reason": "opposite_exposure"}
+    assert client.order_cursors == [None, "more"] and not client.placed and not journal.exists()
+
+
+def test_legacy_preview_does_not_lose_the_sign_of_a_holding(tmp_path):
+    client = _ExposureClient(positions={None: {"cursor": "", "market_positions": [
+        {"ticker": "KXT", "position": 1}]}})
+    assert _buy(client, tmp_path) == {"ok": False, "reason": "opposite_exposure"}
 
 
 def test_legacy_remaining_count_counts_as_resting(tmp_path):
@@ -314,7 +338,7 @@ def test_empty_exposure_still_allows_the_buy(tmp_path):
 @pytest.mark.parametrize("cost, expected", [("79.20", 0), ("78.21", 1), ("70.00", 8)])
 def test_guard_never_discounts_held_cost_to_the_new_quote(tmp_path, cost, expected):
     client = _ExposureClient(positions={None: {"cursor": "", "market_positions": [
-        {"ticker": "KXT", "position_fp": "80", "market_exposure_dollars": cost}]}})
+        {"ticker": "KXT", "position_fp": "-80", "market_exposure_dollars": cost}]}})
     result = _buy(client, tmp_path)
     assert result.get("count", 0) == expected
     if not expected:
@@ -336,7 +360,7 @@ def test_broken_cost_basis_is_not_guessed(tmp_path, extra):
 def test_resting_commitment_uses_its_limit_or_face_value(tmp_path, fields):
     client = _ExposureClient(orders={None: {"cursor": "", "orders": [
         {"ticker": "KXT", "remaining_count_fp": "80", **fields}]}})
-    assert "capped to 0" in _buy(client, tmp_path)["reason"]
+    assert "capped to 0" in _buy(client, tmp_path, side=fields.get("outcome_side", "no"))["reason"]
 
 
 def test_falsey_invalid_cursor_blocks_order(tmp_path):
@@ -422,13 +446,14 @@ def test_limit_units_cannot_expand_the_cap_or_reduce_committed_cost():
 
 
 class _FillClient(_MarketClient):
-    def __init__(self, order):
+    def __init__(self, order, *, held="5.00"):
         super().__init__(no_ask=0.60, yes_ask=0.42)
         self.order = order
+        self.held = held
     async def get_positions(self, ticker=None):
-        return {"cursor": "", "market_positions": [{"ticker": ticker, "position_fp": "5.00"}]}
+        return {"cursor": "", "market_positions": [{"ticker": ticker, "position_fp": self.held}]}
     async def _held_on_side(self, ticker, side):
-        return 5.0
+        return max(0.0, float(self.held) * (1 if side == "yes" else -1))
     async def place_order(self, **kw):
         self.placed.append(kw)
         flags = {"reduce_only_ioc": True} if kw.get("reduce_only") is True else {}
@@ -444,7 +469,7 @@ class _FillClient(_MarketClient):
 def test_fill_count_reads_consistent_fp_and_legacy(tmp_path, order, expected):
     journal = str(tmp_path / "j.jsonl")
     buy = asyncio.run(place_guarded_order(
-        _FillClient(order), ticker="KXX-1", side="no", count=5, price=0.60, est_prob=0.80,
+        _FillClient(order, held="0.00"), ticker="KXX-1", side="no", count=5, price=0.60, est_prob=0.80,
         governor=_Governor(), dry=False, journal_path=journal,
         policy_path=str(tmp_path / "none.json")))
     sell = asyncio.run(close_position(_FillClient({**order, "order_id": "sale"}), ticker="KXX-1", dry=False,
@@ -486,7 +511,7 @@ class _UnknownClient(_FillClient):
 ])
 def test_outcome_unknown_is_reported_not_raised(tmp_path, client_class, order):
     journal = tmp_path / "j.jsonl"
-    buyer, seller = client_class(order), client_class(order)
+    buyer, seller = client_class(order, held="0.00"), client_class(order)
     buy = asyncio.run(place_guarded_order(
         buyer, ticker="KXX-1", side="no", count=5, price=0.60, est_prob=0.80,
         governor=_Governor(), dry=False, journal_path=str(journal),
@@ -525,6 +550,7 @@ def test_acknowledgment_survives_a_failed_journal_write(side, tmp_path, monkeypa
     client = _FillClient({"order_id": "accepted", "fill_count_fp": "1.00"})
     common = dict(ticker="KXX-1", dry=False, journal_path=str(tmp_path / "j.jsonl"))
     if side == "buy":
+        client.held = "0.00"
         result = asyncio.run(place_guarded_order(
             client, side="no", count=5, price=0.60, est_prob=0.80, governor=_Governor(),
             policy_path=str(tmp_path / "none.json"), **common))
@@ -538,6 +564,7 @@ def test_acknowledgment_survives_a_failed_journal_write(side, tmp_path, monkeypa
 
 async def _submit(action, client, tmp_path, **kwargs):
     common = dict(ticker="KXX-1", dry=False, journal_path=str(tmp_path / "j.jsonl"))
+    client.held = "0.00" if action == "buy" else "5.00"
     if action == "buy":
         return await place_guarded_order(
             client, side="no", count=5, price=0.60, est_prob=0.80, governor=_Governor(),

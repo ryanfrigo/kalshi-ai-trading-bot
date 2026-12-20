@@ -35,11 +35,16 @@ def position_for(rows: list[dict], ticker: str) -> dict | None:
     return matched[0] if matched else None
 
 
-def holding_cost(row: dict, ticker: str) -> tuple[Decimal, Decimal]:
-    """Absolute count and dollar basis for an entry cap. Use face value if absent."""
+def holding_quantity(row: dict, ticker: str) -> Decimal:
+    """Read a signed quantity from a current position or legacy cost record."""
     if "position_fp" not in row and type(row.get("position")) in (str, int):
         row = dict(row, position_fp=str(row["position"]))
-    size = position_size(row, ticker).copy_abs()
+    return position_size(row, ticker)
+
+
+def holding_cost(row: dict, ticker: str) -> tuple[Decimal, Decimal]:
+    """Absolute count and dollar basis for an entry cap. Use face value if absent."""
+    size = holding_quantity(row, ticker).copy_abs()
     basis = size
     if "market_exposure_dollars" in row:
         basis = fixed_amount(row["market_exposure_dollars"])
