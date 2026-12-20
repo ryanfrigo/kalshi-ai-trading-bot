@@ -55,6 +55,9 @@ def test_sizes_never_exceed_cap(maker, yes_edge, no_edge, confidence):
     yes_size, no_size = maker._calculate_optimal_sizes(
         yes_edge=yes_edge, no_edge=no_edge, volatility=0.05, confidence=confidence
     )
+    if not 0 < confidence <= 1 or max(abs(yes_edge), abs(no_edge)) > 1:
+        assert (yes_size, no_size) == (0, 0)
+        return
     assert 0 < yes_size <= MARKET_MAKING_CAPITAL_CAP
     assert 0 < no_size <= MARKET_MAKING_CAPITAL_CAP
 

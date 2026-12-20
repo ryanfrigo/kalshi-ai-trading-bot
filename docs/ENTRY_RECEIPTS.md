@@ -41,3 +41,13 @@ SELECT state, COUNT(*) AS requests FROM entry_receipts GROUP BY state;
 ```
 
 These checks cover the directional entry helper. Market making, manual orders, exits, direct client calls and older databases require separate verification. A recorded fill does not prove that all inventory in a market belongs to this bot. Do not use shared inventory for automated exits without independent ownership evidence.
+
+## Maker quotes
+
+Treat the maker as experimental. Its analysis expects a flat market fixture. The live market envelope, maker inventory reconciliation and shared-account ownership are unresolved. Keep it off on shared accounts.
+
+Paper bids report `quotes_previewed`, `preview_markets` and `preview_notional`. They have no exchange ID or placement time and never enter the order monitor. The notional uses the same whole-cent bid rounding as the order builder.
+
+The maker counts a quote in `orders_placed` only on a matching direct acknowledgement with zero filled and the entire quantity remaining. `total_exposure` is the original notional of those bids. `active_orders` counts the last locally tracked quotes and can be stale. Neither counter establishes current inventory. The advisory monitor cannot cancel or replace orders.
+
+A filled, partial, recovered or ambiguous reply requires reconciliation. `orders_for_review` stops the rest of that batch. This veto is in memory. A restart or a subsequent cycle cannot resolve the earlier attempt. Check orders and fills independently before doing anything else.

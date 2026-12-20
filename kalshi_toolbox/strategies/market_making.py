@@ -1,31 +1,23 @@
-"""
-Market Making Strategy - Advanced Liquidity Provision
+"""Experimental two-sided quoting. Monitoring is advisory only.
 
-This strategy implements sophisticated market making by:
-1. Placing limit orders on both YES and NO sides
-2. Calculating optimal spreads based on volatility and edge
-3. Managing inventory risk and position sizing
-4. Rebalancing orders based on market conditions
-
-Key advantages:
-- Earns the spread, though held inventory still carries directional risk
-- Doesn't tie up capital like taking positions
-- Provides liquidity while capturing edge
-- Scales efficiently across many markets
+A quote can tie up capital, fill immediately, or leave directional inventory.
+This component has no reconciliation loop for live maker inventory.
 """
 
-import asyncio
-import logging
+from decimal import Decimal
 import math
-from datetime import datetime, timedelta
-from typing import Dict, List, Optional, Tuple, NamedTuple
-from dataclasses import dataclass, asdict
+import re
+from uuid import uuid4
+from datetime import datetime
+from typing import Dict, List, Optional, Tuple
+from dataclasses import dataclass
 import numpy as np
 
-from kalshi_toolbox.clients.kalshi_client import KalshiClient
+from kalshi_toolbox.clients.kalshi_client import KalshiAPIError, KalshiClient
 from kalshi_toolbox.clients.xai_client import XAIClient
 from kalshi_toolbox.utils.database import DatabaseManager, Market
 from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.config.trading_mode import entry_mode, stop_current_run
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
 
 # Capital base for market-making sizing (USD). Fixed because no equity value
@@ -38,15 +30,45 @@ class LimitOrder:
     """Represents a limit order in the market making strategy."""
     market_id: str
     side: str  # "YES" or "NO"
-    price: float  # Price in dollars (0.00-1.00)
+    price: float  # Limit in cents on this side
     quantity: int
     order_type: str = "limit"
-    status: str = "pending"  # pending, placed, filled, cancelled
+    status: str = "pending"  # pending, preview, placed, review, failed, filled, cancelled
     order_id: Optional[str] = None
     placed_at: Optional[datetime] = None
     expected_profit: float = 0.0
     
     
+def _resting_quote_id(response: object, client_id: str, quantity: int) -> Optional[str]:
+    """Only a direct V2 acknowledgement of the entire unfilled bid is tracked.
+
+    Recovered reads and fills need reconciliation. Never turn a client ID
+    into an exchange ID or interpret a missing count as zero.
+    https://docs.kalshi.com/api-reference/orders/create-order-v2
+    """
+    if not isinstance(response, dict):
+        return None
+    row = response.get("order")
+    if not isinstance(row, dict) or set(row) != {
+        "order_id", "client_order_id", "fill_count", "remaining_count", "ts_ms",
+    }:
+        return None
+    for key, value in response.items():
+        if key != "order" and (key not in row or type(row[key]) is not type(value) or row[key] != value):
+            return None
+    oid = row["order_id"]
+    if (not isinstance(oid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", oid)
+            or row["client_order_id"] != client_id
+            or type(row["ts_ms"]) is not int or not 0 < row["ts_ms"] < 2**63):
+        return None
+    for key, expected in (("fill_count", 0), ("remaining_count", quantity)):
+        value = row[key]
+        if (not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,16}(?:\.[0-9]{1,2})?", value)
+                or Decimal(value) != expected):
+            return None
+    return oid
+
+
 @dataclass
 class MarketMakingOpportunity:
     """Represents a market making opportunity with calculated spreads."""
@@ -266,7 +288,7 @@ class AdvancedMarketMaker:
             no_spread_profit = (optimal_no_ask - optimal_no_bid) * ai_confidence
             total_expected_profit = yes_spread_profit + no_spread_profit
             
-            # Calculate optimal position sizes using Kelly Criterion
+            # Scale both bid sizes using the quoting heuristic
             yes_size, no_size = self._calculate_optimal_sizes(
                 yes_edge, no_edge, volatility, ai_confidence
             )
@@ -330,49 +352,22 @@ class AdvancedMarketMaker:
         volatility: float,
         confidence: float
     ) -> Tuple[int, int]:
-        """
-        Calculate position sizes from quoting edge.
+        """Scale the existing linear quoting heuristic only on valid inputs."""
+        if (not all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                    for x in (yes_edge, no_edge, volatility, confidence))
+                or not -1 <= yes_edge <= 1 or not -1 <= no_edge <= 1
+                or not 0 <= volatility < math.inf or not 0 < confidence <= 1):
+            return 0, 0
 
-        NOTE: despite the comments below, this is NOT the Kelly criterion —
-        it is a linear edge scaler (win_prob - 0.5) / 0.5 capped at 25%.
-        The canonical Kelly kernel lives in kalshi_toolbox/utils/position_sizing.py;
-        if this sizing is ever revisited, use that instead of "fixing" the
-        formula here in place.
-        """
-        try:
-            # Available capital for market making. No equity/portfolio value is
-            # in scope here, so use the fixed cap. settings.trading has no
-            # `max_position_size`; the getattr fallback was always taken.
-            available_capital = MARKET_MAKING_CAPITAL_CAP
-            
-            # Kelly fraction calculation
-            # f* = (bp - q) / b where b=odds, p=win_prob, q=lose_prob
-            
-            # For YES side
-            if yes_edge > 0:
-                win_prob = 0.5 + (yes_edge * confidence)
-                kelly_yes = max(0, min(0.25, (win_prob - 0.5) / 0.5))  # Cap at 25%
-                yes_size = int(available_capital * kelly_yes)
+        def contracts(edge: float) -> int:
+            if edge <= 0:
+                fraction = 0.05
             else:
-                yes_size = int(available_capital * 0.05)  # Small size for unfavorable
-            
-            # For NO side  
-            if no_edge > 0:
-                win_prob = 0.5 + (no_edge * confidence)
-                kelly_no = max(0, min(0.25, (win_prob - 0.5) / 0.5))
-                no_size = int(available_capital * kelly_no)
-            else:
-                no_size = int(available_capital * 0.05)
-            
-            # Ensure minimum sizes
-            yes_size = max(10, yes_size)  # Minimum $10
-            no_size = max(10, no_size)
-            
-            return yes_size, no_size
-            
-        except Exception as e:
-            self.logger.error(f"Error calculating sizes: {e}")
-            return 50, 50  # Default sizes
+                win_prob = 0.5 + edge * confidence
+                fraction = min(0.25, (win_prob - 0.5) / 0.5)
+            return max(10, int(MARKET_MAKING_CAPITAL_CAP * fraction))
+
+        return contracts(yes_edge), contracts(no_edge)
 
     async def execute_market_making_strategy(
         self, 
@@ -390,7 +385,11 @@ class AdvancedMarketMaker:
             'orders_placed': 0,
             'total_exposure': 0.0,
             'expected_profit': 0.0,
-            'markets_count': 0
+            'markets_count': 0,
+            'quotes_previewed': 0,
+            'preview_notional': 0.0,
+            'preview_markets': 0,
+            'orders_for_review': 0,
         }
         
         # Limit to top opportunities based on available capital
@@ -398,8 +397,8 @@ class AdvancedMarketMaker:
         top_opportunities = opportunities[:max_markets]
         
         # NaN compares false against the cost check, which would skip scaling altogether.
-        if capital is not None and not math.isfinite(capital):
-            self.logger.warning(f"Market making capital is {capital}, placing nothing")
+        if capital is not None and (type(capital) not in (int, float) or not 0 < capital < math.inf):
+            self.logger.warning("No valid maker budget. Skipping quotes.")
             return results
 
         budget = capital / len(top_opportunities) if capital is not None and top_opportunities else None
@@ -407,25 +406,23 @@ class AdvancedMarketMaker:
             try:
                 orders = await self._place_market_making_orders(opportunity, budget)
                 
-                # Count only orders the exchange accepted (a refused order is "failed").
+                previews = [o for o in orders if o.status == "preview"]
                 placed = [o for o in orders if o.status == "placed"]
-                if not placed:
-                    self.logger.warning(f"No market making orders placed for {opportunity.market_id}")
-                    continue
-                results['orders_placed'] += len(placed)
-                results['total_exposure'] += sum(o.quantity * o.price / 100.0 for o in placed)
-                results['expected_profit'] += sum(o.expected_profit for o in placed)
-                results['markets_count'] += 1
-                
-                self.logger.info(
-                    f"Market making orders placed for {opportunity.market_title}: "
-                    f"Expected profit: ${opportunity.total_expected_profit:.2f}"
-                )
-                
-            except Exception as e:
-                self.logger.error(f"Error executing market making for {opportunity.market_id}: {e}")
-                continue
-        
+                results["quotes_previewed"] += len(previews)
+                results["preview_notional"] += sum(o.quantity * o.price for o in previews) / 100
+                results["preview_markets"] += int(bool(previews))
+                results["orders_placed"] += len(placed)
+                results["total_exposure"] += sum(o.quantity * o.price for o in placed) / 100
+                results["expected_profit"] += sum(o.expected_profit for o in placed)
+                results["markets_count"] += int(bool(placed))
+                results["orders_for_review"] += sum(o.status == "review" for o in orders)
+                if results["orders_for_review"]:
+                    break
+            except Exception:
+                stop_current_run()
+                self.logger.error("Maker processing stopped. Reconcile before retrying.")
+                break
+
         return results
 
     async def _place_market_making_orders(
@@ -438,7 +435,13 @@ class AdvancedMarketMaker:
         """
         orders = []
         yes_qty, no_qty = opportunity.optimal_yes_size, opportunity.optimal_no_size
+        if (not all(type(n) is int and 0 <= n < 2**53 for n in (yes_qty, no_qty))
+                or not all(type(p) in (int, float) and 0 < p < 1 for p in
+                           (opportunity.optimal_yes_bid, opportunity.optimal_no_bid))):
+            return []
         if budget is not None:
+            if type(budget) not in (int, float) or not 0 < budget < math.inf:
+                return []
             cost = yes_qty * opportunity.optimal_yes_bid + no_qty * opportunity.optimal_no_bid
             if cost > budget:
                 scale = budget / cost
@@ -464,80 +467,59 @@ class AdvancedMarketMaker:
         
         orders.extend(o for o in (yes_bid_order, no_bid_order) if o.quantity >= 1)
         
-        # Place orders with Kalshi (simulated for now)
+        if budget is not None:
+            cents = sum(o.quantity * math.floor(o.price + 1e-6) for o in orders)
+            if Decimal(cents) / 100 > Decimal(str(budget)):
+                return []
         for order in orders:
             await self._place_limit_order(order)
-        
-        # Track active orders
-        if opportunity.market_id not in self.active_orders:
-            self.active_orders[opportunity.market_id] = []
-        self.active_orders[opportunity.market_id].extend(orders)
+            if order.status == "placed":
+                self.active_orders.setdefault(opportunity.market_id, []).append(order)
+            elif order.status == "review":
+                break
         return orders
 
     async def _place_limit_order(self, order: LimitOrder):
-        """
-        Place a limit order with the exchange.
-        """
-        try:
-            # Check if we're in live mode
-            live_mode = getattr(settings.trading, 'live_trading_enabled', False)
-            
-            if live_mode:
-                # Place actual limit order with Kalshi
-                import uuid
-                client_order_id = str(uuid.uuid4())
-                
-                # Convert side to match Kalshi API
-                side = order.side.lower()  # "YES" -> "yes", "NO" -> "no"
-                
-                # Set price parameters based on side
-                order_params = {
-                    "ticker": order.market_id,
-                    "client_order_id": client_order_id,
-                    "side": side,
-                    "action": "buy",  # Market making involves buying at our bid prices
-                    "count": order.quantity,
-                    "type_": "limit"
-                }
-                
-                # Add the appropriate price parameter
-                if side == "yes":
-                    # BUY bids floor (never round up into the ask); 1e-6 absorbs float error (0.58*100)
-                    order_params["yes_price"] = int(math.floor(order.price + 1e-6))  # Price in cents
-                else:
-                    order_params["no_price"] = int(math.floor(order.price + 1e-6))
-                
-                # Place the order
-                response = await self.kalshi_client.place_order(**order_params)
-                
-                if response and 'order' in response:
-                    order.status = "placed"
-                    order.placed_at = datetime.now()
-                    order.order_id = response['order'].get('order_id', client_order_id)
-                    
-                    # Convert cents back to dollars for display
-                    display_price = order.price / 100 if order.price > 1.0 else order.price
-                    self.logger.info(
-                        f"✅ LIVE limit order placed: {order.side} {order.quantity} at ${display_price:.2f} "
-                        f"for market {order.market_id} (Order ID: {order.order_id})"
-                    )
-                else:
-                    self.logger.error(f"Failed to place live order: {response}")
-                    order.status = "failed"
-            else:
-                # Simulate order placement for paper trading
-                order.status = "placed"
-                order.placed_at = datetime.now()
-                order.order_id = f"sim_{order.market_id}_{order.side}_{int(datetime.now().timestamp())}"
-                
-                self.logger.info(
-                    f"📝 SIMULATED limit order placed: {order.side} {order.quantity} at {order.price:.1f}¢ "
-                    f"for market {order.market_id}"
-                )
-            
-        except Exception as e:
-            self.logger.error(f"Error placing limit order: {e}")
+        """A preview never receives an exchange identifier or enters the monitor."""
+        mode = entry_mode()
+        if (mode is None or order.status != "pending" or order.side not in ("YES", "NO")
+                or type(order.quantity) is not int or not 0 < order.quantity < 2**53
+                or type(order.price) not in (int, float) or not 0 < order.price < 100):
+            if order.status == "pending":
+                order.status = "failed"
+            return
+        # Floor bids on both paths. Absorb binary noise such as 0.58 * 100.
+        order.price = math.floor(order.price + 1e-6)
+        if not 1 <= order.price <= 99:
             order.status = "failed"
+            return
+        if not mode:
+            order.status = "preview"
+            return
+
+        side = order.side.lower()
+        client_id = str(uuid4())
+        order.status = "review"
+        try:
+            response = await self.kalshi_client.place_order(
+                ticker=order.market_id, client_order_id=client_id, side=side, action="buy",
+                count=order.quantity, type_="limit", **{f"{side}_price": order.price},
+            )
+            oid = _resting_quote_id(response, client_id, order.quantity)
+            if oid:
+                order.order_id = oid
+                order.placed_at = datetime.now()
+                order.status = "placed"
+        except KalshiAPIError as exc:
+            if str(exc).startswith(("RISK_HALT:", "POSITION_CAP:", "RISK_GATE_UNAVAILABLE:")):
+                order.status = "failed"
+        except Exception:
+            # A timeout or unreadable reply can still hide a resting order.
+            pass
+        finally:
+            if order.status == "review":
+                stop_current_run()
+                self.logger.warning("Maker outcome needs review. Check orders and fills before retrying.")
 
     async def _get_ai_analysis(self, market: Market) -> Optional[Dict]:
         """
@@ -581,7 +563,6 @@ class AdvancedMarketMaker:
             # Try to parse JSON response
             try:
                 import json
-                import re
                 
                 # Try to extract JSON from the response
                 json_match = re.search(r'\{.*\}', response, re.DOTALL)
@@ -627,7 +608,7 @@ class AdvancedMarketMaker:
 
     async def monitor_and_update_orders(self):
         """
-        Monitor active orders and update/cancel as needed.
+        Flag stale local quotes for review. Do not send or infer a cancellation.
         """
         for market_id, orders in self.active_orders.items():
             try:
@@ -653,38 +634,25 @@ class AdvancedMarketMaker:
             
             market_info = market_data.get('market', market_data)  # get_market nests under "market"
             current_yes_price = self._book_ask(market_info, 'last_price_dollars', 'yes_price')
-            order_price = order.price / 100
-            
-            # Update if market has moved significantly
-            price_diff = abs(current_yes_price - order_price)
-            return price_diff > 0.05  # 5 cent threshold
+            if not 0 < current_yes_price < 1 or order.side not in ("YES", "NO"):
+                return False
+            current = current_yes_price if order.side == "YES" else 1 - current_yes_price
+            return abs(current - order.price / 100) > 0.05 + 1e-12  # 5 cent threshold
             
         except Exception as e:
             self.logger.error(f"Error checking order update: {e}")
             return False
 
     async def _update_order(self, order: LimitOrder):
-        """
-        Update an existing order with new price/quantity.
-        """
-        try:
-            # Cancel old order and place new one
-            order.status = "cancelled"
-            
-            # Recalculate optimal price
-            # This would need to recalculate the market making opportunity
-            
-            self.logger.info(f"Updated order {order.order_id}")
-            
-        except Exception as e:
-            self.logger.error(f"Error updating order: {e}")
+        """A price move alone cannot prove an order has left the book."""
+        self.logger.info("Quote moved. Review the resting order before changing it.")
 
     def get_performance_summary(self) -> Dict:
         """
         Get performance summary of market making strategy.
         """
         try:
-            active_count = sum(len(orders) for orders in self.active_orders.values())
+            active_count = sum(o.status == "placed" for orders in self.active_orders.values() for o in orders)
             filled_count = len(self.filled_orders)
             
             return {
@@ -747,4 +715,4 @@ async def run_market_making_strategy(
         
     except Exception as e:
         logger.error(f"Error in market making strategy: {e}")
-        return {'error': str(e)} 
+        return {'error': str(e)}

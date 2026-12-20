@@ -92,7 +92,10 @@ class FakeKalshi:
         self.orders.append(kw)
         if kw.get("type_") == "market" and kw.get("action") == "buy":
             return full_reply(**kw)
-        return {"order": {"order_id": "o1"}}
+        return {"order": {
+            "order_id": "o1", "client_order_id": kw.get("client_order_id"), "ts_ms": 1715793600123,
+            "fill_count": "0.00", "remaining_count": f"{kw.get('count', 0)}.00",
+        }}
 
 
 def make_opp(market_prob, predicted, conf=0.8, market_id="MKT-1", volume=10_000):
@@ -814,7 +817,7 @@ def test_mm_quotes_stay_in_bounds_and_bids_sum_below_a_dollar():
 
 def test_mm_live_orders_map_side_to_price_field():
     mm = _mm()
-    with patch.object(settings.trading, "live_trading_enabled", True):
+    with patch.multiple(settings.trading, live_trading_enabled=True, paper_trading_mode=False):
         run(mm._place_limit_order(LimitOrder("MM-1", "YES", 40.0, 7)))
         run(mm._place_limit_order(LimitOrder("MM-1", "NO", 55.0, 7)))
     y, n = mm.kalshi_client.orders
@@ -825,14 +828,14 @@ def test_mm_live_orders_map_side_to_price_field():
 
 def test_mm_live_price_floors_with_epsilon_absorbing_float_error():
     mm = _mm()
-    with patch.object(settings.trading, "live_trading_enabled", True):
+    with patch.multiple(settings.trading, live_trading_enabled=True, paper_trading_mode=False):
         run(mm._place_limit_order(LimitOrder("MM-1", "YES", 0.58 * 100, 10)))
     assert mm.kalshi_client.orders[0]["yes_price"] == 58
 
 
 def test_mm_live_no_price_floors_with_epsilon_absorbing_float_error():
     mm = _mm()
-    with patch.object(settings.trading, "live_trading_enabled", True):
+    with patch.multiple(settings.trading, live_trading_enabled=True, paper_trading_mode=False):
         run(mm._place_limit_order(LimitOrder("MM-1", "NO", 0.29 * 100, 10)))
     assert mm.kalshi_client.orders[0]["no_price"] == 29
 
@@ -853,7 +856,7 @@ def _mm_bid_sent(ai_prob, side, default_spread=False, book=(0.40, 0.42, 0.58, 0.
     mm.kalshi_client.market = market or v2_market(*book)["market"]
     mm._get_ai_analysis = AsyncMock(return_value={"probability": ai_prob, "confidence": 0.9})
     opp = run(mm.analyze_market_making_opportunities([_mm_market()]))[0]
-    with patch.object(settings.trading, "live_trading_enabled", True):
+    with patch.multiple(settings.trading, live_trading_enabled=True, paper_trading_mode=False):
         run(mm._place_market_making_orders(opp))
     sent = {o["side"]: o for o in mm.kalshi_client.orders}.get(side)
     return sent and sent["yes_price" if side == "yes" else "no_price"]
@@ -894,7 +897,7 @@ def test_mm_refused_order_is_marked_failed():
     mm = _mm()
     mm.kalshi_client.place_order = AsyncMock(side_effect=KalshiAPIError("RISK_HALT: x"))
     o = LimitOrder("MM-1", "YES", 40.0, 7)
-    with patch.object(settings.trading, "live_trading_enabled", True):
+    with patch.multiple(settings.trading, live_trading_enabled=True, paper_trading_mode=False):
         run(mm._place_limit_order(o))
     assert o.status == "failed"
 
@@ -903,7 +906,7 @@ def test_mm_results_do_not_count_refused_orders():
     mm = _mm()
     mm.kalshi_client.place_order = AsyncMock(side_effect=KalshiAPIError("RISK_HALT: x"))
     opp = _opportunity(mm)
-    with patch.object(settings.trading, "live_trading_enabled", True):
+    with patch.multiple(settings.trading, live_trading_enabled=True, paper_trading_mode=False):
         res = run(mm.execute_market_making_strategy([opp]))
     assert res["orders_placed"] == 0
 
@@ -914,10 +917,9 @@ def test_mm_unified_orders_fit_market_making_allotment(db):
     s.market_maker = _mm()
     s.market_maker.analyze_market_making_opportunities = AsyncMock(
         return_value=[_opportunity(s.market_maker)] * 1)
-    run(s._execute_market_making_strategy([_mm_market()]))
-    notional = sum(o.quantity * o.price / 100.0
-                   for orders in s.market_maker.active_orders.values() for o in orders)
-    assert notional <= 120.0
+    res = run(s._execute_market_making_strategy([_mm_market()]))
+    assert 0 < res["preview_notional"] <= 120.0
+    assert res["total_exposure"] == 0
 
 
 def test_mm_unified_small_account_places_nothing(db):
@@ -964,13 +966,15 @@ def create_autospec_async(fn):
     return m
 
 
-def test_mm_accepted_orders_are_counted_with_real_notional():
+def test_mm_simulated_orders_report_only_hypothetical_notional():
     mm = _mm()
     opp = _opportunity(mm)
-    res = run(mm.execute_market_making_strategy([opp]))  # paper mode: simulated "placed"
-    assert res["orders_placed"] == 2 and res["markets_count"] == 1
-    assert res["total_exposure"] == pytest.approx(
-        opp.optimal_yes_size * opp.optimal_yes_bid + opp.optimal_no_size * opp.optimal_no_bid)
+    res = run(mm.execute_market_making_strategy([opp]))
+    assert res["quotes_previewed"] == 2 and res["preview_markets"] == 1
+    assert res["orders_placed"] == res["total_exposure"] == res["markets_count"] == 0
+    assert res["preview_notional"] == pytest.approx(
+        (opp.optimal_yes_size * int(opp.optimal_yes_bid * 100 + 1e-6)
+         + opp.optimal_no_size * int(opp.optimal_no_bid * 100 + 1e-6)) / 100)
 
 
 def test_mm_half_refused_counts_only_the_placed_leg():
@@ -981,9 +985,12 @@ def test_mm_half_refused_counts_only_the_placed_leg():
         calls.append(kw)
         if kw["side"] == "no":
             raise KalshiAPIError("POSITION_CAP")
-        return {"order": {"order_id": "o"}}
+        return {"order": {
+            "order_id": "o", "client_order_id": kw["client_order_id"], "ts_ms": 1715793600123,
+            "fill_count": "0.00", "remaining_count": f"{kw['count']}.00",
+        }}
     mm.kalshi_client.place_order = place
-    with patch.object(settings.trading, "live_trading_enabled", True):
+    with patch.multiple(settings.trading, live_trading_enabled=True, paper_trading_mode=False):
         res = run(mm.execute_market_making_strategy([_opportunity(mm)]))
     assert res["orders_placed"] == 1
 
@@ -992,8 +999,8 @@ def test_mm_capital_scales_orders_to_the_allotment_exactly_once():
     mm = _mm()
     opps = [_opportunity(mm), _opportunity(mm)]
     res = run(mm.execute_market_making_strategy(opps, capital=60.0))
-    assert res["total_exposure"] <= 60.0
-    assert res["markets_count"] == 2
+    assert 0 < res["preview_notional"] <= 60.0
+    assert res["preview_markets"] == 2
 
 
 def test_mm_capital_too_small_for_one_contract_places_nothing():
