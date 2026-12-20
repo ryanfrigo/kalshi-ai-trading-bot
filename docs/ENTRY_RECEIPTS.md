@@ -54,6 +54,14 @@ An old row without a label can have ambiguous provenance. Keep automatic trading
 
 The local reservation must still match its original strategy and rationale when the bot claims it and when it records a reply. If ownership changes before submission, the buy stops. If it changes while a reply is in flight, the pending receipt remains for review. Stale cleanup skips owner-managed rows and checks the original terms and absence of a receipt in one database transaction. A local match cannot detect a trade on another device between exchange reads.
 
+## When a position or order list is incomplete
+
+An exit needs both a confirmed holding and the resting orders against it. The single-ticker guards stop on a missing, malformed or nonempty [pagination cursor](https://docs.kalshi.com/getting_started/pagination), even when a page is short. They also stop on an error, an unrelated ticker, duplicate position rows or contradictory order directions. No partial page can establish that a reservation is safe to clear.
+
+Inventory and remaining counts use integer hundredths of a contract, following the [fixed-point format](https://docs.kalshi.com/getting_started/fixed_point_migration). For example, a holding of 0.31 with resting sales of 0.10 and 0.20 leaves 0.01. If the exchange reports an amount with unsupported precision, the check fails. A second representation cannot override a malformed first one.
+
+The exchange can change between reads. Even a complete page cannot establish which system owns a holding. Keep manual activity separate and reconcile independently before enabling any automation.
+
 ## Resolving uncertainty
 
 The scheduled job initializes its database and checks its original mode before opening clients. It runs the selected strategy once. A job exception ends that attempt and releases the clients. The compatibility entry point uses the same job. There is no second strategy run on failure. A scheduler can still start a later cycle, so stop workers when evidence is missing.

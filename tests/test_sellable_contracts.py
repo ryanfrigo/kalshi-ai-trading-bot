@@ -19,7 +19,11 @@ def client(held=10.0, body=_UNSET, orders_exc=None):
     if orders_exc is not None:
         c.get_orders = AsyncMock(side_effect=orders_exc)
     else:
-        c.get_orders = AsyncMock(return_value={"orders": []} if body is _UNSET else body)
+        if body is _UNSET:
+            body = {"orders": []}
+        if isinstance(body, dict):
+            body = {"cursor": "", **body}
+        c.get_orders = AsyncMock(return_value=body)
     return c
 
 
@@ -57,13 +61,13 @@ def test_unreadable_orders_response_blocks_the_exit(body):
 
 
 def test_a_full_page_with_a_cursor_blocks_the_exit():
-    body = {"orders": [order(ticker="OTHER")] * 100, "cursor": "next"}
+    body = {"orders": [order(outcome_side="yes")] * 100, "cursor": "next"}
     assert sellable(client(body=body)) is None
 
 
-def test_a_short_page_with_a_cursor_is_read():
-    body = {"orders": [order(ticker="OTHER")] * 99, "cursor": "next"}
-    assert sellable(client(body=body)) == 10.0
+def test_a_short_page_with_a_cursor_cannot_prove_sellable_quantity():
+    body = {"orders": [order(outcome_side="yes")] * 99, "cursor": "next"}
+    assert sellable(client(body=body)) is None
 
 
 @pytest.mark.parametrize("fields", [
@@ -92,9 +96,9 @@ def test_a_no_holding_subtracts_orders_positioned_for_yes():
     assert sellable(client(held=10.0, body=body), side="NO") == 7.0
 
 
-def test_orders_on_other_tickers_and_non_dict_entries_are_ignored():
-    body = {"orders": [order(ticker="OTHER", outcome_side="no"), "garbage", None]}
-    assert sellable(client(body=body)) == 10.0
+@pytest.mark.parametrize("row", [order(ticker="OTHER", outcome_side="no"), "garbage", None])
+def test_unexpected_results_on_a_ticker_filtered_request_block_the_exit(row):
+    assert sellable(client(body={"orders": [row]})) is None
 
 
 def test_an_order_with_no_readable_outcome_blocks_the_exit():
@@ -104,15 +108,17 @@ def test_an_order_with_no_readable_outcome_blocks_the_exit():
 
 @pytest.mark.parametrize("remaining, expected", [
     ({"remaining_count_fp": "2.50"}, 7.5),
-    ({"remaining_count_fp": "junk", "remaining_count": 4}, 6.0),
-    ({"remaining_count_fp": None, "remaining_count": 1}, 9.0),
+    ({"remaining_count": 4}, 6.0),
+    ({"remaining_count_fp": "1.00", "remaining_count": 1}, 9.0),
 ])
-def test_remaining_count_is_read_with_fallback(remaining, expected):
+def test_known_and_compatible_remaining_counts_are_read(remaining, expected):
     o = {"ticker": "MKT-1", "order_id": "o1", "outcome_side": "no", **remaining}
     assert sellable(client(body={"orders": [o]})) == expected
 
 
 @pytest.mark.parametrize("remaining", [
+    {"remaining_count_fp": "junk", "remaining_count": 4},
+    {"remaining_count_fp": None, "remaining_count": 1},
     {}, {"remaining_count_fp": "nan"}, {"remaining_count_fp": "-1"}, {"remaining_count": "x"},
 ])
 def test_unreadable_or_negative_remaining_blocks_the_exit(remaining):
@@ -133,6 +139,6 @@ def test_an_uppercase_yes_side_from_the_db_still_nets_no_orders():
     assert sellable(client(held=10.0, body=body), side="YES") == 7.0
 
 
-def test_a_full_page_without_a_cursor_is_the_last_page_and_is_read():
-    body = {"orders": [order(ticker="OTHER")] * 100, "cursor": ""}
+def test_a_full_page_with_an_empty_cursor_is_the_last_page_and_is_read():
+    body = {"orders": [order(outcome_side="yes")] * 100, "cursor": ""}
     assert sellable(client(body=body)) == 10.0

@@ -61,7 +61,7 @@ def _handler(log):
         if path == "/trade-api/v2/portfolio/positions":
             t = q["ticker"][0]
             return httpx.Response(200, json={"market_positions": [
-                {"ticker": t, "position_fp": HELD[t]}]})
+                {"ticker": t, "position_fp": HELD[t]}], "cursor": ""})
         if path.startswith("/trade-api/v2/portfolio/orders/"):
             oid = path.rsplit("/", 1)[-1]
             return (httpx.Response(200, json={"order": BY_ID[oid]}) if oid in BY_ID

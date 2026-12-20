@@ -303,8 +303,14 @@ def test_resting_sells_shrink_the_sell_to_what_is_left(run):
     assert code == 0 and Fake.placed[0]["count"] == 2.0
 
 
-def test_fractional_remainder_rounds_down_never_up(run):
+def test_unknown_remaining_precision_prevents_a_sell(run):
     Fake.resting = {"A": [_sell_yes("0.504")]}
+    code, _ = run(_rows(("A", "1.00")))
+    assert code == 1 and Fake.placed == []
+
+
+def test_an_exact_fractional_remainder_can_be_sold(run):
+    Fake.resting = {"A": [_sell_yes("0.51")]}
     run(_rows(("A", "1.00")))
     assert Fake.placed[0]["count"] == 0.49
 

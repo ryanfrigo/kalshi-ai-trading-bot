@@ -14,6 +14,9 @@ from kalshi_toolbox.utils.database import DatabaseManager, Position, TradeLog, o
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.clients.kalshi_client import KalshiClient, KalshiAPIError, KalshiOrderOutcomeUnknown
 from kalshi_toolbox.utils.market_prices import get_market_prices
+from kalshi_toolbox.utils.account_pages import (
+    complete_rows, hundredths, position_units, remaining_units,
+)
 from kalshi_toolbox.utils.entry_receipts import EntryReceipt, entry_ask
 from kalshi_toolbox.utils.funding import cash_cents, estimate_entry_cents
 from kalshi_toolbox.config.trading_mode import entry_mode, stop_current_run, trading_scope
@@ -38,18 +41,12 @@ def _entry_candidate(position: Position, *, reserved: bool) -> bool:
 
 async def _untouched_market(client: KalshiClient, ticker: str) -> bool:
     """Require two complete, empty ticker-filtered pages. Never adopt existing activity."""
-    def empty(page, key):
-        return (
-            isinstance(page, dict) and page.get(key) == [] and page.get("cursor") == ""
-            and "error" not in page and "errors" not in page
-            and page.get("success", True) is True
-            and page.get("status_code", 200) == 200
-        )
-
     try:
-        return empty(await client.get_positions(ticker=ticker), "market_positions") and empty(
-            await client.get_orders(ticker=ticker, status="resting"), "orders"
-        )
+        positions = await client.get_positions(ticker=ticker)
+        if complete_rows(positions, "market_positions", ticker):
+            return False
+        page = await client.get_orders(ticker=ticker, status="resting")
+        return not complete_rows(page, "orders", ticker)
     except Exception:
         return False
 
@@ -273,7 +270,8 @@ async def place_sell_limit_order(
             logger.warning(f"Not selling {position.market_id}: could not confirm held "
                            f"contracts or resting sells on the exchange.")
             return False
-        count = min(position.quantity, math.floor(sellable * 100) / 100)
+        units = min(hundredths(position.quantity), hundredths(sellable))
+        count = units // 100 if units % 100 == 0 else units / 100
         if count <= 0:
             logger.warning(f"Not selling {position.market_id}: nothing sellable "
                            f"(held minus resting sells = {sellable}).")
@@ -392,117 +390,62 @@ def _order_outcome(o: Dict) -> Optional[str]:
     buy-no and sell-yes produce 'no'"), book_side ('bid' = yes, 'ask' = no), and
     the deprecated side + action (https://docs.kalshi.com/api-reference/orders/get-orders).
     """
-    outcome = str(o.get("outcome_side") or "").lower()
-    if outcome in ("yes", "no"):
-        return outcome
-    book = str(o.get("book_side") or "").lower()
-    if book in ("bid", "ask"):
-        return "yes" if book == "bid" else "no"
-    side, action = str(o.get("side") or "").lower(), str(o.get("action") or "").lower()
-    if side in ("yes", "no") and action in ("buy", "sell"):
-        return side if action == "buy" else ("no" if side == "yes" else "yes")
-    return None
+    if not isinstance(o, dict):
+        return None
+    outcomes = set()
+    if "outcome_side" in o:
+        outcomes.add(str(o["outcome_side"]).lower())
+    if "book_side" in o:
+        book = str(o["book_side"]).lower()
+        outcomes.add({"bid": "yes", "ask": "no"}.get(book))
+    if "side" in o or "action" in o:
+        side, action = str(o.get("side")).lower(), str(o.get("action")).lower()
+        if side not in ("yes", "no") or action not in ("buy", "sell"):
+            return None
+        outcomes.add(side if action == "buy" else ("no" if side == "yes" else "yes"))
+    if len(outcomes) != 1:
+        return None
+    outcome = outcomes.pop()
+    return outcome if outcome in ("yes", "no") else None
 
 
 async def _sellable_contracts(kalshi_client: KalshiClient, ticker: str,
                               side: str) -> Optional[float]:
-    """Contracts held on ``side`` of ``ticker`` minus our resting orders against it.
-
-    A resting order counts against a YES holding when it is positioned for NO
-    (sell YES, or buy NO, which nets the same contracts), and vice versa. None
-    when an exchange read fails or a resting order can't be read, so the caller
-    sends nothing (fail closed); an unreadable order is logged by its fields.
-    """
+    """Subtract resting exposure in integer hundredths. Never size from a partial page."""
     logger = get_trading_logger("sellable_guard")
-    held = await kalshi_client._held_on_side(ticker, side)
-    if isinstance(held, bool) or not isinstance(held, (int, float)) or not math.isfinite(held):
-        logger.error(f"Exit blocked on {ticker}: held {side} contracts unreadable ({held!r}).")
-        return None
     try:
-        resp = await kalshi_client.get_orders(ticker=ticker, status="resting")
-    except Exception as e:
-        logger.error(f"Exit blocked on {ticker}: resting-orders read failed ({e}).")
-        return None
-    orders = resp.get("orders") if isinstance(resp, dict) else None
-    if not isinstance(orders, list):
-        logger.error(f"Exit blocked on {ticker}: resting-orders response has no 'orders' list.")
-        return None
-    if resp.get("cursor") and len(orders) >= 100:  # a full default page: there may be more
-        logger.error(f"Exit blocked on {ticker}: resting orders span more than one page.")
-        return None
-    against = "no" if side.lower() == "yes" else "yes"
-    resting = 0.0
-    for o in orders:
-        if not isinstance(o, dict) or o.get("ticker") != ticker:
-            continue
-        outcome = _order_outcome(o)
-        if outcome is None:
-            logger.error(f"Exit blocked on {ticker}: resting order {o.get('order_id')} has no "
-                         f"readable outcome_side, book_side or side+action; keys={sorted(o)}.")
+        if side.lower() not in ("yes", "no"):
             return None
-        if outcome != against:
-            continue
-        left = None
-        for key in ("remaining_count_fp", "remaining_count"):
-            try:
-                left = float(o.get(key))
-                break
-            except (TypeError, ValueError):
-                continue
-        if left is None or not math.isfinite(left) or left < 0:
-            logger.error(f"Exit blocked on {ticker}: resting order {o.get('order_id')} has no "
-                         f"readable remaining_count_fp; keys={sorted(o)}.")
+        held = await kalshi_client._held_on_side(ticker, side)
+        if type(held) not in (int, float):
             return None
-        resting += left
-    return held - resting
+        available = hundredths(held)
+        page = await kalshi_client.get_orders(ticker=ticker, status="resting")
+        for row in complete_rows(page, "orders", ticker):
+            outcome = _order_outcome(row)
+            if outcome is None:
+                logger.error("Exit blocked by missing or contradictory outcome_side, book_side or side/action.")
+                return None
+            remaining = remaining_units(row)
+            if outcome != side.lower():
+                available -= remaining
+        return max(0, available) / 100
+    except Exception:
+        logger.error("Exit blocked by incomplete inventory or resting order evidence.")
+        return None
 
 
 async def _read_ticker_state(kalshi_client: KalshiClient, ticker: str, logger):
-    """GET-only read of what the exchange shows on ``ticker``.
-
-    Returns ``(held_signed, resting_orders, resting_qty)`` or None when any read
-    fails or is unreadable (several position rows, a non-finite count, a full
-    orders page). Callers treat None as "unknown" and change nothing.
-    """
+    """Return a complete signed holding and resting totals, or preserve the local row."""
     try:
-        from kalshi_toolbox.utils.market_prices import signed_position
-        resp = await kalshi_client.get_positions(ticker=ticker)
-        rows = resp.get("market_positions") if isinstance(resp, dict) else None
-        if not isinstance(rows, list):
-            logger.error(f"{ticker}: positions response unreadable.")
-            return None
-        mine = [r for r in rows if isinstance(r, dict) and r.get("ticker") == ticker]
-        if len(mine) > 1:
-            logger.error(f"{ticker}: {len(mine)} position rows.")
-            return None
-        held = signed_position(mine[0]) if mine else 0.0
-        if not math.isfinite(held):
-            logger.error(f"{ticker}: exchange position {held!r} is not finite.")
-            return None
-        resp = await kalshi_client.get_orders(ticker=ticker, status="resting")
-        orders = resp.get("orders") if isinstance(resp, dict) else None
-        if not isinstance(orders, list):
-            logger.error(f"{ticker}: resting-orders response unreadable.")
-            return None
-        if resp.get("cursor") and len(orders) >= 100:
-            logger.error(f"{ticker}: resting orders span more than one page.")
-            return None
-        n, qty = 0, 0.0
-        for o in orders:
-            if isinstance(o, dict) and o.get("ticker") != ticker:
-                continue
-            n += 1  # an unreadable entry still counts as an order
-            for key in ("remaining_count_fp", "remaining_count"):
-                try:
-                    q = float(o.get(key))  # type: ignore[union-attr]
-                except (TypeError, ValueError, AttributeError):
-                    continue
-                if math.isfinite(q):
-                    qty += q
-                break
-        return held, n, qty
-    except Exception as e:
-        logger.error(f"{ticker}: exchange read failed ({e}).")
+        positions = await kalshi_client.get_positions(ticker=ticker)
+        units = position_units(positions, ticker, allow_empty=True)
+        page = await kalshi_client.get_orders(ticker=ticker, status="resting")
+        orders = complete_rows(page, "orders", ticker)
+        remaining = sum(remaining_units(row) for row in orders)
+        return units / 100, len(orders), remaining / 100
+    except Exception:
+        logger.error("Skipped stale row after an incomplete account read.")
         return None
 
 

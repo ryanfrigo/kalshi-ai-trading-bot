@@ -63,7 +63,7 @@ class _FakeKalshiClient:
         return abs(signed) if (signed > 0) == (side == "yes") else 0.0
 
     async def get_orders(self, **kw):
-        return {"orders": []}
+        return {"orders": [], "cursor": ""}
 
     async def get_orderbook(self, ticker, depth=1):
         return {"orderbook": {"yes": [[50, 10]], "no": [[40, 10]]}}

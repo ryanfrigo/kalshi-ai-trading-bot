@@ -187,10 +187,15 @@ def test_resting_orders_for_our_own_outcome_do_not_block(tmp_path):
     client = FakeKalshi(fill=0, resting=[
         _rest_sell("PH-1", "no", 5),
         {"ticker": "PH-1", "outcome_side": "yes", "book_side": "bid",
-         "remaining_count_fp": "5.00"},
-        _rest_sell("OTHER-1", "yes", 10)])
+         "remaining_count_fp": "5.00"}])
     _sell(tmp_path, client)
     assert client.sent == [10]
+
+
+def test_mismatched_ticker_on_a_filtered_read_prevents_an_exit(tmp_path):
+    client = FakeKalshi(fill=0, resting=[_rest_sell("OTHER-1", "yes", 10)])
+    _sell(tmp_path, client)
+    assert client.sent == []
 
 
 def test_no_holding_nets_only_orders_positioned_for_yes(tmp_path):
@@ -205,7 +210,7 @@ def test_no_holding_nets_only_orders_positioned_for_yes(tmp_path):
     from kalshi_toolbox.clients.kalshi_client import KalshiClient
 
     async def positions(ticker=None):
-        return {"market_positions": [{"ticker": "PH-1", "position_fp": "-10.00"}]}
+        return {"market_positions": [{"ticker": "PH-1", "position_fp": "-10.00"}], "cursor": ""}
     client.get_positions = positions
     client._held_on_side = types.MethodType(KalshiClient._held_on_side, client)
     ok, order = _sell(tmp_path, client, side="NO")
@@ -219,7 +224,7 @@ def test_unreadable_resting_order_logs_the_missing_fields(tmp_path, capsys, capl
     _sell(tmp_path, client)
     out = _logged(capsys, caplog)
     assert client.sent == []
-    assert "Exit blocked on PH-1" in out and "r9" in out and "outcome_side" in out
+    assert "Exit blocked" in out and "r9" not in out and "outcome_side" in out
 
 
 @pytest.mark.parametrize("client", [
@@ -245,15 +250,14 @@ def test_full_page_with_cursor_fails_closed(tmp_path):
     assert ok is False and client.sent == []
 
 
-def test_short_page_with_cursor_is_complete(tmp_path):
-    # cursor is a required field in the response; a page under the 100 default is the last
+def test_even_an_empty_page_with_a_continuation_cursor_is_incomplete(tmp_path):
     client = FakeKalshi(fill=0)
 
     async def last_page(ticker=None, status=None):
         return {"orders": [], "cursor": "abc"}
     client.get_orders = last_page
     _sell(tmp_path, client)
-    assert client.sent == [10]
+    assert client.sent == []
 
 
 @pytest.mark.parametrize("ioc,reason", [(True, "partial IOC fill under risk halt"),

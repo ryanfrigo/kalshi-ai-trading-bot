@@ -132,7 +132,7 @@ class _MarketClient:
     async def get_positions(self, ticker=None):
         return {"market_positions": []}
     async def get_orders(self, ticker=None, status=None):
-        return {"orders": []}
+        return {"orders": [], "cursor": ""}
     async def place_order(self, **kw):
         self.placed.append(kw)
         return {"order": {"order_id": "oid", "fill_count": kw.get("count")}}

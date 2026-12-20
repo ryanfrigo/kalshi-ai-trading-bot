@@ -34,7 +34,7 @@ def _client(positions=None, positions_exc=None):
             return {"order_id": "abc"}
         if positions_exc:
             raise positions_exc
-        return {"market_positions": positions if positions is not None else []}
+        return {"market_positions": positions if positions is not None else [], "cursor": ""}
 
     client._make_authenticated_request = fake
     client.posts = posts
@@ -198,8 +198,15 @@ def test_non_finite_position_sell_blocked(fp):
     assert client.posts == []
 
 
-def test_fractional_held_allows_int_count_within_it():
+def test_unexpected_precision_does_not_authorize_a_sell():
     client = _client(_pos("1.006"))
+    with _gov(LIMIT_HALT), pytest.raises(KalshiAPIError):
+        _place(client, "sell", "yes", 1)
+    assert client.posts == []
+
+
+def test_fractional_held_allows_int_count_within_it():
+    client = _client(_pos("1.01"))
     with _gov(LIMIT_HALT):
         _place(client, "sell", "yes", 1)
     assert len(client.posts) == 1

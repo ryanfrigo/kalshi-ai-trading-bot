@@ -36,9 +36,9 @@ class Exchange:
         if self.fail_on and self.fail_on in path:
             raise RuntimeError("503")
         if path.endswith("/portfolio/positions"):
-            return {"market_positions": self.positions}
+            return {"market_positions": self.positions, "cursor": ""}
         if path.endswith("/portfolio/orders"):
-            return {"orders": self.orders}
+            return {"orders": self.orders, "cursor": ""}
         raise AssertionError(f"unexpected request {method} {path}")
 
 
@@ -140,11 +140,11 @@ def test_two_position_rows_on_one_ticker_are_not_flat(db, rows):
     assert status(db, pid) == ("open", 0)  # left alone, not voided, not marked live
 
 
-def test_rows_for_other_tickers_do_not_count_as_a_second_row(db):
+def test_wrong_position_ticker_leaves_the_reservation_alone(db):
     pid = add_row(db, 11)
     ex = Exchange(positions=[{"ticker": "OTHER", "position_fp": "9.00"}])
-    assert run(reconcile_stale_failed_rows(db, client(ex))) == 1
-    assert status(db, pid) == ("voided", 0)
+    assert run(reconcile_stale_failed_rows(db, client(ex))) == 0
+    assert status(db, pid) == ("open", 0)
 
 
 def test_zero_non_get_requests_on_every_path(db):
@@ -178,7 +178,7 @@ class RawExchange:
 
     def __init__(self, positions_body, orders_body=None):
         self.positions_body = positions_body
-        self.orders_body = {"orders": []} if orders_body is None else orders_body
+        self.orders_body = {"orders": [], "cursor": ""} if orders_body is None else orders_body
         self.requests = []
 
     async def __call__(self, method, path, **kw):
@@ -208,7 +208,7 @@ def test_unreadable_positions_response_is_unknown(db, positions_body):
     {"orders": None}, {"orders": {}}, {}, ["x"],
 ])
 def test_unreadable_orders_response_is_unknown(db, orders_body):
-    _unknown_and_left_open(db, RawExchange({"market_positions": []}, orders_body))
+    _unknown_and_left_open(db, RawExchange({"market_positions": [], "cursor": ""}, orders_body))
 
 
 @pytest.mark.parametrize("fp", ["nan", "inf", "-inf"])
@@ -220,40 +220,42 @@ def _orders(n, ticker="MKT-1"):
     return [{"ticker": ticker, "remaining_count_fp": "1.00"} for _ in range(n)]
 
 
-def test_full_orders_page_with_a_cursor_is_unknown(db):
+@pytest.mark.parametrize("count", [0, 1, 99, 100])
+def test_orders_page_with_a_cursor_is_unknown(db, count):
     _unknown_and_left_open(
-        db, RawExchange({"market_positions": []}, {"orders": _orders(100), "cursor": "next"}))
+        db, RawExchange({"market_positions": [], "cursor": ""}, {"orders": _orders(count), "cursor": "next"}))
 
 
 @pytest.mark.parametrize("body", [
-    {"orders": _orders(99), "cursor": "next"},  # short page: complete
+    {"orders": _orders(99), "cursor": ""},
     {"orders": _orders(100), "cursor": ""},     # no cursor: last page
 ])
 def test_short_or_last_orders_page_is_read(body):
-    ex = RawExchange({"market_positions": []}, body)
+    ex = RawExchange({"market_positions": [], "cursor": ""}, body)
     n = len(body["orders"])
     assert run(_read_ticker_state(client(ex), "MKT-1", MagicMock())) == (0.0, n, float(n))
 
 
-def test_resting_orders_on_other_tickers_do_not_count(db):
+def test_wrong_order_ticker_blocks_cleanup(db):
     pid = add_row(db, 11)
     ex = Exchange(orders=[{"ticker": "OTHER", "remaining_count_fp": "5.00"}])
-    assert run(_read_ticker_state(client(ex), "MKT-1", MagicMock())) == (0.0, 0, 0.0)
-    assert run(reconcile_stale_failed_rows(db, client(ex))) == 1
-    assert status(db, pid)[0] == "voided"
+    assert run(_read_ticker_state(client(ex), "MKT-1", MagicMock())) is None
+    assert run(reconcile_stale_failed_rows(db, client(ex))) == 0
+    assert status(db, pid) == ("open", 0)
 
 
 @pytest.mark.parametrize("order, qty", [
     ({"ticker": "MKT-1", "remaining_count_fp": "4.00"}, 4.0),
-    ({"ticker": "MKT-1", "remaining_count_fp": "junk", "remaining_count": 3}, 3.0),
+    ({"ticker": "MKT-1", "remaining_count_fp": "junk", "remaining_count": 3}, None),
     ({"ticker": "MKT-1", "remaining_count": 2}, 2.0),
-    ({"ticker": "MKT-1"}, 0.0),
-    ("garbage", 0.0),
+    ({"ticker": "MKT-1"}, None),
+    ("garbage", None),
 ])
-def test_unreadable_order_entries_still_count_as_orders(db, order, qty):
+def test_unreadable_orders_are_unknown_and_valid_orders_are_counted(db, order, qty):
     pid = add_row(db, 11)
     ex = Exchange(orders=[order])
-    assert run(_read_ticker_state(client(ex), "MKT-1", MagicMock())) == (0.0, 1, qty)
+    expected = None if qty is None else (0.0, 1, qty)
+    assert run(_read_ticker_state(client(ex), "MKT-1", MagicMock())) == expected
     assert run(reconcile_stale_failed_rows(db, client(ex))) == 0
     assert status(db, pid) == ("open", 0)
 
