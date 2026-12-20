@@ -47,22 +47,21 @@ def eligible_orders(records: list[dict], resting: set) -> list[dict]:
     return result
 
 
-def _by_id(rows: list[dict], key: str) -> tuple[dict, set]:
+def _by_id(rows: list[dict], key: str, claims: dict) -> tuple[dict, set]:
     """Match exact IDs. Repeated identical records count once, differing copies conflict."""
     unique, blocked = {}, set()
-    requests = {}
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("Expected an evidence record")
         k = identifier(row[key])
         oid = identifier(row["order_id"])
-        if key == "order_id" and row.get("client_order_id") not in (None, ""):
-            # Inspect even conflicting duplicates before retaining one row by
-            # order ID. A second request can otherwise escape the claim check.
-            request = identifier(row["client_order_id"])
-            claimed = requests.setdefault(request, oid)
-            if oid != claimed:
-                blocked.update((claimed, oid))
+        if row.get("client_order_id") not in (None, ""):
+            # Even a disputed copy can contradict a claim on another order.
+            try:
+                claims[identifier(row["client_order_id"])].add(oid)
+            except ValueError:
+                # A malformed request cannot match an eligible request ID.
+                blocked.add(oid)
         previous = unique.setdefault(k, row)
         if previous is not row and not same_records([previous], [row]):
             blocked.update((oid, previous["order_id"]))
@@ -113,24 +112,33 @@ def review_orders(
     candidates = eligible_orders(records, resting)
     updates, changes, skipped = {}, [], []
     grouped = defaultdict(list)
+    # Include inactive rows and requests with no known order. An ID match
+    # can disprove a claim, never supply a missing link.
+    claims = defaultdict(set)
+    for rec in records:
+        request = rec.get("client_order_id")
+        if isinstance(request, str) and request:
+            oid = rec.get("order_id")
+            claims[request].add(oid if isinstance(oid, str) else None)
     try:
-        orders, blocked = _by_id(terminal_orders, "order_id")
+        orders, blocked = _by_id(terminal_orders, "order_id", claims)
         if fills is not None:
-            parts, disputed = _by_id(fills, "fill_id")
+            parts, disputed = _by_id(fills, "fill_id", claims)
             blocked.update(disputed)
             for row in parts.values():
                 grouped[row["order_id"]].append(row)
+        for owners in claims.values():
+            if len(owners) > 1:
+                blocked.update(owners)
     except (KeyError, ValueError, TypeError, ArithmeticError):
         # An unidentifiable row could belong to any candidate.
         orders, blocked = {}, set()
-    claims = _claims(records, "client_order_id")
     for rec in candidates:
         oid = rec["order_id"]
         identity = {"ticker": rec.get("ticker"), "order_id": oid}
         try:
             order = orders[oid]
-            request = order.get("client_order_id")
-            if oid in blocked or (claims[request] and request != rec.get("client_order_id")):
+            if oid in blocked:
                 raise ValueError("Conflicting evidence")
             updated, change = _review_one(rec, order, None if fills is None else grouped[oid])
         except (KeyError, TypeError, ValueError, ArithmeticError, OSError):
