@@ -16,6 +16,7 @@ from kalshi_toolbox.agent.journal import (
 from kalshi_toolbox.agent.order_terms import verify_saved_terms, verify_voided_terms
 from kalshi_toolbox.risk.risk_governor import DispatchState, runtime_file
 from kalshi_toolbox.utils.order_evidence import identifier, requested_direction, require_primary
+from kalshi_toolbox.utils.position_book import checked_ticker
 from kalshi_toolbox.utils.records import (
     RecordError, append_locked, read_records, replace_records, same_records, writer_lock,
 )
@@ -127,15 +128,28 @@ class SubmissionJournal:
         """Bind an acknowledgement, or mark a definitive rejection without a fill."""
         _check_permissions(self.path)
         rows = read_records(self.path)
-        coid = pending["client_order_id"]
-        matches = [i for i, row in enumerate(rows) if row.get("client_order_id") == coid]
-        if len(matches) != 1 or not same_records([rows[matches[0]]], [pending]):
-            raise SubmissionHold("journal_conflict")
-        _ids(rows, "client_order_id")
-        orders = _ids(rows, "order_id")
+        index = len(self.before)
+        if not same_records(rows[:index + 1], [*self.before, pending]):
+            raise SubmissionHold("journal_changed")
+        # An unrelated append can coexist with an acknowledgement. Never accept
+        # rewritten history or use a new claim to clear the original request.
+        extra = rows[index + 1:]
+        try:
+            _ids(rows, "client_order_id")
+            orders = _ids(rows, "order_id")
+            if extra:
+                validate_claims(extra, allow_open=True)
+                market = checked_ticker(pending["ticker"]).upper()
+                if order_id is None or any(
+                    unresolved(row) or checked_ticker(row["ticker"]).upper() == market
+                    for row in extra
+                ):
+                    raise SubmissionHold("journal_changed")
+        except SubmissionHold:
+            raise
+        except (ValueError, KeyError, TypeError):
+            raise SubmissionHold("journal_conflict") from None
         if order_id is None:
-            if not same_records(rows, [*self.before, pending]):
-                raise SubmissionHold("journal_changed")
             updated = dict(pending, status="rejected", order_outcome="rejected", voided=True,
                            voided_reason="order rejected")
         else:
@@ -150,5 +164,5 @@ class SubmissionJournal:
                         or "expiration_ts" in pending):
                     raise SubmissionHold("journal_conflict")
         after = rows.copy()
-        after[matches[0]] = updated
+        after[index] = updated
         replace_records(self.path, after, expected=rows)
