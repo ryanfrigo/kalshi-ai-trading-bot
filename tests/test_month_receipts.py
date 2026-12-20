@@ -109,6 +109,10 @@ def test_cli_examples_are_reproducible_redacted_and_never_modify_a_copy(tmp_path
         "time",
         "invalid",
         "private_error",
+        "failed_fill",
+        "partial_fill_reply",
+        "empty_fill_reply",
+        "no_precision",
     ],
 )
 def test_a_bad_receipt_withholds_the_whole_period_even_with_private_totals(tmp_path, change):
@@ -157,6 +161,14 @@ def test_a_bad_receipt_withholds_the_whole_period_even_with_private_totals(tmp_p
         fills[0]["created_time"] = "2032-03-05T12:00:00Z"
     elif change == "private_error":
         rows[1]["response"]["error"] = "PRIVATE-MARKER"
+    elif change == "failed_fill":
+        fills[0]["success"] = "PRIVATE-MARKER"
+    elif change == "partial_fill_reply":
+        fills[1]["status_code"] = 206
+    elif change == "empty_fill_reply":
+        fills[1]["empty_body"] = True
+    elif change == "no_precision":
+        fills[1].update(no_price_dollars="0.25000", no_price=25)
     path.write_text(_lines(rows) if change != "invalid" else "PRIVATE-MARKER")
     before = _snapshot(tmp_path)
     result = run(tmp_path, *_args(ledger, pages), "--local-totals", "--json")

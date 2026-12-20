@@ -12,13 +12,9 @@ from pathlib import Path
 from typing import NamedTuple
 
 from kalshi_toolbox.agent import activity
-from kalshi_toolbox.utils.balances import (
-    exact_amounts,
-    fixed_amount,
-    fixed_count,
-    require_whole_alias,
-)
-from kalshi_toolbox.utils.order_evidence import direction, order_path_id, require_primary_subaccount
+from kalshi_toolbox.agent.fill_terms import read_fill
+from kalshi_toolbox.utils.balances import fixed_amount, fixed_count
+from kalshi_toolbox.utils.order_evidence import order_path_id
 from kalshi_toolbox.utils.pagination import PaginationError, evidence_cursor
 from kalshi_toolbox.utils.records import stable_copy
 from kalshi_toolbox.utils.strict_json import exchange_object
@@ -74,47 +70,37 @@ def _read_ledger(text):
         raise _Hold("ledger") from None
 
 
-@exact_amounts()
 def _receipt(row):
+    """Apply common execution checks, then the stricter statement requirements."""
     try:
-        if type(row) is not dict or "subaccount_number" not in row or "error" in row:
+        required = {"ticker", "subaccount_number", "book_side", "yes_price_dollars"}
+        if type(row) is not dict or not required <= row.keys():
             raise ValueError
-        require_primary_subaccount(row)
-        exchange = row["exchange_index"]
-        if type(exchange) is not int or exchange < 0:
-            raise ValueError
-        ticker = order_path_id(row["ticker"])
-        if row.get("market_ticker", ticker) != ticker or "book_side" not in row:
-            raise ValueError
-        side = "bid" if direction(row) == "yes" else "ask"
-        quantity = fixed_count(row["count_fp"])
-        price = fixed_amount(row["yes_price_dollars"])
-        if not quantity or not 0 < price < 1 or price.as_tuple().exponent < -4:
-            raise ValueError
-        if "no_price_dollars" in row and fixed_amount(row["no_price_dollars"]) != 1 - price:
-            raise ValueError
-        require_whole_alias(row, "count", quantity, 1)
-        require_whole_alias(row, "yes_price", price, 100)
-        require_whole_alias(row, "no_price", 1 - price, 100)
-        at = _utc(row["created_time"])
-        if "ts" in row and (
-            type(row["ts"]) is not int or row["ts"] != int(at.replace(microsecond=0).timestamp())
+        terms = read_fill(row)
+        # Order attribution accepts partial evidence. The second source for a
+        # statement needs exact costs, explicit partitions and UTC timestamps.
+        if (
+            terms.exchange is None
+            or terms.yes_price is None
+            or terms.fee is None
+            or terms.created is None
+            or not row["created_time"].endswith("Z")
         ):
             raise ValueError
-        if "is_taker" in row and type(row["is_taker"]) is not bool:
-            raise ValueError
-        trade = order_path_id(row["trade_id"]) if "trade_id" in row else None
-        request = order_path_id(row["client_order_id"]) if "client_order_id" in row else None
         fill = _Fill(
-            (order_path_id(row["order_id"]), ticker),
-            side,
-            quantity,
-            price,
-            fixed_amount(row["fee_cost"]),
-            at,
+            (order_path_id(terms.order), order_path_id(terms.ticker)),
+            "bid" if terms.direction == "yes" else "ask",
+            terms.quantity,
+            terms.yes_price,
+            terms.fee,
+            terms.created,
         )
         return order_path_id(row["fill_id"]), _Receipt(
-            fill, exchange, trade, row.get("is_taker"), request
+            fill,
+            terms.exchange,
+            order_path_id(terms.trade) if terms.trade is not None else None,
+            terms.taker,
+            order_path_id(terms.request) if terms.request is not None else None,
         )
     except (ArithmeticError, KeyError, TypeError, ValueError, OSError):
         raise _Hold("execution") from None

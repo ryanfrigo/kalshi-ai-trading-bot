@@ -1,4 +1,5 @@
 """Two independent fictional sources. No settings, API client or portfolio access."""
+
 from copy import deepcopy
 from datetime import datetime
 import json
@@ -282,6 +283,64 @@ def test_conflicting_optional_values_are_not_silently_discarded(change):
     pages = evidence()
     pages[3]["response"]["fills"][0].update(change)
     check(pages, "execution")
+
+
+@pytest.mark.parametrize("page,offset", [(1, 1), (2, 0), (3, 0)])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"status_code": 206},
+        {"status_code": 503},
+        {"status_code": 200.0},
+        {"status_code": None},
+        {"success": False},
+        {"success": 1},
+        {"success": "PRIVATE-MARKER"},
+        {"empty_body": True},
+        {"empty_body": 0},
+    ],
+)
+def test_complete_page_cannot_validate_a_failed_fill(page, offset, change):
+    items = evidence()
+    items[page]["response"]["fills"][offset].update(change)
+    check(items, "execution")
+
+
+@pytest.mark.parametrize("aliases", [False, True])
+@pytest.mark.parametrize(
+    "price,reason",
+    [("0.44", None), ("0.4400", None), ("0.44000", "execution"), ("0.440000", "execution")],
+)
+def test_check_both_raw_prices_before_comparing_with_a_valid_ledger(aliases, price, reason):
+    items = evidence()
+    row = items[3]["response"]["fills"][0]
+    row.update(no_price_dollars=price, status_code=200, success=True, empty_body=False)
+    if aliases:
+        row.update(yes_price=56, no_price=44)
+    check(items, reason)
+
+
+@pytest.mark.parametrize(
+    "field,alias",
+    [
+        ("ticker", {"market_ticker": "RED"}),
+        ("book_side", {"outcome_side": "no"}),
+        ("subaccount_number", {"subaccount": 0}),
+        ("yes_price_dollars", {"yes_price": 56, "no_price_dollars": "0.44"}),
+        ("exchange_index", {}),
+        ("created_time", {"ts": seconds(16)}),
+        ("created_time", {"created_time": "2026-01-01T16:00:00+00:00"}),
+        ("fee_cost", {}),
+        ("trade_id", {"trade_id": "trade/other"}),
+        ("client_order_id", {"client_order_id": "coid:request"}),
+    ],
+)
+def test_statement_requires_explicit_fields_utc_and_restricted_ids(field, alias):
+    items = evidence()
+    row = items[3]["response"]["fills"][0]
+    row.pop(field, None)
+    row.update(alias)
+    check(items, "execution")
 
 
 def test_client_references_cannot_point_to_different_orders_or_change_mid_order():
