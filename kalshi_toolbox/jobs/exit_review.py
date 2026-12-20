@@ -65,10 +65,11 @@ class PrimaryHistory:
         self.client = client
 
     async def _page(self, path, **params):
+        require_primary(params)
         if not params.get("cursor"):
             params.pop("cursor", None)
         response = await self.client._make_authenticated_request(
-            "GET", "/trade-api/v2/" + path, params={"subaccount": 0, **params}
+            "GET", "/trade-api/v2/" + path, params={**params, "subaccount": 0}
         )
         if (
             not isinstance(response, dict)

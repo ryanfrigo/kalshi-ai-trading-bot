@@ -18,7 +18,7 @@ from kalshi_toolbox.utils.order_evidence import (
     requested_direction as _legacy,
     require_primary_subaccount as _primary,
 )
-from kalshi_toolbox.utils.pagination import PAGE_LIMIT, iter_pages, successful_read
+from kalshi_toolbox.utils.pagination import iter_pages, successful_read
 from kalshi_toolbox.utils.records import read_records
 
 MESSAGES = {
@@ -91,7 +91,7 @@ def review_sources(
     """
     flags = set()
     decisions = defaultdict(list)
-    markets = defaultdict(set)
+    markets: defaultdict[str, set[str]] = defaultdict(set)
     # A request ID can disprove an order link but can never supply a missing one.
     claims = defaultdict(set)
     for row in journal:
@@ -128,7 +128,7 @@ def review_sources(
             raise ValueError("expected only a manual order ID")
         owner.add(order_path_id(row["order_id"]))
 
-    seen = {}
+    seen: dict[str, Fill] = {}
     orders = defaultdict(list)
     for row in fills:
         fid, fill = _identifier(row["fill_id"]), read_fill(row)
@@ -148,8 +148,8 @@ def review_sources(
         flags.add("conflict")
     if owner.difference(orders):
         flags.add("manual_gap")
-    counts = Counter()
-    routes = Counter()
+    counts: Counter[str] = Counter()
+    routes: Counter[str] = Counter()
     for oid, parts in orders.items():
         rows = decisions.get(oid, [])
         if oid in disputed:
@@ -187,8 +187,6 @@ async def _fill_pages(
     rows, seen = [], {}
     async with aclosing(iter_pages(fetch, "fills")) as stream:
         async for page in stream:
-            if len(page) > PAGE_LIMIT:
-                raise ValueError("oversized fill page")
             for raw in page:
                 if not isinstance(raw, dict):
                     raise ValueError("invalid fill page")
@@ -235,8 +233,10 @@ async def primary_fills(client, since: str, now: datetime) -> list[dict]:
     # for the exact instant. A matching copy on the other side is allowed.
     boundary = await cutoff()
     split = int(boundary.replace(microsecond=0).timestamp())
-    archived, history = [], {}
-    current, recent = [], {}
+    archived: list[dict] = []
+    current: list[dict] = []
+    history: dict[str, Fill] = {}
+    recent: dict[str, Fill] = {}
     if start <= split:
         archived, history = await _fill_pages(
             client, "/trade-api/v2/historical/fills", start, min(end, split + 1)
@@ -280,4 +280,4 @@ def example() -> dict:
     """Use the same opening evidence as the offline investigation."""
     from kalshi_toolbox.agent.investigation import fictional_case
 
-    return fictional_case()["before"]["sources"]
+    return dict(fictional_case()["before"]["sources"])

@@ -61,7 +61,9 @@ def _position(row: dict, ticker: str, errors: list[str]) -> dict | None:
 
 async def read_positions(client, errors: list[str], *, marked: bool) -> list[dict]:
     """Read each page once. Older adapters may omit event totals throughout."""
-    positions, tickers, events = [], set(), set()
+    positions: list[dict] = []
+    tickers: set[str] = set()
+    events: set[str] = set()
     has_events = None
     absent = object()
     totals = absent
@@ -72,6 +74,11 @@ async def read_positions(client, errors: list[str], *, marked: bool) -> list[dic
         if not isinstance(response, dict):
             raise ValueError
         totals = response.get("event_positions", absent)
+        if totals is not absent and not isinstance(totals, list):
+            # This diagnostic can still show valid market rows on an incomplete
+            # read. Keep the invalid totals for check_event_coverage below.
+            response = response.copy()
+            del response["event_positions"]
         if not isinstance(response.get("market_positions"), list):
             errors.append("positions: no list")
             return {**response, "market_positions": []}
@@ -162,7 +169,8 @@ def _resting(row: object, ids: set[str], errors: list[str]) -> dict | None:
 
 async def read_resting(client, errors: list[str]) -> list[dict]:
     """Keep readable orders across pages even if a field on another order is malformed."""
-    orders, seen = [], set()
+    orders: list[dict] = []
+    seen: set[str] = set()
     try:
         pages = iter_pages(client.get_orders, "orders", status="resting")
         async with aclosing(pages):

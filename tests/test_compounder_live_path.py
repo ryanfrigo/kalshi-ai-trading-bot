@@ -312,7 +312,7 @@ def _full_page(prefix, n=200):
 
 def test_dedupe_sees_every_page_of_orders_and_positions():
     # two full pages then a short final page; the matches sit on pages 2 and 3
-    orders = [_full_page("OA"), _full_page("OB") + [{"ticker": "KXB", "remaining_count_fp": "1"}],
+    orders = [_full_page("OA"), _full_page("OB", n=199) + [{"ticker": "KXB", "remaining_count_fp": "1"}],
               [{"ticker": "KXA", "remaining_count_fp": "1"}]]
     positions = [_full_page("PA"), [{"ticker": "KXC", "position_fp": "3"}]]
     client = FakeClient(orders_pages=orders, positions_pages=positions)
@@ -322,6 +322,12 @@ def test_dedupe_sees_every_page_of_orders_and_positions():
     order_calls = [kw for name, kw in client.calls if name == "orders"]
     assert [kw["cursor"] for kw in order_calls] == [None, "p1", "p2"]
     assert all(kw["limit"] == 200 and kw["status"] == "resting" for kw in order_calls)
+
+
+def test_oversized_second_order_page_fails_closed():
+    client = FakeClient(orders_pages=[_full_page("OA"), _full_page("OB", n=201)])
+    stats = _place(client, [_opp("KXA")])
+    assert client.placed == [] and stats["errors"] == 1
 
 
 @pytest.mark.parametrize("which", ["orders_cursor", "positions_cursor"])
