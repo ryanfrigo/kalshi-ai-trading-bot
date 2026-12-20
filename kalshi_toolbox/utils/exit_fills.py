@@ -7,12 +7,13 @@ import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
-from itertools import groupby
 
 from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_count
 from kalshi_toolbox.utils.direct_receipts import reported_count
-from kalshi_toolbox.utils.exit_receipts import ExitReceipt, stored_total
+from kalshi_toolbox.utils.execution_time import execution_time
+from kalshi_toolbox.utils.exit_receipts import ExitReceipt, storage_text, stored_total
 from kalshi_toolbox.utils.order_evidence import identifier, side_limit, verify_identity
+from kalshi_toolbox.utils.order_values import book_price
 
 
 @dataclass(frozen=True)
@@ -87,6 +88,29 @@ def sale_fill(row: dict, saved: dict, order_id: str, now: datetime) -> SaleFill:
     )
 
 
+def _fill_groups(saved: dict, fills: tuple[SaleFill, ...]) -> list[list[SaleFill]]:
+    """Check each component before offsetting errors could disappear in a total."""
+    # The writer awaits SQLite between checking and recording these exact objects.
+    if type(fills) is not tuple:
+        raise ValueError("immutable sale evidence required")
+    start = datetime.strptime(saved["created_at"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    now = datetime.now(timezone.utc)
+    groups: dict[datetime, list[SaleFill]] = {}
+    for part in fills:
+        if type(part) is not SaleFill or type(part.is_taker) is not bool:
+            raise ValueError("invalid sale fill")
+        identifier(part.fill_id)
+        identifier(part.trade_id)
+        stamp = execution_time(part.created)
+        count = fixed_count(storage_text(part.quantity))
+        price = book_price(storage_text(part.price))
+        fixed_amount(storage_text(part.fee))
+        if not start <= stamp <= now or not count or not saved["limit_cents"] <= price * 100 < 100:
+            raise ValueError("fill outside sale terms")
+        groups.setdefault(stamp, []).append(part)
+    return [groups[stamp] for stamp in sorted(groups)]
+
+
 @exact_amounts()
 def check_fills(saved: dict, fills: tuple[SaleFill, ...], receipt: ExitReceipt) -> None:
     """Match cumulative execution totals and the whole previously credited prefix.
@@ -100,7 +124,7 @@ def check_fills(saved: dict, fills: tuple[SaleFill, ...], receipt: ExitReceipt) 
     seen = set()
     total = gross = charged = Decimal(0)
     matched = not prior and not amount and fees is None
-    for _, group in groupby(sorted(fills, key=lambda r: r.created), key=lambda r: r.created):
+    for group in _fill_groups(saved, fills):
         for fill in group:
             if fill.order_id != receipt.order_id or fill.fill_id in seen:
                 raise ValueError("conflicting trade identity")

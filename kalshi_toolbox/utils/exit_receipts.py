@@ -138,7 +138,7 @@ def stored_total(value: str) -> Decimal:
     return Decimal(value)
 
 
-def _storage_text(value: Decimal) -> str:
+def storage_text(value: Decimal) -> str:
     """Bound fixed-point conversion before expanding an exponent to text."""
     if (
         type(value) is not Decimal
@@ -157,11 +157,11 @@ def validate_delta(
     """Compare all old and new terms again under the writer lock."""
     # The transaction must leave a receipt the restart checks can read.
     # Validate the actual text written to SQLite, including zero amounts.
-    fixed_count(_storage_text(receipt.filled))
-    fixed_count(_storage_text(receipt.remaining))
-    stored_total(_storage_text(receipt.proceeds))
+    fixed_count(storage_text(receipt.filled))
+    fixed_count(storage_text(receipt.remaining))
+    stored_total(storage_text(receipt.proceeds))
     if receipt.fees is not None:
-        stored_total(_storage_text(receipt.fees))
+        stored_total(storage_text(receipt.fees))
         if not receipt.filled:
             raise ValueError("fee without a sale")
     requested = contracts(intent.requested)

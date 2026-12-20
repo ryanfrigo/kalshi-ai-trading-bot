@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime
 from decimal import Decimal
 from itertools import groupby
 from pathlib import Path
@@ -140,24 +140,18 @@ def _entries(db: sqlite3.Connection) -> str | None:
     return None
 
 
-def _fill(row: sqlite3.Row, start: datetime, limit: int) -> SaleFill:
-    timestamp = datetime.fromisoformat(row["created"])
-    price = fixed_amount(row["price"])
-    count = fixed_count(row["quantity"])
-    if (
-        not start <= timestamp <= datetime.now(timezone.utc)
-        or row["is_taker"] not in (0, 1)
-        or count <= 0
-        or not limit <= price * 100 < 100
-    ):
-        raise ValueError("Invalid local sale fill")
+def _fill(row: sqlite3.Row) -> SaleFill:
+    # Preserve SQLite's raw field formats. The writer and the offline check
+    # share the same price, time and quantity checks in check_fills.
+    if type(row["is_taker"]) is not int or row["is_taker"] not in (0, 1):
+        raise ValueError("invalid sale role")
     return SaleFill(
         identifier(row["fill_id"]),
         identifier(row["order_id"]),
         identifier(row["trade_id"]),
         row["created"],
-        count,
-        price,
+        fixed_count(row["quantity"]),
+        fixed_amount(row["price"]),
         fixed_amount(row["fee"]),
         bool(row["is_taker"]),
     )
@@ -170,7 +164,6 @@ def _exit_issue(db: sqlite3.Connection, row: dict) -> str | None:
     request = identifier(row["client_order_id"])
     identifier(row["market_id"])
     datetime.fromisoformat(row["entry_time"])
-    start = datetime.strptime(row["created_at"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
     limit = row["limit_cents"]
     requested = fixed_count(row["requested_count"])
     filled = fixed_count(row["filled"])
@@ -190,7 +183,7 @@ def _exit_issue(db: sqlite3.Connection, row: dict) -> str | None:
     parts = db.execute(FILL_ROWS, (request,)).fetchall()
     try:
         verify_saved_fills(request, row["fill_evidence"], parts)
-        fills = tuple(_fill(part, start, limit) for part in parts)
+        fills = tuple(_fill(part) for part in parts)
     except _INVALID:
         return "exit_fills"
     if row["state"] == "rejected":
@@ -253,12 +246,16 @@ def _sale_sequence(db: sqlite3.Connection, position_id: int, rows) -> str | None
             )
         )
 
+    if terms is None:
+        return "exit_inventory"
+    changes.sort()
     entry = db.execute(
         """SELECT state, market_id, side, average_price, fill_count
            FROM entry_receipts WHERE position_id=?""",
         (position_id,),
     ).fetchone()
-    remaining = None
+    # Older inventories have no linked purchase. Start at the earliest sale.
+    remaining = -changes[0][1]
     if entry is not None:
         if (
             entry["state"] not in ("filled", "partial")
@@ -268,9 +265,9 @@ def _sale_sequence(db: sqlite3.Connection, position_id: int, rows) -> str | None
             return "exit_inventory"
         remaining = fixed_count(entry["fill_count"])
 
-    for _, negative_start, sold in sorted(changes):
+    for _, negative_start, sold in changes:
         start = -negative_start
-        if remaining is not None and remaining != start:
+        if remaining != start:
             return "exit_inventory"
         remaining = start - sold
 
@@ -369,14 +366,13 @@ def _review(db: sqlite3.Connection) -> dict[str, str]:
 def _read_findings(
     path: Path | None, review: Callable[[sqlite3.Connection], dict[str, str]]
 ) -> dict[str, str]:
-    implicit = path is None
     try:
-        data = read_snapshot(DEFAULT_DATABASE if implicit else path, review)
+        data = read_snapshot(DEFAULT_DATABASE if path is None else path, review)
     except _INVALID:
         # Preserve the existing account-review code for unreadable default files.
-        return {"entries" if implicit else "database": "copy_unavailable"}
+        return {"entries" if path is None else "database": "copy_unavailable"}
     if data is None:
-        return {} if implicit else {"database": "copy_unavailable"}
+        return {} if path is None else {"database": "copy_unavailable"}
     return data
 
 
@@ -386,11 +382,13 @@ def receipt_findings(path: Path | None) -> dict[str, str]:
 
 
 def check_database(
-    path: Path | None = None, *,
+    path: Path | None = None,
+    *,
     resting: OrderReferences = OrderReferences(),
     recorded: OrderReferences = OrderReferences(),
 ) -> list[str]:
     """Check trusted receipt sections against other records inside the same snapshot."""
+
     def account_review(db: sqlite3.Connection) -> dict[str, str]:
         findings = _review(db)
         if "database" in findings or not (resting or recorded):
