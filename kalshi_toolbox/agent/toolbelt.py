@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
+import asyncio
 import re
 import uuid
 from contextlib import aclosing
@@ -24,6 +25,7 @@ from kalshi_toolbox.agent.submissions import SubmissionHold, SubmissionJournal
 from kalshi_toolbox.clients.kalshi_client import (
     KalshiOrderBlocked, build_order_v2_payload, order_definitely_rejected,
 )
+from kalshi_toolbox.config.trading_mode import run_blocks_write, stop_current_run
 from kalshi_toolbox.utils.direct_receipts import verify_acknowledgement
 from kalshi_toolbox.risk.risk_governor import runtime_file
 from kalshi_toolbox.utils.balances import (
@@ -99,6 +101,7 @@ _EXPOSURE_MAX_PAGES = 20
 
 
 def _journal_refusal(error: Exception) -> dict:
+    stop_current_run()
     code = str(error) if isinstance(error, SubmissionHold) else "journal_unavailable"
     return {"ok": False, "reason": code, "journaled": False}
 
@@ -121,6 +124,8 @@ async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
                             decision: dict, result: dict, *, quote: MarketQuote | None,
                             policy_check=None) -> dict:
     """Persist intent before one dispatch. Cancellation deliberately leaves it pending."""
+    if quote is not None and run_blocks_write():
+        return {"ok": False, "reason": "run_stopped", "journaled": False}
     coid = request["client_order_id"]
     try:
         build_order_v2_payload(**request)  # Pure validation before recording a possible submission.
@@ -139,6 +144,12 @@ async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
 
     unknown = dict(result, ok=False, reason="outcome_unknown", client_order_id=coid, journaled=True)
 
+    def unconfirmed() -> dict:
+        # The pending record blocks this journal. Also stop siblings in a
+        # scoped run, including writers using a different journal or route.
+        stop_current_run()
+        return unknown
+
     def reserved() -> bool:
         return journal.reserved(pending, policy_check=policy_check)
 
@@ -151,16 +162,20 @@ async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
             opts["guarded_quote"] = quote
             opts["guarded_intent"] = reserved
         response = await client.place_order(**request, **opts)
+    except asyncio.CancelledError:
+        stop_current_run()
+        raise
     except Exception as exc:
         if not order_definitely_rejected(exc):
-            return unknown
+            return unconfirmed()
         try:
             journal.finish(pending, None)
         except Exception:
             if isinstance(exc, KalshiOrderBlocked) and str(exc) == "RESERVATION_CHANGED":
                 # No request left. Preserve conflicting evidence for review.
+                stop_current_run()
                 raise KalshiOrderBlocked("RESERVATION_CHANGED") from None
-            return unknown
+            return unconfirmed()
         if isinstance(exc, KalshiOrderBlocked):
             # Keep the typed risk veto without exposing a private halt note or balance.
             codes = ("RISK_HALT: MANUAL_HALT", "RISK_HALT", "RISK_GATE_UNAVAILABLE",
@@ -172,16 +187,21 @@ async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
     try:
         oid, filled = _acknowledged_order(response, request)
     except Exception:
-        return unknown
+        return unconfirmed()
     if request.get("reduce_only") is True and filled is not None:
         state = "unfilled" if not filled else "filled" if filled == request["count"] else "partial"
         result = dict(result, execution_status=state)
     try:
         journal.finish(pending, oid, reduce_only_ioc=response.get("reduce_only_ioc") is True)
     except SubmissionHold:
-        return unknown
+        return unconfirmed()
     except Exception:
-        logger.warning("Could not confirm the local acknowledgement. Reconcile before any retry.")
+        stop_current_run()
+        try:
+            logger.warning("Could not confirm the local acknowledgement. Reconcile before any retry.")
+        except Exception:
+            # Preserve the verified receipt even if diagnostics use the same failed disk.
+            pass
         return dict(
             result, order_id=oid, fill_count=filled, journaled=False, client_order_id=coid,
             warning="Order acknowledged. Journal update failed. Check the exchange and do not resend.",

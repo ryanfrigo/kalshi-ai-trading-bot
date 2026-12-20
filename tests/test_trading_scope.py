@@ -321,6 +321,84 @@ async def test_only_a_definite_refusal_allows_another_scoped_write(client, metho
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["buy", "sell"])
+@pytest.mark.parametrize("failure", [
+    "unknown", "cancelled", "invalid", "unwritable", "conflict", "pending",
+    "logging failed", "rejected but not saved", "rejected", "acknowledged",
+])
+async def test_journal_uncertainty_stops_the_whole_scoped_run(
+    client, tmp_path, monkeypatch, action, failure
+):
+    from kalshi_toolbox.agent.submissions import SubmissionJournal
+    from kalshi_toolbox.clients.kalshi_client import KalshiAPIError
+    from kalshi_toolbox.config.trading_mode import entry_mode, run_blocks_write, trading_scope
+    from tests.test_agent_toolbelt import _FillClient, _raising_journal, _submit
+
+    class Exchange(_FillClient):
+        async def place_order(self, **kwargs):
+            if failure == "cancelled":
+                raise asyncio.CancelledError
+            if failure == "unknown":
+                raise TimeoutError("fictional timeout")
+            if failure.startswith("rejected"):
+                raise KalshiAPIError("refused", status_code=400)
+            return await super().place_order(**kwargs)
+
+    if failure == "pending":
+        (tmp_path / "j.jsonl").write_text('{"status":"pending"}\n')
+        (tmp_path / "j.jsonl").chmod(0o600)
+    elif failure == "conflict":
+        from kalshi_toolbox.agent.submissions import SubmissionHold
+
+        monkeypatch.setattr(SubmissionJournal, "finish", Mock(side_effect=SubmissionHold("journal_conflict")))
+    elif failure in {"unwritable", "rejected but not saved", "logging failed"}:
+        _raising_journal(monkeypatch)
+        if failure == "logging failed":
+            monkeypatch.setattr("kalshi_toolbox.agent.toolbelt.logger", Mock(
+                warning=Mock(side_effect=OSError("private log error"))
+            ))
+    fake = Exchange({} if failure == "invalid" else {"order_id": "fictional", "fill_count_fp": "1.00"})
+    complete = asyncio.Event()
+
+    async def sibling():
+        await complete.wait()
+        if run_blocks_write():
+            with pytest.raises(KalshiOrderBlocked):
+                await client.place_order("T", "second", "yes", "buy", 1, "limit", yes_price=40)
+            second = _FillClient({"order_id": "second"})
+            destination = tmp_path / "unrelated"
+            result = await _submit(action, second, destination)
+            assert not result["ok"] and result["reason"] == "run_stopped"
+            assert not second.placed and not destination.exists()
+        return entry_mode()
+
+    configure(True)
+    with trading_scope(True):
+        task = asyncio.create_task(sibling())
+        try:
+            if failure == "cancelled":
+                with pytest.raises(asyncio.CancelledError):
+                    await _submit(action, fake, tmp_path)
+            else:
+                result = await _submit(action, fake, tmp_path)
+                assert result["ok"] is (failure in {"acknowledged", "unwritable", "logging failed"})
+                if failure in {"unwritable", "logging failed"}:
+                    assert result["order_id"] == "fictional" and not result["journaled"]
+                    assert "do not resend" in result["warning"]
+                if failure == "conflict" and action == "sell":
+                    assert result["execution_status"] == "unverified"
+        finally:
+            complete.set()
+            other_mode = await task
+        assert other_mode is entry_mode()
+        assert other_mode is (True if failure in {"rejected", "acknowledged"} else None)
+        client.client.request.assert_not_awaited()
+        with patch("kalshi_toolbox.clients.kalshi_client.asyncio.sleep", AsyncMock()):
+            assert (await client.get_balance())["status"] == "ok"
+    assert entry_mode() is True
+
+
+@pytest.mark.asyncio
 async def test_already_queued_order_never_leaves_after_another_orders_timeout(client):
     from kalshi_toolbox.clients.kalshi_client import KalshiOrderOutcomeUnknown
     from kalshi_toolbox.config.trading_mode import trading_scope
