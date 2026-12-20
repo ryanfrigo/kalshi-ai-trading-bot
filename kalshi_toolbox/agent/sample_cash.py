@@ -43,6 +43,9 @@ def sample_cash(rows: list[dict], settlements: list[dict]) -> dict | None:
             known = False
         else:
             totals[event] += _net(row)
+    # Withhold the event stress if alternate spellings could inflate coverage.
+    if len({event.upper() for event in totals}) != len(totals):
+        known = False
     net = sum(_net(row) for row in rows)
     return {
         "units": format(sum(fixed_count(str(row["count"])) for row in rows), ".2f"),

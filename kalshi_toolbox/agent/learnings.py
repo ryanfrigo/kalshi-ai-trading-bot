@@ -38,8 +38,11 @@ from kalshi_toolbox.agent.submissions import unresolved, validate_claims
 
 from kalshi_toolbox.risk.risk_governor import runtime_file
 from kalshi_toolbox.utils.balances import fixed_count
+from kalshi_toolbox.utils.exposure import check_market_spelling
 from kalshi_toolbox.utils.order_evidence import identifier, require_primary
-from kalshi_toolbox.utils.records import RecordError, append_locked, read_records, writer_lock
+from kalshi_toolbox.utils.records import (
+    RecordError, append_locked, read_records, same_records, writer_lock,
+)
 from kalshi_toolbox.utils.strict_json import loads
 
 DEFAULT_LEARNINGS_PATH = "data/runtime/learnings.jsonl"
@@ -67,6 +70,7 @@ def _index_settlements(settlements: List[Dict[str, Any]]) -> Dict[str, Dict[str,
     shape. Conflicting positions cannot be attributed by input order.
     """
     out: Dict[str, Dict[str, Any]] = {}
+    spellings: dict[str, str] = {}
     for s in settlements:
         if s is None:
             continue
@@ -75,11 +79,13 @@ def _index_settlements(settlements: List[Dict[str, Any]]) -> Dict[str, Dict[str,
         norm = s if "result" in s else settlement_pnl(s)
         if not norm:
             continue
-        ticker = norm.get("ticker")
-        if ticker:
-            if ticker in out and out[ticker] != norm:
-                raise RecordError("Conflicting settlements for one market. Verify account scope.")
-            out[ticker] = norm
+        try:
+            ticker = check_market_spelling(spellings, norm.get("ticker"))
+        except ValueError:
+            raise RecordError("Conflicting settlements or invalid market label") from None
+        if ticker in out and not same_records([out[ticker]], [norm]):
+            raise RecordError("Conflicting settlements for one market. Verify account scope.")
+        out[ticker] = norm
     return out
 
 
@@ -105,7 +111,9 @@ def _pnl_from_my_side(record: Dict[str, Any], settlement: Dict[str, Any], won: b
     return round(revenue - cost, 4)
 
 
-def _journal_groups(rows: list[dict]) -> tuple[dict[str, list[dict]], set[str]]:
+def _journal_groups(
+    rows: list[dict], settlements: dict[str, dict]
+) -> tuple[dict[str, list[dict]], set[str]]:
     """Set aside only proven zero fills. A conflicting claim blocks its market.
 
     Count order and request IDs across the entire journal before filtering. A
@@ -142,6 +150,13 @@ def _journal_groups(rows: list[dict]) -> tuple[dict[str, list[dict]], set[str]]:
             blocked.add(ticker)
             continue
         groups[ticker].append(row)
+    # A second spelling can hide an outstanding claim or make a payment
+    # appear unrelated. Block both names, without combining their orders.
+    spellings: dict[str, str] = {}
+    for label in groups.keys() | blocked | settlements.keys():
+        prior = spellings.setdefault(label.upper(), label)
+        if prior != label:
+            blocked.update((prior, label))
     return groups, blocked
 
 
@@ -185,7 +200,7 @@ def reconcile_outcomes(
     parallel to the input (same order, same length).
     """
     index = _index_settlements(settlements)
-    groups, blocked = _journal_groups(journal_records)
+    groups, blocked = _journal_groups(journal_records, index)
     allocations = {
         ticker: _allocate_position(records, index[ticker])
         for ticker, records in groups.items()
@@ -243,9 +258,10 @@ def unassigned_settlements(reconciled: list[dict], settlements: list[dict]) -> i
     Settlement-only markets without an attempted journal entry are normal on
     a shared account. These are excluded from this diagnostic.
     """
-    groups, blocked = _journal_groups(reconciled)
+    index = _index_settlements(settlements)
+    groups, blocked = _journal_groups(reconciled, index)
     return sum(
-        1 for ticker, settlement in _index_settlements(settlements).items()
+        1 for ticker, settlement in index.items()
         if settlement.get("result") in ("yes", "no")
         and (ticker in blocked or any(
             r.get("action") != "sell" and not r.get("outcome") for r in groups.get(ticker, ())
