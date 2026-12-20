@@ -2,6 +2,8 @@
 
 import os
 import pickle
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -186,6 +188,108 @@ async def test_missing_or_unknown_pending_file_blocks_new_charge(make):
     assert not await make()._check_daily_limits()
     assert Path(c.usage_file).read_bytes() == initial
     assert marker.read_bytes() == b""
+
+
+async def test_an_interrupted_worker_keeps_other_processes_from_spending(make, tmp_path):
+    first = make()
+    assert await first._check_daily_limits()
+    worker = """
+import asyncio, logging, os, sys
+sys.path.insert(0, sys.argv[1])
+from kalshi_toolbox.clients.budget import DailyBudget, settings
+settings.trading.daily_ai_cost_limit = 10.0
+client = DailyBudget()
+client.usage_file = sys.argv[2]
+client.logger = logging.getLogger("worker")
+client._budget_write_failed = False
+if not asyncio.run(client._check_daily_limits()):
+    os._exit(41)
+if client._reserve_request() is not None:
+    os._exit(42)
+"""
+
+    def start():
+        command = [
+            sys.executable, "-I", "-B", "-c", worker,
+            str(Path(__file__).resolve().parents[1]), first.usage_file,
+        ]
+        return subprocess.run(
+            command, cwd=tmp_path, env={"HOME": str(tmp_path)}, timeout=20, capture_output=True
+        ).returncode
+
+    assert start() == 42  # Abrupt exit after the durable reservation.
+    ticket = Path(first.usage_file + ".pending")
+    saved = ticket.read_bytes()
+    assert saved and first._reserve_request() is None
+    assert start() == 41
+    assert not await make()._check_daily_limits()
+    assert ticket.read_bytes() == saved
+
+
+async def test_meter_cannot_move_inside_the_initial_writable_check(make, tmp_path, monkeypatch):
+    from kalshi_toolbox.clients import budget
+
+    other = tmp_path / "other"
+    other.mkdir()
+    client = make()
+    writable = budget._writable
+
+    def changed(*args):
+        writable(*args)
+        monkeypatch.chdir(other)
+
+    monkeypatch.setattr(budget, "_writable", changed)
+    assert not await client._check_daily_limits()
+    assert not list(other.iterdir())
+
+
+async def test_changing_working_directory_cannot_escape_a_sibling_hold(make, tmp_path, monkeypatch):
+    other = tmp_path / "other"
+    other.mkdir()
+    client = make()
+    sibling = make()
+    assert await sibling._check_daily_limits()
+    hold = sibling._reserve_request()
+    assert hold is not None
+    marker = Path(sibling.usage_file + ".pending").absolute()
+    monkeypatch.chdir(other)
+    assert not await client._check_daily_limits()
+    assert not list(other.iterdir())
+    assert marker.read_bytes() == hold.token
+
+
+@pytest.mark.parametrize("change", ["relative", "explicit"])
+async def test_a_checked_meter_cannot_move_to_an_identical_copy(make, tmp_path, monkeypatch, change):
+    client = make()
+    assert await client._check_daily_limits()
+    original = Path(client.usage_file).absolute()
+    other = tmp_path / "other"
+    target = other / client.usage_file
+    target.parent.mkdir(parents=True)
+    target.write_bytes(original.read_bytes())
+    if change == "relative":
+        monkeypatch.chdir(other)
+    else:
+        client.usage_file = str(target)
+    assert client._reserve_request() is None
+    assert not await client._check_daily_limits()
+    assert original.read_bytes() == target.read_bytes()
+    assert not list(tmp_path.rglob("*.pending"))
+    assert list(target.parent.iterdir()) == [target]
+
+
+async def test_unresolved_cost_does_not_create_a_file_in_a_new_directory(make, tmp_path, monkeypatch):
+    client = make()
+    assert await client._check_daily_limits()
+    hold = client._reserve_request()
+    assert hold is not None
+    marker = Path(client.usage_file + ".pending").absolute()
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.chdir(other)
+    client._update_daily_cost(1.0, hold=hold)
+    assert client._budget_write_failed and marker.read_bytes() == hold.token
+    assert not list(other.iterdir())
 
 
 async def test_rolling_back_available_totals_does_not_reopen_process(make):

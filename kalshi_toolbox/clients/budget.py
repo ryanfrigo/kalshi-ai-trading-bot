@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import math
 import os
 import pickle
 import tempfile
 from dataclasses import dataclass
 from datetime import date, datetime
-from decimal import Decimal
+from fractions import Fraction
 from functools import wraps
 from pathlib import Path
 from uuid import uuid4
@@ -26,8 +27,14 @@ from kalshi_toolbox.utils.records import replace_bytes_locked, sync_directory, w
 
 
 def add_cost(previous: float, cost: float) -> float:
-    """Sum decimal billing values before converting to the legacy tracker type."""
-    return float(Decimal(str(previous)) + Decimal(str(cost)))
+    """Sum decimal prices independently of the caller's arithmetic settings.
+
+    Trackers persist floats. When the shortest stored decimal would lose
+    part of a charge, take the next representable amount conservatively.
+    """
+    total = Fraction(str(previous)) + Fraction(str(cost))
+    value = float(total)
+    return math.nextafter(value, math.inf) if Fraction(str(value)) < total else value
 
 
 def _blocked(today: str, limit: float) -> DailyUsageTracker:
@@ -144,7 +151,7 @@ def _finish(path: Path, token: bytes) -> None:
     sync_directory(path.parent)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class Reservation:
     """One request owns the remaining allowance until it is accounted for."""
 
@@ -182,11 +189,25 @@ class DailyBudget:
     usage_file: str
     daily_tracker: DailyUsageTracker
     _budget_write_failed: bool
+    _initial_relative_target: Path | None = None
+    _checked_target: Path | None = None
+
+    def _usage_target(self) -> Path:
+        """Reject a changed location before opening even a lock in another directory."""
+        source = Path(self.usage_file)
+        path = source.absolute()
+        if self._checked_target is not None and path != self._checked_target:
+            raise InvalidUsage
+        if not source.is_absolute():
+            if self._initial_relative_target is not None and path != self._initial_relative_target:
+                raise InvalidUsage
+            self._initial_relative_target = path
+        return _target(str(path))
 
     def _load_daily_tracker(self, *, check: bool = False) -> DailyUsageTracker:
         today, limit = date.today().isoformat(), _limit()
         try:
-            path = _target(self.usage_file)
+            path = self._usage_target()
             with writer_lock(path):
                 if has_pending(path):
                     raise InvalidUsage
@@ -203,7 +224,10 @@ class DailyBudget:
                         )
                     ):
                         raise InvalidUsage
-                    _writable(self.usage_file, data, record)
+                    _writable(str(path), data, record)
+                    if Path(self.usage_file).absolute() != path:
+                        raise InvalidUsage
+                    self._checked_target = path
             if record.unavailable:
                 self.logger.error("AI usage file is invalid. Check billing before any new request.")
             return record
@@ -222,9 +246,9 @@ class DailyBudget:
         if self._budget_write_failed:
             return None
         try:
-            path = _target(self.usage_file).absolute()
+            path = self._usage_target()
             with writer_lock(path):
-                if has_pending(path):
+                if self._checked_target != path or has_pending(path):
                     return None
                 day = date.today().isoformat()
                 before = usage_bytes(path)
@@ -236,7 +260,14 @@ class DailyBudget:
                 _sync_limit(current, _limit())
                 if current.is_exhausted:
                     return None
-                return Reservation(path, _begin(path), before, day)
+                hold = Reservation(path, _begin(path), before, day)
+                # Verify the durable token and original ledger under the
+                # writer lock. Preserve any conflicting state for review.
+                hold.check_locked(path)
+                if Path(self.usage_file).absolute() != path or _limit() != current.daily_limit:
+                    _finish(path, hold.token)  # No request was issued.
+                    return None
+                return hold
         except (OSError, ValueError):
             self.logger.error("AI usage changed or could not be reserved. Request refused.")
             return None
@@ -264,7 +295,7 @@ class DailyBudget:
         today, limit = date.today().isoformat(), _limit()
         prior = self.daily_tracker
         try:
-            path = _target(self.usage_file)
+            path = self._usage_target()
             with writer_lock(path):
                 if hold is not None:
                     hold.check_locked(path)
@@ -291,6 +322,7 @@ class DailyBudget:
                 token = hold.token if hold is not None else _begin(path)
                 replace_bytes_locked(path, _encode(current))
                 _finish(path, token)
+                self._checked_target = path
                 self.daily_tracker = current
         except (OSError, ValueError):
             # Keep the local charge. A pending marker stops a later process as well.

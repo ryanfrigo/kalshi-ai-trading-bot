@@ -14,7 +14,6 @@ This file holds:
 
 import asyncio
 import os  # noqa: F401  # Backward-compatible module for filesystem checks.
-from decimal import Decimal
 from typing import Dict, Optional
 
 from kalshi_toolbox.config.settings import settings
@@ -103,7 +102,7 @@ class XAIClient(DailyBudget, TradingLoggerMixin):
             if not amount(before) or not amount(after) or after < before:
                 self._budget_write_failed = True
             else:
-                charge = float(Decimal(str(after)) - Decimal(str(before)))
+                charge = add_cost(after, -before)
                 count = (
                     end_count - start_count
                     if type(start_count) is int and type(end_count) is int

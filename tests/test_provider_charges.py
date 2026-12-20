@@ -1,6 +1,7 @@
 """Uncertain model requests, identical retries and reported USD. No network."""
 
 import asyncio
+from decimal import Inexact, ROUND_DOWN, localcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -272,6 +273,38 @@ async def test_unwritable_reservation_fails_before_dispatch(make, monkeypatch):
     client.client.chat.completions.create.assert_not_awaited()
 
 
+@pytest.mark.parametrize("change", ["location", "ledger", "token", "limit"])
+async def test_recheck_a_new_reservation_before_any_model_request(make, tmp_path, monkeypatch, change):
+    from kalshi_toolbox.clients import budget
+
+    other = tmp_path / "other"
+    other.mkdir()
+    client = make(reply())
+    pending = marker(client).absolute()
+    begin = budget._begin
+
+    def changed(path):
+        token = begin(path)
+        if change == "location":
+            monkeypatch.chdir(other)
+        elif change == "ledger":
+            path.write_bytes(b"unconfirmed")
+        elif change == "token":
+            pending.write_bytes(b"different")
+        else:
+            monkeypatch.setattr(settings.trading, "daily_ai_cost_limit", 0.0)
+        return token
+
+    monkeypatch.setattr(budget, "_begin", changed)
+    assert await client.get_completion("fiction") is None
+    client.client.chat.completions.create.assert_not_awaited()
+    assert not list(other.iterdir())
+    if change == "token":
+        assert pending.read_bytes() == b"different"
+    if change == "ledger":
+        assert Path(client.usage_file).read_bytes() == b"unconfirmed"
+
+
 @pytest.mark.parametrize("value", [90, "invalid", "", "-1"])
 async def test_unavailable_backoff_never_retries_early(make, monkeypatch, value):
     sleep = AsyncMock()
@@ -329,3 +362,39 @@ async def test_decimal_cost_reaches_limit_in_both_trackers(make, monkeypatch):
     assert gateway.daily_tracker.total_cost == wrapper.daily_tracker.total_cost == 0.8
     assert not await wrapper._check_daily_limits()
     assert not await gateway._check_daily_limits()
+
+
+@pytest.mark.parametrize("trap", [False, True])
+async def test_embedding_program_cannot_round_down_the_spend_cap(make, monkeypatch, trap):
+    from kalshi_toolbox.clients.xai_client import XAIClient
+
+    monkeypatch.setattr(settings.trading, "daily_ai_cost_limit", 0.249)
+    gateway = make(reply(0.124), reply(0.125), reply(0.05))
+    wrapper = XAIClient()
+    wrapper._openrouter_client = gateway
+    with localcontext() as context:
+        context.prec = 2
+        context.rounding = ROUND_DOWN
+        context.traps[Inexact] = trap
+        assert await wrapper.get_completion("a") == "ok"
+        assert await wrapper.get_completion("b") == "ok"
+        assert await wrapper.get_completion("c") is None
+    assert gateway.client.chat.completions.create.await_count == 2
+    assert gateway.total_cost == wrapper.total_cost == 0.249
+    assert gateway.daily_tracker.total_cost == wrapper.daily_tracker.total_cost == 0.249
+    assert not await make()._check_daily_limits()
+    assert not await XAIClient()._check_daily_limits()
+
+
+async def test_positive_provider_charge_cannot_disappear_below_float_resolution(make, monkeypatch):
+    import math
+
+    cap = math.nextafter(1.0, math.inf)
+    monkeypatch.setattr(settings.trading, "daily_ai_cost_limit", cap)
+    client = make(reply(1.0), reply(1e-18), reply(0.05))
+    assert await client.get_completion("a") == "ok"
+    assert await client.get_completion("b") == "ok"
+    assert await client.get_completion("c") is None
+    assert client.client.chat.completions.create.await_count == 2
+    assert cap == client.total_cost == make().daily_tracker.total_cost
+    assert not await make()._check_daily_limits()
