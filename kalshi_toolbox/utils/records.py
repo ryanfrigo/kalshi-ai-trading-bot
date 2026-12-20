@@ -71,30 +71,65 @@ def _version(info: os.stat_result) -> tuple:
     )
 
 
+def _path_version(path: Path) -> tuple | None:
+    """Distinguish a missing file from a replacement with identical contents."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    _check_file(info)
+    return _version(info)
+
+
+@contextmanager
+def _record_stream(path: Path, *, strict: bool):
+    """Only a file absent at the start of the read counts as missing."""
+    before = _path_version(path) if strict else None
+    if strict and before is None:
+        yield None
+        return
+    try:
+        stream = open_record(path)
+    except FileNotFoundError:
+        if strict:
+            raise RecordError("Records changed while opening. Rerun the review.") from None
+        yield None
+        return
+    with stream:
+        if strict and _version(os.fstat(stream.fileno())) != before:
+            raise RecordError("Records changed while opening. Rerun the review.")
+        yield stream
+        if strict and (
+            _version(os.fstat(stream.fileno())) != before or _path_version(path) != before
+        ):
+            raise RecordError("Records changed while reading. Rerun the review.")
+
+
 @contextmanager
 def stable_copy(path: Path, limit: int):
     """Check a bounded local copy again after parsing and before releasing a result."""
-    before = _version(path.lstat())
-    with open_record(path) as stream:
+    with _record_stream(path, strict=True) as stream:
+        if stream is None:
+            raise FileNotFoundError
         info = os.fstat(stream.fileno())
-        if _version(info) != before or info.st_size > limit:
+        if info.st_size > limit:
             raise RecordError("Check a stable, bounded copy")
         payload = stream.read(limit + 1)
         if len(payload) != info.st_size:
             raise RecordError("Incomplete copy")
         yield payload
-        if before != _version(os.fstat(stream.fileno())) or before != _version(path.lstat()):
-            raise RecordError("Check a stable copy")
 
 
-def read_records(path: Path, *, strict: bool = True, exact_numbers: bool = False) -> list[dict]:
-    """Use non-strict mode only for recovering the readable subset of a file."""
-    try:
-        stream = open_record(path)
-    except FileNotFoundError:
-        return []
+def read_records(path: Path, *, strict: bool = True, exact_numbers: bool = True) -> list[dict]:
+    """Reject numbers that would change when loaded and check for concurrent edits.
+
+    Use non-strict mode only for recovering the readable subset of a file.
+    Rows with excessive precision are skipped during recovery by default.
+    """
     records = []
-    with stream:
+    with _record_stream(path, strict=strict) as stream:
+        if stream is None:
+            return []
         for index, line in enumerate(stream, 1):
             if not line.strip():
                 continue
@@ -144,8 +179,18 @@ def append_locked(path: Path, rows: list[dict]) -> None:
     sync_directory(path.parent)
 
 
+def _install(path: Path, tmp: Path, before: tuple | None) -> None:
+    # A writer outside the lock may have edited the original while the
+    # replacement was being serialized. This check cannot replace the lock.
+    if _path_version(path) != before:
+        raise RecordError("Records changed during reconciliation. Rerun the review.")
+    tmp.replace(path)
+    sync_directory(path.parent)
+
+
 def replace_bytes_locked(path: Path, data: bytes) -> None:
     """Install one private record under writer_lock, preserving the old file on failure."""
+    before = _path_version(path)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
         tmp = Path(out.name)
         try:
@@ -153,9 +198,7 @@ def replace_bytes_locked(path: Path, data: bytes) -> None:
             out.flush()
             os.fsync(out.fileno())
             out.close()
-            _check_target(path)
-            tmp.replace(path)
-            sync_directory(path.parent)
+            _install(path, tmp, before)
         finally:
             out.close()
             tmp.unlink(missing_ok=True)
@@ -164,6 +207,7 @@ def replace_bytes_locked(path: Path, data: bytes) -> None:
 def replace_records(path: Path, rows: list[dict], *, expected: list[dict] | None) -> None:
     """Abort if a new decision arrived during an API read or another writer won."""
     with writer_lock(path):
+        before = _path_version(path)
         if expected is not None and not same_records(read_records(path), expected):
             raise RecordError("Records changed during reconciliation. Rerun the review.")
         with tempfile.NamedTemporaryFile(
@@ -176,7 +220,6 @@ def replace_records(path: Path, rows: list[dict], *, expected: list[dict] | None
                 out.flush()
                 os.fsync(out.fileno())
                 out.close()
-                tmp.replace(path)
-                sync_directory(path.parent)
+                _install(path, tmp, before)
             finally:
                 tmp.unlink(missing_ok=True)
