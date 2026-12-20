@@ -12,8 +12,21 @@ import re
 from kalshi_toolbox.workbench import Quote
 
 
+BOOK_ISSUES = {
+    "empty_book": "both bid ladders empty",
+    "missing_yes_bids": "missing YES bids (NO ask unavailable)",
+    "missing_no_bids": "missing NO bids (YES ask unavailable)",
+    "ask_above_99c": "ask above 99¢",
+    "unspecified": "book unavailable without detail",
+}
+
+
 class Unavailable(ValueError):
     """No usable two-sided snapshot for this whole-cent simulator."""
+
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(BOOK_ISSUES[code])
 
 
 @dataclass(frozen=True)
@@ -83,10 +96,14 @@ def read_book(response: object) -> Top:
         raise ValueError("Expected orderbook_fp")
     yes = _best(book.get("yes_dollars"))
     no = _best(book.get("no_dollars"))
-    if yes is None or no is None:
-        raise Unavailable("Both bid ladders are required")
+    if yes is None and no is None:
+        raise Unavailable("empty_book")
+    if yes is None:
+        raise Unavailable("missing_yes_bids")
+    if no is None:
+        raise Unavailable("missing_no_bids")
     if yes[0] + no[0] >= 10000:
         raise ValueError("Locked or crossed book")
     if min(yes[0], no[0]) < 100:
-        raise Unavailable("Ask exceeds the highest whole-cent price")
+        raise Unavailable("ask_above_99c")
     return Top(10000 - no[0], 10000 - yes[0], no[1], yes[1])

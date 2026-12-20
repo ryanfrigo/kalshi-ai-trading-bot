@@ -12,6 +12,7 @@ from pathlib import Path
 
 from kalshi_toolbox.paper import records
 from kalshi_toolbox.paper.attribution import explain_gap
+from kalshi_toolbox.paper.books import BOOK_ISSUES
 from kalshi_toolbox.paper.forecasts import RequestLog
 from kalshi_toolbox.paper.holdout import check_holdout
 from kalshi_toolbox.paper.study import Limits, compare_forecasts, differences, evaluate, synthetic
@@ -206,6 +207,10 @@ def _print_summary(title: str, summary: dict):
         f"{_count(s['contracts'], 'contract')} filled"
     )
     print("  " + ", ".join(f"{k} {v}" for k, v in sorted(s["reasons"].items())))
+    if issues := s.get("book_issues"):
+        usable = s["snapshots"] - sum(issues.values())
+        detail = ", ".join(f"{count} {BOOK_ISSUES[code]}" for code, count in sorted(issues.items()))
+        print(f"  Supported two-sided books {usable}/{s['snapshots']} · {detail}")
     print(
         f"  Fees {s['fees_cents']}¢ · forecasts {s['forecast_cost_cents']}¢ · "
         f"realized drawdown {s['realized_drawdown_cents']}¢"

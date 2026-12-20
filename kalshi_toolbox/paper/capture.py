@@ -1,4 +1,4 @@
-"""Print one public Kalshi snapshot or verified binary settlement as JSONL.
+"""Print public Kalshi snapshots or verified binary settlements as JSONL.
 
 This separate opt-in command uses anonymous GETs only. The paper runner itself
 stays offline. Redirect stdout to a private file outside version control.
@@ -13,8 +13,10 @@ import json
 
 from kalshi_toolbox.paper import records
 from kalshi_toolbox.paper.study import validate_ticker
+from kalshi_toolbox.utils.account_pages import clean_response
 
 HOST = "external-api.kalshi.com"
+MAX_MARKETS = 20
 
 
 class _PublicError(Exception):
@@ -46,7 +48,7 @@ def _get(path: str) -> dict:
     obj = json.loads(
         data.decode("utf-8"), object_pairs_hook=records._object, parse_constant=records._reject
     )
-    if not isinstance(obj, dict):
+    if not clean_response(obj):
         raise ValueError
     return obj
 
@@ -64,61 +66,109 @@ def _payout(market: dict, closed: datetime, now: datetime) -> dict:
     return row
 
 
-def _read(ticker: str, settlement: bool) -> dict:
-    try:
-        validate_ticker(ticker)
-    except ValueError:
-        raise _PublicError("Expected one uppercase public market ticker.") from None
-    path = f"/trade-api/v2/markets/{ticker}"
-    market = _get(path)["market"]
-    if (
-        market["ticker"] != ticker
-        or market["market_type"] != "binary"
-        or market["notional_value_dollars"] != "1.0000"
-        or market.get("is_provisional", False) is not False
-    ):
-        raise _PublicError("Expected the requested non-provisional $1 binary market.")
-    now = _now()
-    close = records._when(market["close_time"])
-    if settlement:
-        return _payout(market, close, now)
+def _markets(tickers: list[str]) -> list[dict]:
+    """Market metadata is unordered. Match the entire set before using any row."""
+    if len(tickers) == 1:
+        rows = [_get(f"/trade-api/v2/markets/{tickers[0]}")["market"]]
+    else:
+        reply = _get("/trade-api/v2/markets?tickers=" + ",".join(tickers))
+        rows = reply["markets"]
+        if reply.get("cursor") != "" or not isinstance(rows, list):
+            raise ValueError
+    by_ticker = {}
+    for row in rows:
+        if (
+            not clean_response(row)
+            or row["ticker"] in by_ticker
+            or row["market_type"] != "binary"
+            or row["notional_value_dollars"] != "1.0000"
+            or row.get("is_provisional", False) is not False
+        ):
+            raise _PublicError("Expected distinct non-provisional $1 binary markets.")
+        by_ticker[row["ticker"]] = row
+    if by_ticker.keys() != set(tickers):
+        raise _PublicError("Market metadata did not match the requested tickers.")
+    return [by_ticker[t] for t in tickers]
 
-    if (
-        market["status"] != "active"
-        or market["result"] not in ("", None)
-        or market.get("settlement_ts") is not None
-        or not records._when(market["open_time"]) <= now < close
-    ):
-        raise _PublicError("Market is not open for paper observation.")
-    event = market["event_ticker"]
-    validate_ticker(event)
-    response = _get(path + "/orderbook?depth=1")
-    if response.get("ticker", ticker) != ticker:
+
+def _books(tickers: list[str]) -> list[dict]:
+    if len(tickers) == 1:
+        ticker = tickers[0]
+        response = _get(f"/trade-api/v2/markets/{ticker}/orderbook?depth=1")
+        if response.get("ticker", ticker) != ticker:
+            raise ValueError
+        return [response["orderbook_fp"]]
+
+    # The book endpoint takes separate query parameters. Unlike metadata,
+    # its reply promises exactly one book per ticker, in request order.
+    query = "&".join(f"tickers={t}" for t in tickers)
+    reply = _get("/trade-api/v2/markets/orderbooks?" + query)
+    rows = reply["orderbooks"]
+    if reply.get("cursor", "") != "" or not isinstance(rows, list):
         raise ValueError
-    book = response["orderbook_fp"]
+    result = []
+    for row, ticker in zip(rows, tickers, strict=True):
+        if not clean_response(row) or row["ticker"] != ticker:
+            raise ValueError
+        result.append(row["orderbook_fp"])
+    return result
+
+
+def _capture(tickers: list[str], settlement: bool) -> list[dict]:
+    if not 1 <= len(tickers) <= MAX_MARKETS or len(set(tickers)) != len(tickers):
+        raise _PublicError(f"Choose 1 to {MAX_MARKETS} distinct public markets.")
+    try:
+        for ticker in tickers:
+            validate_ticker(ticker)
+    except ValueError:
+        raise _PublicError("Expected uppercase public market tickers.") from None
+    markets = _markets(tickers)
+    now = _now()
+    if settlement:
+        return [_payout(m, records._when(m["close_time"]), now) for m in markets]
+
+    for m in markets:
+        validate_ticker(m["event_ticker"])
+        if (
+            m["status"] != "active"
+            or m["result"] not in ("", None)
+            or m.get("settlement_ts") is not None
+            or not records._when(m["open_time"]) <= now < records._when(m["close_time"])
+        ):
+            raise _PublicError("A market is not open for paper observation.")
+
+    books = _books(tickers)
     captured = _now()
-    if captured < now or captured >= close:
-        raise _PublicError("Clock changed or the market reached its close during capture.")
-    row = {
-        "ticker": ticker,
-        "event_ticker": event,
-        "captured_at": captured.isoformat(),
-        "close_time": market["close_time"],
-        "orderbook_fp": {side: book[side] for side in ("yes_dollars", "no_dollars")},
-    }
-    records.snapshot(row)
-    return row
+    output = []
+    for m, book in zip(markets, books, strict=True):
+        if captured < now or captured >= records._when(m["close_time"]):
+            raise _PublicError("Clock changed or a market reached its close during capture.")
+        if not clean_response(book):
+            raise ValueError
+        ladders = {side: book[side] for side in ("yes_dollars", "no_dollars")}
+        row = {
+            "ticker": m["ticker"],
+            "event_ticker": m["event_ticker"],
+            "captured_at": captured.isoformat(),
+            "close_time": m["close_time"],
+            "orderbook_fp": ladders,
+        }
+        # Inspect every level in the batch before keeping just the best bids.
+        records.snapshot(row)
+        row["orderbook_fp"] = {side: levels[-1:] for side, levels in ladders.items()}
+        output.append(row)
+    return output
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("ticker", help="one public binary market ticker")
+    parser.add_argument("tickers", metavar="TICKER", nargs="+", help=f"1 to {MAX_MARKETS} binary markets")
     parser.add_argument("--settlement", action="store_true", help="get the final outcome instead")
     args = parser.parse_args(argv)
     try:
-        row = _read(args.ticker, args.settlement)
-        output = json.dumps(row, allow_nan=False, separators=(",", ":"))
-        if len(output) + 1 > records.MAX_LINE:
+        rows = _capture(args.tickers, args.settlement)
+        lines = [json.dumps(row, allow_nan=False, separators=(",", ":")) for row in rows]
+        if any(len(line) + 1 > records.MAX_LINE for line in lines):
             raise ValueError
     except _PublicError as exc:
         parser.error(str(exc))
@@ -126,7 +176,7 @@ def main(argv=None):
         parser.error("Public market data unavailable. No record was captured.")
     except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
         parser.error("Inconsistent or unsupported public market data. No record was captured.")
-    print(output)
+    print("\n".join(lines))
 
 
 if __name__ == "__main__":

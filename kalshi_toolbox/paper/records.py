@@ -62,9 +62,11 @@ def _when(raw) -> datetime:
 def snapshot(data: dict) -> Snapshot:
     _fields(data, "ticker", "event_ticker", "captured_at", "close_time", "orderbook_fp")
     _fields(data["orderbook_fp"], "yes_dollars", "no_dollars")
+    issue = None
     try:
         book = read_book(data)
-    except Unavailable:
+    except Unavailable as exc:
+        issue = exc.code
         book = None
     return Snapshot(
         data["ticker"],
@@ -72,6 +74,7 @@ def snapshot(data: dict) -> Snapshot:
         _when(data["captured_at"]),
         _when(data["close_time"]),
         book,
+        book_issue=issue,
     )
 
 

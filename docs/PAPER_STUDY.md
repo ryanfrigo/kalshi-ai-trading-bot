@@ -167,6 +167,21 @@ python3 -SB -m kalshi_toolbox.paper.capture "$ticker" --settlement >> "$study/ou
   python3 -SB -m kalshi_toolbox.paper --books "$study/books.jsonl" --outcomes "$study/outcomes.jsonl"
 ```
 
+### Capture several markets together
+
+Fix the tickers **and their order** before collecting a comparison. Replace both placeholders. Reuse the private directory from above or create a new one.
+
+```sh
+study=$(mktemp -d) && python3 -SB -m kalshi_toolbox.paper.capture YOUR-FIRST YOUR-SECOND >> "$study/books.jsonl" &&
+  python3 -SB -m kalshi_toolbox.paper --books "$study/books.jsonl"
+```
+
+For 2 to 20 distinct tickers the tool reads [market metadata](https://docs.kalshi.com/api-reference/market/get-markets) once and [the books](https://docs.kalshi.com/api-reference/market/get-multiple-market-orderbooks) once. It validates every ladder and keeps only the best bids. Each row gets the same local receipt time. This is one HTTP response. Prices may have changed at different times. The replay processes ties in input order, so an earlier fill can consume cash or event capacity.
+
+The tool checks each requested market. It cannot tell whether your list covers an entire event. An empty ladder is evidence of an unavailable quote and stays in the output. A missing market, duplicate, mismatched book, clock reversal, oversized response (over 1 MiB) or invalid last row stops the command before it prints any rows. Check the exit status. Use a single writer and keep incomplete runs separate.
+
+For settlement, pass the same list with `--settlement`. If any payout is still provisional, the group emits no outcomes. For markets closing days apart, request each finalized ticker separately and keep unresolved positions open.
+
 Choose the rule before collecting test records. To compare the two browser exports, add `--rule /path/to/rule.json --compare /path/to/baseline.json`. For a forecast rule, record the actual response time and collect a fresh book **after** the prediction is available.
 
 ## Use a local recording
@@ -178,6 +193,20 @@ Keep the three files separate in a private directory. Each line is one JSON obje
 ```json
 {"ticker":"SIM-X","event_ticker":"SIM","captured_at":"2031-03-01T01:00:00Z","close_time":"2031-03-01T02:00:00Z","orderbook_fp":{"yes_dollars":[["0.3700","3.05"]],"no_dollars":[["0.6000","5.00"]]}}
 ```
+
+**Why did a rule skip?** Check `summary.reasons` first. A capture with both ladders present can still have less than one whole contract available at the best ask. For that side the runner reports `empty` if the price passes. It never reaches for a deeper price.
+
+When a book is unavailable, the text summary and `summary.book_issues` also count data problems. These are counts of snapshots, including those that an existing position would already block. They do not add to the number of skipped trades. `--decisions --json` adds a private `book_issue` on each affected row.
+
+| Book issue | What to check |
+| --- | --- |
+| `empty_book` | Both bid ladders are empty. Verify the ticker and check a later observation. |
+| `missing_yes_bids` | No YES bid supplies a NO ask. The study requires both sides even for a YES rule. |
+| `missing_no_bids` | No NO bid supplies a YES ask. Keep the missing side empty. |
+| `ask_above_99c` | Rounding the ask up would exceed the highest supported whole-cent price. |
+| `unspecified` | A Python caller provided no book or reason. Use the recording parser to preserve the cause. |
+
+A malformed or crossed book still stops the replay. No rule can turn it into a trade.
 
 **forecasts.jsonl** is optional. Supply a human estimate, a deterministic model or an AI response in exactly this format. The only numerical input is a whole YES percentage, so 70 means 70%. A model cannot set the side, size, price or limits.
 

@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from itertools import chain, groupby
 from typing import Iterable
 
-from kalshi_toolbox.paper.books import Top
+from kalshi_toolbox.paper.books import BOOK_ISSUES, Top
 from kalshi_toolbox.paper.forecasts import Forecast, Request, RequestLog, collect, identity
 from kalshi_toolbox.paper.forecasts import validate_ticker as validate_ticker
 from kalshi_toolbox.paper.strategy import Plan, Strategy, prepare
@@ -34,6 +34,7 @@ class Snapshot:
     at: datetime
     close: datetime
     book: Top | None
+    book_issue: str | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         identity(self.ticker, self.at)
@@ -42,6 +43,10 @@ class Snapshot:
             raise ValueError("Market already closed")
         if self.book is not None and not isinstance(self.book, Top):
             raise ValueError("Expected a checked order book")
+        if self.book_issue is not None and (
+            self.book is not None or type(self.book_issue) is not str or self.book_issue not in BOOK_ISSUES
+        ):
+            raise ValueError("Invalid reason for a missing book")
 
 
 @dataclass(frozen=True)
@@ -383,6 +388,7 @@ def _evaluate(books, forecasts, outcomes, rule: Rule | Plan, limits: Limits) -> 
                 "at": item.at.isoformat(),
                 "forecast_pct": pct if order else None,
                 "reason": reason,
+                **({"book_issue": item.book_issue or "unspecified"} if item.book is None else {}),
                 "side": order.side if order and order.side else None,
                 "price_cents": order.price if order and order.side else None,
                 "filled": order.filled if filled else 0,
@@ -397,6 +403,7 @@ def _evaluate(books, forecasts, outcomes, rule: Rule | Plan, limits: Limits) -> 
         ledger.update(pending[1], events)
         pending = next(changes, None)
     reasons = Counter(r["reason"] for r in rows)
+    issues = Counter(r["book_issue"] for r in rows if "book_issue" in r)
     net = None if ledger.positions else ledger.realized - ledger.cost
     best = max([0, *ledger.by_event.values()])
     activity_counts = {}
@@ -425,6 +432,7 @@ def _evaluate(books, forecasts, outcomes, rule: Rule | Plan, limits: Limits) -> 
             "trades": reasons["filled"] + reasons["partial"],
             "contracts": sum(r["filled"] for r in rows),
             "reasons": dict(reasons),
+            **({"book_issues": dict(issues)} if issues else {}),
             "fees_cents": ledger.fees,
             "forecast_cost_cents": ledger.cost,
             "closed_pnl_cents": ledger.realized,
