@@ -18,6 +18,22 @@ class PageLimitReached(PaginationError):
     """The page budget ended before the final cursor."""
 
 
+def successful_read(response: dict) -> bool:
+    """A partial or failed reply cannot prove an empty account or market list.
+
+    Adapters may include response metadata alongside the data. If supplied,
+    require the same successful read as the HTTP client, without coercion.
+    """
+    status = response.get("status_code", 200)
+    return (
+        "error" not in response
+        and type(status) is int
+        and status == 200
+        and response.get("empty_body", False) is False
+        and response.get("success", True) is True
+    )
+
+
 def evidence_cursor(response: dict) -> str:
     """Only an explicit empty cursor can end an evidence listing.
 
@@ -25,7 +41,7 @@ def evidence_cursor(response: dict) -> str:
     """
     cursor = response.get("cursor")
     if (
-        "error" in response
+        not successful_read(response)
         or not isinstance(cursor, str)
         or not cursor.isprintable()
         or any(char.isspace() for char in cursor)

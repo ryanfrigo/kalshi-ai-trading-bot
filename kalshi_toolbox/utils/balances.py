@@ -8,6 +8,8 @@ import re
 from contextlib import contextmanager
 from decimal import Context, Decimal, Inexact, localcontext
 
+from kalshi_toolbox.utils.pagination import fetch_all_pages, successful_read
+
 _DOLLARS = re.compile(r"[0-9]{1,17}(?:\.[0-9]{1,6})?")
 _COUNT = re.compile(r"[0-9]{1,17}(?:\.[0-9]{1,2})?")
 
@@ -80,14 +82,9 @@ def validate_balance_reply(response: object) -> None:
     """
     if not isinstance(response, dict):
         raise ValueError("invalid balance response")
-    status = response.get("status_code", 200)
     updated = response.get("updated_ts", 0)
     if (
-        "error" in response
-        or type(status) is not int
-        or status != 200
-        or response.get("empty_body", False) is not False
-        or response.get("success", True) is not True
+        not successful_read(response)
         or type(updated) is not int
         or not 0 <= updated < 2**63
     ):
@@ -161,8 +158,6 @@ async def checked_portfolio_cents(client) -> tuple[int, int]:
     Event exposure is a cross-check on input quality only. Do not substitute
     exposure for the mark, add it twice, or send identifiable rows to logs.
     """
-    from kalshi_toolbox.utils.pagination import fetch_all_pages
-
     cash, mark = balance_cents(await client.get_balance())
 
     async def events(**kw):

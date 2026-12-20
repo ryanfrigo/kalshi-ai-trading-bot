@@ -174,7 +174,6 @@ async def test_a_real_zero_balance_is_not_an_error():
 
 @pytest.mark.parametrize("page", [
     {"cursor": ""},
-    {"status_code": 200, "empty_body": True, "cursor": ""},
     {"cursor": "", "market_positions": None},
     {"cursor": "", "market_positions": "A"},
     {"cursor": "", "market_positions": {"ticker": "A"}},
@@ -184,8 +183,14 @@ async def test_a_positions_reply_with_no_list_is_reported(page):
     assert b["positions"] == [] and b["read_errors"] == ["positions: no list"]
 
 
-@pytest.mark.parametrize("page", [{}, {"status_code": 200, "empty_body": True}])
-async def test_neither_a_list_nor_a_final_cursor_is_reported_as_both_gaps(page):
+@pytest.mark.parametrize("page", [
+    {},
+    {"status_code": 200, "empty_body": True},
+    {"status_code": 200, "empty_body": True, "cursor": ""},
+    {"status_code": 206, "cursor": ""},
+    {"success": False, "cursor": ""},
+])
+async def test_missing_list_and_unconfirmed_end_are_reported_as_both_gaps(page):
     b = await _brief(FakeClient(pages=[page]))
     assert b["positions"] == []
     assert b["read_errors"] == ["positions: no list", "positions: incomplete read"]
