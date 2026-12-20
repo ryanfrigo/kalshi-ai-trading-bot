@@ -1,9 +1,4 @@
-"""Risk governor — the realized-P&L kill switch.
-
-The repo defines ``max_daily_loss_pct`` and ``max_drawdown`` in settings but
-enforces them *nowhere* in the order path. This module closes that gap. It is
-deliberately small, pure where possible, and has no dependency on the trading
-strategy so it can wrap any execution path.
+"""Apply loss limits to observed account equity before order submission.
 
 Equity model: total equity = available cash + portfolio (position) value, both
 read from Kalshi's ``/portfolio/balance`` response (``balance`` and
@@ -13,7 +8,7 @@ owner-operated manual halt:
 
   * DAILY_LOSS  — equity down >= ``max_daily_loss_pct`` from start-of-day.
   * DRAWDOWN    — equity down >= ``max_drawdown_pct`` from the rolling peak.
-  * MANUAL_HALT — a flag file the owner can drop to stop all new buys at once.
+  * MANUAL_HALT — a local flag that blocks submissions in the same runtime.
 
 When halted, ``KalshiClient.place_order`` blocks every buy and every sell, since
 a sell can open a short. The one exception is a reduce-only sell (no larger than
@@ -26,6 +21,7 @@ import os
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from fractions import Fraction
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
@@ -177,6 +173,20 @@ class GovernorDecision:
         }
 
 
+def _valid_cents(value: object) -> bool:
+    return type(value) is int and 0 <= value < 2**53
+
+
+def _valid_limit(value: object, maximum: int = 100) -> bool:
+    return type(value) in (int, float) and 0 < value <= maximum
+
+
+def _at_limit(current: int, baseline: int, percent: float) -> bool:
+    # Compare the integer loss with the configured decimal percent exactly.
+    # For example, 300 * (1 - 0.33) rounds below the 201-cent boundary.
+    return baseline > 0 and (baseline - current) * 100 >= baseline * Fraction(str(percent))
+
+
 def evaluate_risk(
     current: int,
     sod: int,
@@ -186,15 +196,20 @@ def evaluate_risk(
 ) -> GovernorDecision:
     """Pure limit check. Boundaries are inclusive (exactly at the limit halts)."""
     reasons: List[str] = []
-    if sod > 0 and current <= sod * (1.0 - max_daily_loss_pct / 100.0):
+    if not all(_valid_cents(v) for v in (current, sod, peak)) or current == 0:
+        return GovernorDecision(True, ["EQUITY_UNREADABLE: invalid equity or baseline"], 0, 0, 0)
+    if not _valid_limit(max_daily_loss_pct) or not _valid_limit(max_drawdown_pct):
+        return GovernorDecision(True, ["LIMIT_INVALID: check loss and drawdown percentages"],
+                                current, sod, peak)
+    if _at_limit(current, sod, max_daily_loss_pct):
         down = (sod - current) / sod * 100.0
         reasons.append(
-            f"DAILY_LOSS: down {down:.1f}% from start-of-day (limit {max_daily_loss_pct:.0f}%)"
+            f"DAILY_LOSS: down {down:.1f}% from start-of-day (limit {max_daily_loss_pct:g}%)"
         )
-    if peak > 0 and current <= peak * (1.0 - max_drawdown_pct / 100.0):
+    if _at_limit(current, peak, max_drawdown_pct):
         down = (peak - current) / peak * 100.0
         reasons.append(
-            f"DRAWDOWN: down {down:.1f}% from peak (limit {max_drawdown_pct:.0f}%)"
+            f"DRAWDOWN: down {down:.1f}% from peak (limit {max_drawdown_pct:g}%)"
         )
     return GovernorDecision(
         halted=bool(reasons),
@@ -259,16 +274,17 @@ DEFAULT_MAX_DRAWDOWN_PCT = 15.0
 
 
 def configured_limits() -> tuple:
-    """(daily-loss %, drawdown %) from settings; the defaults if settings cannot be read."""
+    """Keep defaults for absent settings. Present but invalid values block the check."""
     daily, drawdown = DEFAULT_MAX_DAILY_LOSS_PCT, DEFAULT_MAX_DRAWDOWN_PCT
     try:
         from kalshi_toolbox.config import settings as _cfg
-        daily = float(_cfg.settings.trading.max_daily_loss_pct)
+        daily = _cfg.settings.trading.max_daily_loss_pct
     except Exception:
         pass
     try:
         from kalshi_toolbox.config import settings as _cfg
-        drawdown = float(_cfg.max_drawdown) * 100.0
+        raw = _cfg.max_drawdown
+        drawdown = float(Fraction(str(raw)) * 100) if _valid_limit(raw, 1) else None
     except Exception:
         pass
     return daily, drawdown
@@ -359,6 +375,8 @@ class RiskGovernor:
     async def check(self, current_equity_cents: Optional[int] = None) -> GovernorDecision:
         if current_equity_cents is None:
             current_equity_cents = await self.current_equity_cents()
+        if not _valid_cents(current_equity_cents):
+            current_equity_cents = 0
 
         try:
             prev = self.load_state()

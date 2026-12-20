@@ -442,3 +442,53 @@ def test_an_observed_stop_cannot_be_cleared_within_the_same_order(tmp_path, monk
     assert stop.blocked()
     marker.unlink()
     assert stop.blocked() and not OrderStop().blocked()
+
+
+@pytest.mark.parametrize("limit,basis,hit", [(33, 300, 201), (34, 50, 33), (55, 60, 27),
+                                              (68, 25, 8), (80, 5, 1), (90, 10, 1), (3.5, 200, 193)])
+def test_loss_limits_are_inclusive_to_the_cent(limit, basis, hit):
+    at = evaluate_risk(hit, basis, basis, limit, limit)
+    assert [r.partition(":")[0] for r in at.reasons] == ["DAILY_LOSS", "DRAWDOWN"]
+    assert not evaluate_risk(hit+1, basis, basis, limit, limit).halted
+
+
+@pytest.mark.parametrize("value", [True, False, float("nan"), float("inf"), -1, 0, 101, "5"])
+@pytest.mark.parametrize("field", ["max_daily_loss_pct", "max_drawdown_pct"])
+def test_invalid_limits_block_even_when_equity_rises(tmp_path, field, value):
+    gov = _gov(tmp_path, **{field: value})
+    decision = asyncio.run(gov.check(current_equity_cents=100_000))
+    assert decision.halted and decision.reasons[0].startswith("LIMIT_INVALID")
+    assert asyncio.run(gov.check(current_equity_cents=105_000)).halted
+
+
+@pytest.mark.parametrize("bad", [True, 1.01, -0.1, float("nan"), float("inf"), "1200", 2**53])
+def test_invalid_injected_balance_cannot_move_either_baseline(tmp_path, bad):
+    gov = _gov(tmp_path)
+    asyncio.run(gov.check(current_equity_cents=1200))
+    before = gov.state_path.read_bytes()
+    decision = asyncio.run(gov.check(current_equity_cents=bad))
+    assert decision.halted and decision.reasons[0].startswith("EQUITY_UNREADABLE")
+    assert decision.current_equity_cents == 0
+    assert gov.state_path.read_bytes() == before
+
+
+def test_drawdown_fraction_keeps_decimal_boundary(monkeypatch, tmp_path):
+    from kalshi_toolbox.config import settings as cfg
+
+    monkeypatch.setattr(cfg, "max_drawdown", 0.07)
+    gov = _gov(tmp_path, max_daily_loss_pct=50.0)
+    assert gov.max_drawdown_pct == 7.0
+    asyncio.run(gov.check(current_equity_cents=10_000))
+    decision = asyncio.run(gov.check(current_equity_cents=9300))
+    assert decision.halted and decision.reasons[0].startswith("DRAWDOWN:")
+
+
+def test_loss_reason_displays_the_fractional_limit():
+    decision = evaluate_risk(193, 200, 200, 3.5, 15)
+    assert "limit 3.5%" in decision.reasons[0]
+
+
+@pytest.mark.parametrize("bad", [float("nan"), 1.2, -1, False, 0, 2**53])
+def test_limit_formula_never_accepts_a_malformed_equity(bad):
+    result = evaluate_risk(bad, 200, 200, 20, 15)
+    assert result.halted and result.reasons[0].startswith("EQUITY_UNREADABLE")

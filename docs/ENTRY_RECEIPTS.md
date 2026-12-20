@@ -29,6 +29,16 @@ The default decision journal, saved policy, settlements, learnings and private r
 
 This check cannot discover an old folder elsewhere on disk. Custom library paths stay separate. The directional bot's database, provider cost ledger and exchange account each need their own checks. A shared local folder alone cannot isolate manual positions.
 
+### Check the loss boundary
+
+The governor uses cash plus position value in [the balance response](https://docs.kalshi.com/api-reference/portfolio/get-balance). A deposit, withdrawal, manual trade or new mark can move that number. It cannot measure a single strategy's return.
+
+Both limits are inclusive. In a fictional account with a 300¢ baseline and a 33% daily limit, a 99¢ loss triggers a stop. The client checks the loss in integer cents against the exact decimal percentage. A display rounded to one decimal place can look the same on either side of a boundary.
+
+The governor expects percentages greater than zero through 100. In settings, `max_daily_loss_pct` is a percentage and `max_drawdown` is a fraction greater than zero through one. A present invalid value triggers `LIMIT_INVALID`. Pass numbers, including for overrides. Strings, booleans and non-finite numbers are refused. An invalid equity reading cannot update either baseline. Default limits remain available for missing settings. Treat configuration and account scope as independent prerequisites for trading.
+
+Run `python -m pytest -q tests/test_risk_governor.py tests/test_risk_gate_wiring.py` for the boundary examples. They use synthetic amounts and temporary state.
+
 ### What a manual stop covers
 
 The [client](../kalshi_toolbox/clients/kalshi_client.py) checks for `TRADING_HALTED` in the active runtime during the order checks and again after the delay before each submission. A file, even an empty one, stops both buys and sells. An unreadable marker, a dangling link, a changed runtime setting or a replaced runtime directory also blocks the request. Use a short, non-sensitive note. The governor may include it in local errors.

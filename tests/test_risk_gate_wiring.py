@@ -231,3 +231,20 @@ def test_daily_loss_still_fires_after_a_zero_baseline_left_by_older_state(tmp_pa
     assert asyncio.run(gov.check(current_equity_cents=10_000)).halted is False
     assert any(r.startswith("DAILY_LOSS") for r in
                asyncio.run(gov.check(current_equity_cents=5_000)).reasons)
+
+
+@pytest.mark.parametrize("key", ["daily", "drawdown"])
+@pytest.mark.parametrize("limit", [True, False, float("nan"), float("inf"), "0.10", -1, 0, 101])
+def test_invalid_configured_limits_refuse_both_directions(tmp_path, monkeypatch, key, limit):
+    from kalshi_toolbox.config import settings as cfg
+
+    monkeypatch.setenv("KALSHI_RUNTIME_DIR", str(tmp_path))
+    if key == "daily":
+        monkeypatch.setattr(cfg.settings.trading, "max_daily_loss_pct", limit)
+    else:
+        monkeypatch.setattr(cfg, "max_drawdown", limit)
+    client = _client()
+    for action in ("buy", "sell"):
+        with pytest.raises(KalshiAPIError, match="LIMIT_INVALID"):
+            _place(client, action=action)
+    assert not client.posts

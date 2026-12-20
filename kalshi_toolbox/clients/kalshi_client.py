@@ -635,19 +635,9 @@ class KalshiClient(TradingLoggerMixin):
         # position we cannot confirm stay blocked.
         gate_error: Optional[str] = None
         try:
-            import asyncio as _asyncio
-            from kalshi_toolbox.risk.risk_governor import OrderStop, RiskGovernor
+            from kalshi_toolbox.risk.risk_governor import OrderStop, RiskGovernor, configured_limits
             stop = OrderStop()
-            drawdown_pct = 15.0
-            try:
-                from kalshi_toolbox.config import settings as _s
-                drawdown_pct = getattr(_s, "max_drawdown", 0.15) * 100.0
-            except Exception as cfg_exc:
-                try:
-                    self.logger.warning("drawdown setting unreadable, using 15%% default: %s",
-                                        cfg_exc)
-                except Exception:
-                    pass
+            _, drawdown_pct = configured_limits()
             gov = RiskGovernor(kalshi_client=self,
                                max_daily_loss_pct=settings.trading.max_daily_loss_pct,
                                max_drawdown_pct=drawdown_pct)
