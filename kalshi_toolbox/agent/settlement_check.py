@@ -6,7 +6,11 @@ import io
 import json
 from pathlib import Path
 
-from kalshi_toolbox.agent.settle import verify_settlement_cash, verify_settlement_scope
+from kalshi_toolbox.agent.settle import (
+    SettlementEvidenceError,
+    verify_settlement_cash,
+    verify_settlement_scope,
+)
 from kalshi_toolbox.utils.order_evidence import identifier
 from kalshi_toolbox.utils.records import same_records, stable_copy
 from kalshi_toolbox.utils.strict_json import loads
@@ -17,6 +21,7 @@ _HELP = {
     "file": "Use a stable, regular, unlinked copy up to 8 MiB.",
     "empty": "No settlement records found. Check the source and date range.",
     "format": "Check UTF-8, JSON syntax, duplicate fields and number precision.",
+    "reply": "Verify the source returned a complete, successful settlement reply.",
     "scope": "Verify the primary account and exchange partition.",
     "market": "Verify the original market identifier.",
     "cash": "Compare the side, quantity, result, payout, costs, fees and net dollars.",
@@ -45,7 +50,6 @@ def _inspect(payload: bytes, source: str) -> dict:
             row = loads(data.decode("utf-8"), exact_numbers=True)
             if not isinstance(row, dict):
                 raise ValueError
-            code = "scope"
             verify_settlement_scope(row)
             code = "market"
             ticker = identifier(row.get("ticker"))
@@ -58,6 +62,8 @@ def _inspect(payload: bytes, source: str) -> dict:
                     issues.append({"line": number, "code": "conflict", "earlier_line": earlier})
             else:
                 seen[ticker] = number, row
+        except SettlementEvidenceError as exc:
+            issues.append({"line": number, "code": exc.code})
         except (ValueError, RecursionError):
             issues.append({"line": number, "code": code})
         if len(issues) > _MAX_ISSUES:

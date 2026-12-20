@@ -12,20 +12,39 @@ from kalshi_toolbox.agent.settlement_math import settlement_cash
 from kalshi_toolbox.risk.risk_governor import runtime_file
 from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_count
 from kalshi_toolbox.utils.order_evidence import identifier, require_primary
-from kalshi_toolbox.utils.pagination import PaginationError, portfolio_cursor
+from kalshi_toolbox.utils.pagination import PaginationError, portfolio_cursor, successful_read
 from kalshi_toolbox.utils.records import RecordError, append_locked, read_records, same_records, writer_lock
 
 DEFAULT_SETTLEMENTS_PATH = "data/runtime/settlements.jsonl"
 
 
+class SettlementEvidenceError(RecordError):
+    """A fixed diagnostic category, safe to show without the underlying record."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
 def verify_settlement_scope(row: dict) -> None:
-    """Journal matching is supported only for the default exchange and primary account."""
+    """Check optional adapter metadata before a record can contribute to results."""
     if not isinstance(row, dict):
-        raise RecordError("Invalid settlement row")
+        raise SettlementEvidenceError("format", "Invalid settlement row")
+    if not successful_read(row):
+        raise SettlementEvidenceError("reply", "Incomplete settlement reply")
     try:
         require_primary(row)
     except ValueError:
-        raise RecordError("Unverified settlement account or exchange partition") from None
+        raise SettlementEvidenceError(
+            "scope", "Unverified settlement account or exchange partition"
+        ) from None
+    if "market_ticker" in row:
+        try:
+            ticker = identifier(row.get("ticker"))
+        except ValueError:
+            raise SettlementEvidenceError("market", "Invalid settlement market") from None
+        if row["market_ticker"] != ticker:
+            raise SettlementEvidenceError("market", "Conflicting settlement market")
 
 
 def verify_settlement_cash(row: dict) -> None:
