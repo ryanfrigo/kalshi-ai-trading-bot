@@ -6,19 +6,18 @@ from collections import defaultdict
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
-from kalshi_toolbox.agent.journal import DEFAULT_JOURNAL_PATH, is_pending
-from kalshi_toolbox.agent.order_terms import verify_saved_terms
+from kalshi_toolbox.agent.journal import DEFAULT_JOURNAL_PATH
 from kalshi_toolbox.agent.policy import load_policy, policy_is_well_formed
 from kalshi_toolbox.agent.receipt_check import REVIEW as RECEIPT_REVIEW, check_database
+from kalshi_toolbox.agent.submissions import read_submission_rows, unresolved, validate_claims
 from kalshi_toolbox.risk.risk_governor import RiskGovernor, evaluate_risk, roll_state, runtime_file
 from kalshi_toolbox.utils.balances import (
     balance_cents, exact_amounts, fixed_count, signed_count,
 )
 from kalshi_toolbox.utils.exposure import holding_cost, matches_market, resting_cost
-from kalshi_toolbox.utils.order_evidence import identifier, position_size, require_primary
+from kalshi_toolbox.utils.order_evidence import position_size
 from kalshi_toolbox.utils.daily_receipts import DailyReceipts
 from kalshi_toolbox.utils.pagination import fetch_all_pages
-from kalshi_toolbox.utils.records import read_records
 
 REVIEW = {
     "account_read": "Could not verify the account. Check credentials, environment and connection.",
@@ -88,32 +87,14 @@ def _history_checks(today: date, holdings: dict[str, Decimal] | None) -> list[st
         if not path.is_file():
             raise ValueError
         recorded = defaultdict(Decimal)
-        order_ids = set()
-        requests = set()
         settled = 0
-        pending = False
-        for row in read_records(path):
-            require_primary(row)
-            if "client_order_id" in row:
-                request = identifier(row["client_order_id"])
-                if request in requests:
-                    raise ValueError
-                requests.add(request)
-            if not isinstance(row.get("ticker"), str) or not row["ticker"].strip():
-                raise ValueError
-            if is_pending(row):
-                pending = True
+        rows = read_submission_rows(path)
+        if any(map(unresolved, rows)):
+            issues.append("pending")
+        validate_claims(rows, allow_open=False)
+        for row in rows:
+            if unresolved(row) or row.get("voided"):
                 continue
-            if row.get("voided"):
-                if row["voided"] is not True:
-                    raise ValueError
-                continue
-            verify_saved_terms(row)
-            order_id = row.get("order_id")
-            if order_id:
-                if not isinstance(order_id, str) or not order_id.strip() or order_id in order_ids:
-                    raise ValueError
-                order_ids.add(order_id)
             side = {"yes": 1, "no": -1}[row["side"]]
             direction = {"buy": 1, "sell": -1}[row["action"]]
             size = fixed_count(str(row["count"]))
@@ -126,8 +107,6 @@ def _history_checks(today: date, holdings: dict[str, Decimal] | None) -> list[st
                     settled += 1
                 continue
             recorded[row["ticker"]] += side * direction * size
-        if pending:
-            issues.append("pending")
         # Unfilled orders, manual trades and partial closes can all explain
         # differences. Only flag them. Never infer fills or rewrite the journal.
         net = {k: v for k, v in recorded.items() if v}

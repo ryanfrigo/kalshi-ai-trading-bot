@@ -16,8 +16,6 @@ from kalshi_toolbox.utils.order_evidence import (
     identifier as _identifier,
     requested_direction as _legacy,
     require_primary_subaccount as _primary,
-    terminal_snapshot,
-    verify_quantity,
 )
 from kalshi_toolbox.utils.pagination import fetch_all_pages
 from kalshi_toolbox.utils.records import read_records
@@ -65,26 +63,6 @@ def _fill(row: dict) -> _Fill:
     return _Fill(_identifier(row["order_id"]), ticker, exchange, _direction(row), qty, request)
 
 
-def _check_receipt(row: dict, quantity: Decimal, requested: Decimal) -> None:
-    """Recheck any stored receipt. A partial observation alone needs no terminal order."""
-    if "terminal_receipt" not in row:
-        if "order_type" in row and (
-            "client_order_id" not in row
-            or "requested_price" in row
-            or "original_count" in row
-        ):
-            raise ValueError("incomplete guarded request")
-        return
-    verify_saved_terms(row)
-    if "order_type" not in row:
-        # Older snapshots store normalized amounts without the request binding.
-        receipt = row["terminal_receipt"]
-        if not isinstance(receipt, dict) or terminal_snapshot(receipt) != receipt:
-            raise ValueError("invalid saved receipt")
-        if verify_quantity(receipt, requested) != quantity:
-            raise ValueError("inconsistent saved quantity")
-
-
 @exact_amounts()
 def _classify(parts: list[_Fill], decisions: list[dict], manual: bool) -> str:
     first = parts[0]
@@ -113,15 +91,14 @@ def _classify(parts: list[_Fill], decisions: list[dict], manual: bool) -> str:
     # only a subset of an order's fills. Never infer the remainder.
     try:
         quantity = fixed_count(str(row["count"]))
-        requested = fixed_count(str(row.get("original_count", row["count"])))
-        _check_receipt(row, quantity, requested)
+        verify_saved_terms(row, allow_open=True)
         if (
             first.ticker == row["ticker"]
             and first.direction == _legacy(row)
             and ("exchange_index" not in row or (
                 type(row["exchange_index"]) is int and row["exchange_index"] == first.exchange
             ))
-            and sum(p.quantity for p in parts) <= quantity <= requested
+            and sum(p.quantity for p in parts) <= quantity
         ):
             return "journal_linked"
     except (KeyError, ValueError, TypeError, ArithmeticError, OSError):

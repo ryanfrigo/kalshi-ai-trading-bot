@@ -54,7 +54,8 @@ def book(tmp_path, monkeypatch):
         {"date": TODAY.isoformat(), "sod_equity_cents": 10000, "peak_equity_cents": 10000}
     )
     write_journal(
-        [{"ticker": CANARY, "action": "buy", "side": "no", "count": 2.75, "rationale": "PRIVATE"}]
+        [{"ticker": CANARY, "action": "buy", "side": "no", "count": 2.75,
+          "order_id": "example", "rationale": "PRIVATE"}]
     )
     save_policy({"meta": {"generated_date": TODAY.isoformat()}, "blocks": []})
     return Reads()
@@ -168,7 +169,7 @@ async def test_local_fill_price_respects_limit_to_the_last_decimal(book, price, 
 
 @pytest.mark.parametrize("cost,extra", [("9", []), ("10.01", ["held_size"]), ("NaN", ["basis"])])
 async def test_gross_and_actual_cost_have_separate_flags(book, cost, extra):
-    write_journal([{"ticker": CANARY, "action": "buy", "side": "yes", "count": 20}])
+    write_journal([{"ticker": CANARY, "action": "buy", "side": "yes", "count": 20, "order_id": "a"}])
 
     async def positions(**kw):
         return {
@@ -185,7 +186,9 @@ async def test_gross_and_actual_cost_have_separate_flags(book, cost, extra):
 async def test_matches_signed_size_on_a_partial_close_without_changing_the_book(book):
     buy = {"ticker": CANARY, "action": "buy", "side": "no", "count": 3.5, "order_id": "a"}
     sell = {**buy, "action": "sell", "count": 0.75, "order_id": "b"}
-    write_journal([buy, sell, {**buy, "voided": True}])
+    void = dict(buy, order_id="c", voided=True,
+                terminal_receipt={"status": "canceled", "fill_count_fp": "0"})
+    write_journal([buy, sell, void])
     assert await checkup(book, today=TODAY) == []
     for rows in [
         [buy],
@@ -194,7 +197,8 @@ async def test_matches_signed_size_on_a_partial_close_without_changing_the_book(
     ]:
         write_journal(rows)
         assert await checkup(book, today=TODAY) == ["history"]
-    for rows in [[buy, buy], [{**buy, "count": "NaN"}], [{**buy, "side": "?"}]]:
+    for rows in [[buy, buy], [buy, sell, {**buy, "voided": True}],
+                 [{**buy, "count": "NaN"}], [{**buy, "side": "?"}]]:
         write_journal(rows)
         assert await checkup(book, today=TODAY) == ["journal"]
 
@@ -454,3 +458,112 @@ def test_cli_does_not_echo_keys_holdings_or_exception_text(book, monkeypatch, ca
 def test_no_mutation_switch():
     with pytest.raises(SystemExit):
         cli.build_parser().parse_args(["checkup", "--live"])
+
+
+def _active(**changes):
+    row = dict(ticker=CANARY, action="buy", side="no", count=2.75, order_id="example")
+    return dict(row, **changes)
+
+
+def _assert_submission_hold():
+    from kalshi_toolbox.agent.submissions import SubmissionJournal
+
+    with pytest.raises(ValueError):
+        SubmissionJournal.snapshot(None)
+
+
+@pytest.mark.parametrize("change", [
+    {"order_id": None}, {"order_id": ""}, {"order_id": "id with spaces"},
+    {"submission_route": "simulation"}, {"submission_route": "unknown"},
+    {"status": "rejected"}, {"order_outcome": "rejected"},
+    {"market_ticker": "OTHER"}, {"subaccount": 1},
+    {"client_order_id": None}, {"voided": 0}, {"original_count": 2},
+    {"terminal_receipt": {"status": "executed", "fill_count_fp": "1"}},
+    {"terminal_receipt": None},
+])
+async def test_equivalent_size_cannot_repair_damaged_order_identity(book, change):
+    write_journal([_active(**change)])
+    assert await checkup(book, today=TODAY) == ["journal"]
+    _assert_submission_hold()
+
+
+async def test_missing_order_id_requires_review_even_in_legacy_journals(book):
+    row = _active()
+    del row["order_id"]
+    write_journal([row])
+    assert await checkup(book, today=TODAY) == ["journal"]
+    _assert_submission_hold()
+
+
+@pytest.mark.parametrize("state", [dict(order_outcome="outcome_unknown"), dict(status="pending")])
+async def test_either_unresolved_marker_still_requires_order_review(book, state):
+    write_journal([_active(**state)])
+    assert set(await checkup(book, today=TODAY)) == {"pending", "history"}
+    _assert_submission_hold()
+
+
+async def test_unknown_claim_does_not_hide_an_id_collision(book):
+    write_journal([_active(), _active(order_outcome="outcome_unknown")])
+    assert set(await checkup(book, today=TODAY)) == {"pending", "journal"}
+    _assert_submission_hold()
+
+
+async def test_read_only_review_checks_private_journal_mode(book):
+    import os
+    from pathlib import Path
+    from kalshi_toolbox.agent.journal import DEFAULT_JOURNAL_PATH
+
+    if os.name != "posix":
+        pytest.skip("POSIX mode bits only")
+    path = Path(DEFAULT_JOURNAL_PATH)
+    path.chmod(0o640)
+    assert await checkup(book, today=TODAY) == ["journal"]
+    _assert_submission_hold()
+    assert path.stat().st_mode & 0o777 == 0o640
+
+
+def _void():
+    from kalshi_toolbox.agent.pending import apply_receipt
+    from tests.test_request_terms import order, request
+
+    row, change = apply_receipt(request(), order(fill_count_fp="0", taker_fill_cost_dollars="0"))
+    assert change and row["voided"] is True
+    return row
+
+
+async def test_real_zero_fill_and_rejection_shapes_are_exempt_from_holdings(book):
+    from kalshi_toolbox.agent.submissions import SubmissionJournal
+    from tests.test_request_terms import request
+
+    rejected = request(client_order_id="refused", status="rejected",
+                       order_outcome="rejected", voided=True)
+    rows = [_void(), rejected, _active()]
+    write_journal(rows)
+    assert await checkup(book, today=TODAY) == []
+    assert SubmissionJournal.snapshot(None).before == rows
+
+
+@pytest.mark.parametrize("change", [
+    {"order_id": "example"}, {"voided": 1}, {"status": "rejected"},
+    {"order_outcome": "rejected"}, {"outcome": {"won": True}},
+    {"terminal_receipt": {}}, {"requested_price": 0.5}, {"original_count": 5},
+    {"order_type": "market"}, {"client_order_id": "changed"},
+])
+async def test_void_flag_is_insufficient_to_discard_an_order(book, change):
+    write_journal([_active(), dict(_void(), **change)])
+    assert await checkup(book, today=TODAY) == ["journal"]
+    _assert_submission_hold()
+
+
+@pytest.mark.parametrize("change", [
+    {"fill_count_fp": "0.01"}, {"remaining_count_fp": "0.01"},
+    {"taker_fees_dollars": "0.01"}, {"status": "resting"},
+    {"initial_count_fp": "4"}, {"client_order_id": "elsewhere"},
+    {"book_side": "bid"}, {"yes_price_dollars": "0.41"},
+])
+async def test_cancel_receipt_must_still_prove_zero_fills(book, change):
+    row = _void()
+    row["terminal_receipt"].update(change)
+    write_journal([_active(), row])
+    assert await checkup(book, today=TODAY) == ["journal"]
+    _assert_submission_hold()

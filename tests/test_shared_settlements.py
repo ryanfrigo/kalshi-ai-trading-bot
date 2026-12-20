@@ -127,3 +127,22 @@ def test_conflicting_settlements_fail_without_changing_persisted_outcomes():
     with pytest.raises(RecordError, match="Conflicting settlements"):
         reconcile_outcomes([old], [SETTLED, dict(SETTLED, pnl=1.7)])
     assert old == before
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"order_outcome": "outcome_unknown"},
+        {"order_outcome": "rejected"},
+        {"status": "rejected"},
+        {"terminal_receipt": {"fill_count_fp": "1", "status": "canceled"}},
+        {"terminal_receipt": {"fill_count_fp": "2.5", "status": "resting"}},
+        {"original_count": 2},
+    ],
+)
+def test_balancing_position_does_not_repair_a_conflicting_journal(change):
+    rows = [dict(BUY, **change)]
+    before = deepcopy(rows)
+    assert reconcile_outcomes(rows, [SETTLED]) == (before, 0)
+    assert unassigned_settlements(rows, [SETTLED]) == 1
+    assert rows == before

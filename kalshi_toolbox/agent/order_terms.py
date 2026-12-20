@@ -166,18 +166,63 @@ def apply_terminal(rec: dict, order: dict, *, pending: bool) -> tuple[dict, Deci
     return updated, filled
 
 
-def verify_saved_terms(rec: dict) -> Fraction | None:
-    """Require a terminal receipt for a guarded order before attributing a result.
+def _legacy_quantity(receipt: dict, requested: Decimal) -> Decimal:
+    """Older receipts preserve normalized amounts without order or request IDs."""
+    if not isinstance(receipt, dict) or terminal_snapshot(receipt) != receipt:
+        raise ValueError("Invalid saved receipt")
+    return verify_quantity(receipt, requested)
 
-    Older journals lack order_type and retain the legacy quantity/cost test.
+
+def verify_voided_terms(rec: dict) -> None:
+    """A cancellation can still have fills. Check the original zero-fill receipt."""
+    if (rec.get("voided") is not True or rec.get("outcome") is not None
+            or "original_count" in rec or "requested_price" in rec):
+        raise ValueError("Contradictory voided order")
+    receipt = rec.get("terminal_receipt")
+    if not isinstance(receipt, dict) or "average_fill_price" in receipt:
+        raise ValueError("Missing or contradictory zero-fill receipt")
+    if "order_type" in rec:
+        # Voids retain the requested size and price. Replay the original
+        # request to check IDs, direction, expiry and all saved terms.
+        original = {k: v for k, v in rec.items() if k not in (
+            "voided", "voided_reason", "terminal_receipt"
+        )}
+        checked, filled = apply_terminal(original, receipt, pending=False)
+        if checked["terminal_receipt"] != receipt:
+            raise ValueError("Zero-fill receipt changed")
+    else:
+        filled = _legacy_quantity(receipt, fixed_count(str(rec["count"])))
+    if filled:
+        raise ValueError("Voided order has a fill")
+
+
+def verify_saved_terms(rec: dict, *, allow_open: bool = False) -> Fraction | None:
+    """Recheck stored quantities and receipts before attributing a result.
+
+    Only callers inspecting orders that may still be open can accept an
+    acknowledgement without a guarded terminal receipt. Older journals lack
+    order_type and retain the legacy quantity and cost checks.
     Return the original execution cost for guarded purchases. Rechecking
     a stored copy can detect inconsistencies but cannot prove authorship.
     """
+    if rec.get("voided", False) is not False or any(
+        rec.get(field) is not None for field in ("status", "order_outcome")
+    ):
+        raise ValueError("Order has an unresolved or inconsistent status")
+    quantity = fixed_count(str(rec["count"]))
+    requested = fixed_count(str(rec.get("original_count", rec["count"])))
+    if not 0 < quantity <= requested:
+        raise ValueError("Invalid recorded quantity")
     receipt = rec.get("terminal_receipt")
     if "order_type" not in rec:
-        if isinstance(receipt, dict) and "requested_order_type" in receipt:
-            raise ValueError("Guarded request type missing")
-        return
+        if "terminal_receipt" in rec and _legacy_quantity(receipt, requested) != quantity:
+            raise ValueError("Inconsistent saved quantity")
+        return None
+    if allow_open and "terminal_receipt" not in rec:
+        if (rec["order_type"] not in ("market", "limit") or "client_order_id" not in rec
+                or "requested_price" in rec or "original_count" in rec):
+            raise ValueError("Incomplete guarded request")
+        return None
     if not isinstance(receipt, dict) or not receipt or "requested_price" not in rec:
         raise ValueError("Guarded order has no verified execution")
     _, filled = apply_terminal(rec, receipt, pending=False)

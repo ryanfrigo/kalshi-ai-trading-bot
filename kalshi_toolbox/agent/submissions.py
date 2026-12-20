@@ -10,9 +10,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from kalshi_toolbox.agent.journal import DEFAULT_JOURNAL_PATH, is_pending, is_rejection
+from kalshi_toolbox.agent.journal import (
+    DEFAULT_JOURNAL_PATH, compatible_with_account, is_pending, is_rejection,
+)
+from kalshi_toolbox.agent.order_terms import verify_saved_terms, verify_voided_terms
 from kalshi_toolbox.risk.risk_governor import DispatchState, runtime_file
-from kalshi_toolbox.utils.order_evidence import identifier, requested_direction
+from kalshi_toolbox.utils.order_evidence import identifier, requested_direction, require_primary
 from kalshi_toolbox.utils.records import (
     RecordError, append_locked, read_records, replace_records, same_records, writer_lock,
 )
@@ -36,6 +39,50 @@ def _ids(rows: list[dict], key: str) -> set[str]:
     return set(values)
 
 
+def read_submission_rows(path: Path) -> list[dict]:
+    """Read only the private journal. A missing file is empty for a first submission."""
+    _check_permissions(path)
+    return read_records(path)
+
+
+def unresolved(row: dict) -> bool:
+    return is_pending(row) or row.get("order_outcome") == "outcome_unknown"
+
+
+def validate_claims(rows: list[dict], *, allow_open: bool) -> None:
+    """Check all claims, including rejected requests and orders with zero fills.
+
+    Callers must handle unresolved requests separately. An acknowledgement alone
+    can establish an outstanding request but cannot explain a held position.
+    """
+    _ids(rows, "order_id")
+    _ids(rows, "client_order_id")
+    for row in rows:
+        require_primary(row)
+        ticker = identifier(row.get("ticker"))
+        if not compatible_with_account(row) or row.get("market_ticker", ticker) != ticker:
+            raise SubmissionHold("journal_conflict")
+        if "client_order_id" in row:
+            identifier(row["client_order_id"])
+        if unresolved(row):
+            continue
+        requested_direction(row)
+        if is_rejection(row):
+            if "original_count" in row or "requested_price" in row:
+                raise SubmissionHold("journal_conflict")
+            continue
+        if (not row.get("order_id") or row.get("status") is not None
+                or row.get("order_outcome") is not None):
+            raise SubmissionHold("journal_conflict")
+        try:
+            if row.get("voided") is True:
+                verify_voided_terms(row)
+            else:
+                verify_saved_terms(row, allow_open=allow_open)
+        except (KeyError, TypeError, ValueError, OSError, ArithmeticError):
+            raise SubmissionHold("journal_conflict") from None
+
+
 @dataclass(frozen=True)
 class SubmissionJournal:
     path: Path
@@ -47,21 +94,10 @@ class SubmissionJournal:
         """Take a strict baseline before any asynchronous balance or position read."""
         runtime = DispatchState.locations()
         path = runtime_file(DEFAULT_JOURNAL_PATH, custom_path).absolute()
-        _check_permissions(path)
-        rows = read_records(path)
-        for row in rows:
-            if is_pending(row) or row.get("order_outcome") == "outcome_unknown":
-                raise SubmissionHold("pending_order")
-            identifier(row.get("ticker"))
-            requested_direction(row)
-            if is_rejection(row):
-                continue
-            if row.get("status") == "rejected" or row.get("order_outcome") == "rejected":
-                raise SubmissionHold("journal_conflict")
-            if not row.get("order_id"):
-                raise SubmissionHold("journal_conflict")
-        _ids(rows, "client_order_id")
-        _ids(rows, "order_id")
+        rows = read_submission_rows(path)
+        if any(map(unresolved, rows)):
+            raise SubmissionHold("pending_order")
+        validate_claims(rows, allow_open=True)
         return cls(path, rows, runtime)
 
     def reserve(self, pending: dict, *, policy_check: Callable[[], bool] | None = None) -> None:
