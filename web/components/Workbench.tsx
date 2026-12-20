@@ -176,6 +176,10 @@ export default function Workbench() {
   }, [rule, view, expanded]);
   const rows = run(rule);
   const stats = totals(rows);
+  const baseline = pinned ? run({...pinned, sample: rule.sample}) : null;
+  const showMarket = (market: number, bar: HTMLButtonElement) => {
+    setJump(j => ({market, bar, count: j.count + 1}));
+  };
   const change = (patch: Partial<Rule>) => {
     setJump({ market: 0, count: 0 });
     setRule(current => ({ ...current, ...patch }));
@@ -186,7 +190,7 @@ export default function Workbench() {
     setExpanded(extra);
   };
   const selectView = (next: typeof view) => {
-    if (next !== "stress" && jump.bar) setJump({market: jump.market, count: jump.count});
+    if (next !== view && jump.bar) setJump({market: jump.market, count: jump.count});
     setView(next);
   };
 
@@ -200,7 +204,10 @@ export default function Workbench() {
     </div>
     <noscript>Enable JavaScript to edit the rule or <a href={GITHUB_URL + "/blob/" + sourceRevision + "/kalshi_toolbox/workbench.py"}>open the standalone Python file</a>.</noscript>
     <div className={ui.board}>
-      <Controls rule={rule} pinned={pinned} change={change} pin={() => setPinned(pinned ? null : rule)}
+      <Controls rule={rule} pinned={pinned} change={change} pin={() => {
+        setJump({market: 0, count: 0});
+        setPinned(pinned ? null : rule);
+      }}
         open={next => { setRule(next); setJump({market: 0, count: 0}); setExpanded(0); }}
         reset={() => { change(defaultRule); setView("performance"); setPinned(null); setExpanded(0); }}/>
       <section className={ui.results} aria-label="Simulation results">
@@ -222,10 +229,8 @@ export default function Workbench() {
         {view === "samples" && <SampleComparison rule={rule} pinned={pinned}
           select={sample => { change({sample}); setView("performance"); }}/>}
         {view === "stress" && <StressTest rule={rule} pinned={pinned} expanded={expanded} expand={expand}
-          inspect={(market, bar) => {
-            setJump(j => ({ market, bar, count: j.count + 1 }));
-          }}/>}
-        {view === "performance" && <ProfitChart pinned={pinned} rows={rows} stats={stats} rule={rule}/>}
+          inspect={showMarket}/>}
+        {view === "performance" && <ProfitChart baseline={baseline} showMarket={showMarket} rows={rows} stats={stats} rule={rule}/>}
       </section>
     </div>
     <div className={ui.notes}>
@@ -259,11 +264,12 @@ export default function Workbench() {
       </details>
     </div>
     <DecisionTable key={preset(rule) + "-" + jump.count} rows={rows} rule={rule} initialMarket={jump.market}
-      returnToTest={view === "stress" && jump.bar ? () => {
+      backLabel={view === "stress" ? "Back to stress test" : "Back to chart"}
+      returnToTest={jump.bar ? () => {
         jump.bar?.focus({ preventScroll: true });
         jump.bar?.scrollIntoView({ block: "center" });
       } : undefined}
-      baseline={pinned ? run({...pinned, sample: rule.sample}) : null} download={() =>
+      pinned={pinned} baseline={baseline} download={() =>
       downloadText("sample-" + rule.sample + ".csv", ledger(rows), "text/csv")}/>
   </section>;
 }

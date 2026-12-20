@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import bundle from "../lib/workbench-source.json" with { type: "json" };
-import { defaultRule, run, comparison, stressTest, ruleJson, parseRule, ledger, python, orderCap, totals } from "../lib/workbench.ts";
+import { chartSeries, defaultRule, run, comparison, stressTest, ruleJson, parseRule, ledger, python, orderCap, totals } from "../lib/workbench.ts";
 
 test("default display explains a gross win that became a loss", () => {
   const rows = run(defaultRule);
@@ -218,6 +218,57 @@ test("every stressed rule and pinned comparison reconciles to the last 12 market
             assert.equal(a.net - b.net, row.delta - later.delta);
           }
         }
+      }
+    }
+  }
+});
+
+
+test("compare both rules net of costs by market, including a paid skip", () => {
+  const before = run(defaultRule);
+  const after = run({ ...defaultRule, method: "forecast", cost: 1 });
+  const single = chartSeries(after, null);
+  assert.deepEqual(single.moves, []);
+  assert.equal(single.reference.at(-1), totals(after).gross);
+  const pair = chartSeries(after, before);
+  assert.deepEqual(pair.moves, [{ market: 8, gap: 491 }, { market: 19, gap: -411 }]);
+  assert.deepEqual([pair.net[1], pair.reference[1]], [-1, 0]);
+  assert.deepEqual([pair.net.at(-1), pair.reference.at(-1)], [-171, -111]);
+  assert.equal(pair.net.length, 49);
+  assert.equal(pair.reference.length, 49);
+  assert.equal(pair.net[0], 0);
+  assert.equal(pair.reference[0], 0);
+});
+
+test("show only real differences, break ties at the earliest market and reject mixed samples", () => {
+  const none = run({...defaultRule, limit: 1});
+  const cost = run({...defaultRule, limit: 1, method: "forecast", cost: 8});
+  assert.deepEqual(chartSeries(none, none).moves, []);
+  assert.deepEqual(chartSeries(none, cost).moves, [{market: 1, gap: 8}]);
+  assert.deepEqual(chartSeries(cost, none).moves, [{market: 1, gap: -8}]);
+  assert.throws(() => chartSeries(none, run({...defaultRule, sample: 2})));
+  assert.throws(() => chartSeries(none, none.slice(1)));
+  assert.throws(() => chartSeries(none, none.toReversed()));
+});
+
+test("all sample comparisons explain the exact gap including fees and forecast costs", () => {
+  for (let sample = 1; sample <= 6; sample++) {
+    for (const method of ["yes", "no", "forecast"]) {
+      for (const cost of [0,1,100]) {
+        const rule = {...defaultRule, sample, method, cost};
+        const rows = run(rule);
+        const other = run({...rule, method: "forecast", limit: 98, size: 20, move: 9});
+        const {net, reference, moves} = chartSeries(rows, other);
+        const gaps = rows.map((r, i) => r.net - other[i].net);
+        let total = 0;
+        for (const [i, gap] of gaps.entries()) {
+          total += gap;
+          assert.equal(net[i+1] - reference[i+1], total);
+        }
+        assert.deepEqual(moves.map(m => m.gap), [
+          Math.max(...gaps, 0), Math.min(...gaps, 0),
+        ].filter(Boolean));
+        assert.equal(total, totals(rows).net - totals(other).net);
       }
     }
   }

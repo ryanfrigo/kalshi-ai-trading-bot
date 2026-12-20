@@ -1,20 +1,14 @@
 import { useId, useState } from "react";
 import { money } from "@/lib/quotes";
-import { comparison, run, totals, type Rule, type Row } from "@/lib/workbench";
+import { chartSeries, comparison, totals, type Rule, type Row } from "@/lib/workbench";
 import { Icon } from "./Icon";
 import ui from "./workbench.module.css";
 
 const signed = (n: number) => (n > 0 ? "+" : "") + money(n);
 
-function curves(rows: Row[]) {
-  const net = [0], gross = [0];
-  let costs = 0;
-  for (const row of rows) {
-    costs += row.cost + row.fee;
-    net.push(row.total);
-    gross.push(row.total + costs);
-  }
-  const low = Math.min(...net), high = Math.max(...gross);
+function curves(rows: Row[], baseline: Row[] | null) {
+  const { net, reference, moves } = chartSeries(rows, baseline);
+  const low = Math.min(...net, ...reference), high = Math.max(...net, ...reference);
   const base = 10 ** Math.floor(Math.log10(Math.max(1, (high - low) / 4)));
   const steps = [1, 2, 2.5, 5, 10, 20, 25, 50].map(i => Math.ceil(i * base));
   const step = steps.find(n => Math.ceil(high / n) - Math.floor(low / n) <= 4) ?? steps.at(-1)!;
@@ -25,19 +19,23 @@ function curves(rows: Row[]) {
   const y = (v: number) => 100 - (v - bottom) / (4 * step) * 100;
   const x = (i: number) => 100 * i / rows.length;
   const line = (values: number[]) => "M" + values.map((v,i) => x(i).toFixed(3) + " " + y(v).toFixed(3)).join("L");
-  return { net, gross, x, y, ticks, line };
+  return { net, reference, moves, x, y, ticks, line };
 }
 
-export function ProfitChart({rows, stats, rule, pinned}: {rows: Row[]; pinned: Rule | null; stats: ReturnType<typeof totals>; rule: Rule}) {
+export function ProfitChart({rows, stats, rule, baseline, showMarket}: {
+  rows: Row[]; baseline: Row[] | null; stats: ReturnType<typeof totals>; rule: Rule;
+  showMarket: (market: number, button: HTMLButtonElement) => void;
+}) {
   const id = useId();
   const [index, inspect] = useState<number | null>(null);
-  const {net, gross, x, y, ticks, line} = curves(rows);
+  const {net, reference, moves, x, y, ticks, line} = curves(rows, baseline);
+  const labels = ticks.map(value => money(value).replace(".00", ""));
   const i = index ?? rows.length;
   const label = i === 0 ? "Start" : "Market " + i;
   const selected = index === null || i === 0 ? null : rows[i - 1];
   const costs = stats.fees + stats.cost;
-  const saved = pinned && run({...pinned, sample:rule.sample});
-  const difference = saved ? net[i] - (saved[i-1]?.total ?? 0) : null;
+  const difference = baseline ? net[i] - reference[i] : null;
+  const second = baseline ? "Baseline net" : "Before costs";
   return <div className={ui.performance}>
     <div className={ui.summary} role="status" aria-atomic="true">
       <div>
@@ -48,13 +46,14 @@ export function ProfitChart({rows, stats, rule, pinned}: {rows: Row[]; pinned: R
         </p>}
       </div>
       <div className={ui.legend}>
-        <span>After costs</span><span>Before costs</span>
+        <span>{baseline ? "Current net" : "After costs"}</span>
+        <span data-reference={!!baseline}>{second}</span>
       </div>
     </div>
-    <div className={ui.chart}>
+    <div className={ui.chart} data-wide={labels.some(label => label.length > 5)}>
       <div className={ui.plot}>
-        {ticks.map(value => <div key={value} style={{top: y(value)+"%"}} className={ui.grid} data-zero={value===0}>
-          <span>{money(value).replace(".00", "")}</span>
+        {ticks.map((value, j) => <div key={value} style={{top: y(value)+"%"}} className={ui.grid} data-zero={value===0}>
+          <span>{labels[j]}</span>
         </div>)}
         <svg viewBox="0 0 100 100" aria-hidden="true" preserveAspectRatio="none">
           <defs><linearGradient id={id} x1="0" x2="0" y1="0" y2="1">
@@ -62,20 +61,23 @@ export function ProfitChart({rows, stats, rule, pinned}: {rows: Row[]; pinned: R
             <stop offset="100%" stopColor="#ff6722" stopOpacity=".008"/>
           </linearGradient></defs>
           <path d={line(net) + " V100 H0 Z"} fill={"url(#"+id+")"}/>
-          <path d={line(gross)} stroke="#93948d" strokeDasharray="4 4" strokeWidth="1.5" strokeLinejoin="round" vectorEffect="non-scaling-stroke" fill="none"/>
+          <path d={line(reference)} stroke={baseline ? "var(--baseline)" : "#93948d"} strokeDasharray="4 4" strokeWidth={baseline ? 2 : 1.5} strokeLinejoin="round" vectorEffect="non-scaling-stroke" fill="none"/>
           <path d={line(net)} stroke="var(--poppy)" strokeWidth="2.35" strokeLinejoin="round" vectorEffect="non-scaling-stroke" fill="none"/>
         </svg>
         {[0,12,24,36,48].map(n => <span className={ui.tick} key={n} style={{left:x(n)+"%"}}>{n || "Start"}</span>)}
+        {baseline && reference[i] !== net[i] &&
+          <i className={ui.dot} data-reference="true" style={{left:x(i)+"%",top:y(reference[i])+"%"}}/>}
         <i className={ui.dot} style={{left:x(i)+"%",top:y(net[i])+"%"}}/>
         {index !== null && <div className={ui.line} style={{left:x(i)+"%"}}>
-          <div className={ui.tooltip} style={{transform:"translateX(-"+x(i)+"%)"}}>
+          <div className={ui.tooltip} aria-hidden="true" data-low={y(net[i]) < 50} data-left={x(i) > 50}>
             <b>{label}</b>
-            {selected && <span>{selected.filled ? selected.filled + " " + selected.side.toUpperCase() + " at " + selected.price + "¢" : "Skipped"} · {signed(selected.net)}</span>}
-            <span>Before costs {signed(gross[i])}</span>
+            {selected && <span>{selected.filled ? selected.filled + " " + selected.side.toUpperCase() + " at " + selected.price + "¢" : "Skipped"} <data value={selected.net}>{signed(selected.net)}</data></span>}
+            <span>{second} <data value={reference[i]}>{signed(reference[i])}</data></span>
           </div>
         </div>}
         <input type="range" min="0" max={rows.length} value={i}
-          aria-label="Inspect cumulative profit by market" aria-valuetext={label + ", " + signed(net[i]) + " after costs"}
+          aria-label="Inspect cumulative profit by market" aria-valuetext={label + ", " + signed(net[i]) + " after costs" +
+            (baseline ? ", baseline " : ", before costs ") + signed(reference[i])}
           onChange={event => inspect(event.target.valueAsNumber)} onBlur={() => inspect(null)}
           onKeyDown={e => { if (e.key === "Escape") inspect(null); }}
           onPointerLeave={e => { if (e.pointerType === "mouse") inspect(null); }}
@@ -93,6 +95,17 @@ export function ProfitChart({rows, stats, rule, pinned}: {rows: Row[]; pinned: R
       <div><dt>Max drawdown</dt><dd>{money(stats.drawdown)}</dd></div>
     </dl>
     {rule.method === "forecast" && <p className={ui.breakdown}>{money(stats.fees)} in trading fees + {money(stats.cost)} for {rows.length} simulated forecast requests.</p>}
+    {baseline && <div className={ui.moves}>
+      {moves.length ? <>
+        <span>Biggest differences vs baseline</span>
+        {moves.map(({market, gap}) => <button key={market} type="button"
+          aria-label={"Compare market " + market + ", " + signed(gap) + " vs baseline"}
+          onClick={event => showMarket(market, event.currentTarget)}>
+          Market {market} <b className={ui.delta} data-sign={Math.sign(gap)}>{signed(gap)}</b>
+          <Icon name="down" size={13}/>
+        </button>)}
+      </> : <span>Net results match in all {rows.length} markets.</span>}
+    </div>}
   </div>;
 }
 

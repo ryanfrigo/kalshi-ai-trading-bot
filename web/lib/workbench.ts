@@ -114,6 +114,32 @@ export function run(rule: Rule): Row[] {
   return rows;
 }
 
+// The lines accumulate P&L. A market's contribution is the change in their gap,
+// so its result must be compared before accumulating either rule.
+export function chartSeries(rows: Row[], baseline: Row[] | null) {
+  const net = [0], reference = [0];
+  type Move = { market: number; gap: number };
+  let gain: Move | undefined, loss: Move | undefined;
+  let costs = 0;
+  if (baseline && baseline.length !== rows.length) throw new RangeError("Unequal market counts");
+  for (const [i, row] of rows.entries()) {
+    net.push(row.total);
+    if (!baseline) {
+      costs += row.cost + row.fee;
+      reference.push(row.total + costs);
+      continue;
+    }
+    const other = baseline[i];
+    if (other.market !== row.market || other.yes !== row.yes) throw new RangeError("Unequal markets");
+    reference.push(other.total);
+    const gap = row.net - other.net;
+    if (gap > (gain?.gap ?? 0)) gain = {market: row.market, gap};
+    if (gap < (loss?.gap ?? 0)) loss = {market: row.market, gap};
+  }
+  const moves = [gain, loss].filter((move): move is Move => !!move);
+  return {net, reference, moves};
+}
+
 export function totals(rows: Row[]) {
   let fills = 0, partial = 0, fees = 0, cost = 0, net = 0, drawdown = 0;
   for (const row of rows) {

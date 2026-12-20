@@ -21,8 +21,26 @@ function why(r: Row, rule: Rule) {
     " fee" + (r.cost ? " − " + money(r.cost) + " forecast" : "") + " = " + money(r.net) + ".";
 }
 
-export default function DecisionTable({rows, rule, baseline, initialMarket, returnToTest, download}: {
-  rows: Row[]; rule: Rule; baseline: Row[] | null; initialMarket: number; returnToTest?: () => void; download: () => void;
+function Comparison({current, rule, other, pinned}: {current: Row; rule: Rule; other: Row; pinned: Rule}) {
+  const gap = current.net - other.net;
+  return <>
+    <div className={ui.gap}>
+      <span>Market {current.market} · Settled {current.yes ? "YES" : "NO"}</span>
+      <strong>Net difference {gap > 0 ? "+" : ""}{money(gap)}</strong>
+    </div>
+    <dl className={ui.pair}>
+      {([["Current", current, rule], ["Baseline", other, pinned]] as const).map(([label, row, plan]) =>
+        <div key={label}>
+          <dt>{label} · {row.filled ? row.filled + " " + row.side.toUpperCase() + " at " + row.price + "¢" : "Skipped"}</dt>
+          <dd>{why(row, plan)}</dd>
+        </div>
+      )}
+    </dl>
+  </>;
+}
+
+export default function DecisionTable({rows, rule, pinned, baseline, initialMarket, backLabel, returnToTest, download}: {
+  rows: Row[]; rule: Rule; pinned: Rule | null; baseline: Row[] | null; backLabel: string; initialMarket: number; returnToTest?: () => void; download: () => void;
 }) {
   const [filter, setFilter] = useState("All");
   const [page, setPage] = useState(initialMarket ? Math.floor((initialMarket-1) / perPage) : 0);
@@ -69,11 +87,12 @@ export default function DecisionTable({rows, rule, baseline, initialMarket, retu
         </tr>
         {expanded === r.market && <tr className={ui.detail}>
           <td colSpan={forecast ? 10 : 9}>
-            <span className={ui.mobileOnly}>{r.filled} / {rule.size} filled · Settled {r.yes ? "YES" : "NO"}. </span>
-            {why(r, rule)}
-            {baseline && <> Baseline {money(baseline[r.market - 1].net)}. Gap {money(r.net - baseline[r.market - 1].net)}.</>}
+            {baseline && pinned
+              ? <Comparison current={r} rule={rule} other={baseline[r.market - 1]} pinned={pinned}/>
+              : <><span className={ui.mobileOnly}>{r.filled} / {rule.size} filled · Settled {r.yes ? "YES" : "NO"}. </span>
+                {why(r, rule)}</>}
             {returnToTest && r.market === initialMarket &&
-              <button type="button" className={ui.backToTest} onClick={returnToTest}>Back to stress test</button>}
+              <button type="button" className={ui.backToTest} onClick={returnToTest}>{backLabel}</button>}
           </td>
         </tr>}
       </tbody>)}

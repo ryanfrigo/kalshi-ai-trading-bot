@@ -17,6 +17,12 @@ Select **Save** under Entry rule. The JSON contains one rule and its sample. To 
 
 Files are read on this device. The builder accepts only the [same JSON settings as Python](../docs/PAPER_STUDY.md#run-a-second-rule), up to 16 KiB. Opening an invalid file leaves the current controls and baseline alone. No code is executed from a file. Keep private settings off shared devices.
 
+### Find the trades that changed the result
+
+From **Reset**, pin the default rule on Sample 1. Choose **Forecast**, then set **Cost per forecast** to 1¢. The current rule finishes 60¢ behind. In **Performance**, the dashed line now tracks the baseline after costs. Both lines accumulate the results on the same markets, including paid requests that led to no trade. Use the arrow keys on the chart to inspect a point. **Escape** returns to the total.
+
+The two links show the largest positive and negative differences on individual markets. Market 8 added $4.91 relative to the baseline and market 19 cost $4.11. Open either link to see both decisions, then use **Back to chart**. Equal differences use the first occurrence. Clear the baseline to see the current rule before and after costs again.
+
 ### Why did worse prices help?
 
 [Open sample 5 at +2¢](https://kalshi-community.vercel.app/#missed-fill). In the final 12 fictional markets, the forecast rule buys 15 contracts instead of 19. It spends 30¢ more on the 15 it keeps, avoids a $1.84 loss on four contracts and pays 6¢ less in fees. Forecast costs are unchanged. The result improves by $1.60.

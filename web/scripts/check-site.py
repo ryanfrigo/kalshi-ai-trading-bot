@@ -522,6 +522,13 @@ def strategy_builder(page, javascript):
     expect(results).to_contain_text("-$1.11")
     expect(results).to_contain_text("+$0.84")
     expect(board).to_contain_text("$3.09")
+    # Keep the minus sign on the same line as the tick amount, even on small phones.
+    ticks = results.locator("[data-zero] span")
+    expect(ticks).to_have_count(5)
+    assert ticks.evaluate_all("""ticks => ticks.every(node => {
+      const box = node.getBoundingClientRect();
+      return box.height <= parseFloat(getComputedStyle(node).lineHeight) + 1 && box.left >= 0;
+    })""")
     if not javascript:
         return
     board.get_by_role("button", name="Stress test").press("Enter")
@@ -583,6 +590,43 @@ def strategy_builder(page, javascript):
     board.get_by_role("button", name="Performance", exact=True).click()
     board.get_by_role("slider", name="Cost per forecast").press("ArrowRight")
     expect(results).to_contain_text("-$0.60 vs baseline")
+    expect(results).to_contain_text("Baseline net")
+    scrub = results.get_by_role("slider", name="Inspect cumulative profit by market")
+    scrub.press("Home")
+    scrub.press("ArrowRight")
+    expect(scrub).to_have_attribute("aria-valuetext", re.compile(r"Market 1, -\$0.01 after costs, baseline \$0.00"))
+    for _ in range(7):
+        scrub.press("ArrowRight")
+    expect(scrub).to_have_attribute("aria-valuetext", "Market 8, +$0.80 after costs, baseline -$10.07")
+    assert scrub.evaluate("""control => {
+      const plot = control.parentElement;
+      const tooltip = plot.querySelector("b").parentElement.getBoundingClientRect();
+      const area = plot.getBoundingClientRect();
+      const amounts = [...plot.querySelectorAll("data")];
+      if (amounts.length !== 2 || !amounts.every(node => {
+        const r = node.getBoundingClientRect();
+        return r.height <= parseFloat(getComputedStyle(node).lineHeight) + 1 && r.right <= tooltip.right;
+      })) return false;
+      const dots = [...plot.querySelectorAll("i")];
+      return dots.length === 2 && tooltip.left >= area.left - 1 && tooltip.right <= area.right + 1
+        && dots.every(dot => {
+          const box = dot.getBoundingClientRect();
+          return box.left >= tooltip.right || box.right <= tooltip.left;
+        });
+    }""")
+    scrub.press("Escape")
+    for market, gap in ((8, "+$4.91"), (19, "-$4.11")):
+        move = results.get_by_role("button", name=f"Compare market {market}, {gap} vs baseline")
+        move.press("Enter")
+        opened = details.get_by_role("button", name=f"Explain market {market}", exact=True)
+        expect(opened).to_be_focused()
+        expect(opened).to_have_attribute("aria-expanded", "true")
+        expect(details).to_contain_text("Baseline")
+        expect(details).to_contain_text(gap)
+        back = details.get_by_role("button", name="Back to chart")
+        back.press("Enter")
+        expect(move).to_be_focused()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     board.get_by_role("button", name="Stress test").click()
     expect(results).to_contain_text("-$3.24")
     expect(results).to_contain_text("rule minus baseline")
