@@ -139,8 +139,8 @@ def test_exact_receipt_unlocks_valid_reconciliation_once(tmp_path, source, fille
     write_journal([record], str(file), expected=[old])
     assert load_journal(str(file), strict=True) == [record]
     later = dict(record, rationale="Operator note")
-    if filled != "0.00":
-        later["outcome"] = {"won": False}
+    if filled != "0.00" and kind == "buy":
+        later["outcome"] = {"won": True, "pnl": float(filled) / 2, "pnl_source": "position_match"}
     write_journal([later], str(file), expected=[record])
     assert load_journal(str(file), strict=True) == [later]
     assert index_path(file).read_bytes() == original_index

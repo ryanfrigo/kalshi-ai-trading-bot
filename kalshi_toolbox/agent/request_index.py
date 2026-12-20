@@ -8,11 +8,13 @@ written before the index existed. No exchange data or account access required.
 
 import hashlib
 import json
+import math
 import os
+from datetime import datetime
 from pathlib import Path
 
 from kalshi_toolbox.agent.order_links import OrderReferences
-from kalshi_toolbox.agent.order_terms import apply_terminal
+from kalshi_toolbox.agent.order_terms import apply_terminal, verify_saved_terms
 from kalshi_toolbox.utils.records import RecordError, read_records, record_version, same_records
 
 _FIELDS = (
@@ -52,6 +54,29 @@ def entry(row: dict) -> dict:
     return {"v": 1, "intent": hashlib.sha256(encoded.encode()).hexdigest()}
 
 
+def _result(row: dict) -> None:
+    """Check the local prerequisites. Settlement records must verify actual dollars."""
+    result = row.get("outcome")
+    if result is None:
+        return
+    try:
+        if (
+            row.get("action") != "buy"
+            or not isinstance(result, dict)
+            or type(result.get("won")) is not bool
+            or type(result.get("pnl")) not in (int, float)
+            or not math.isfinite(result["pnl"])
+            or result.get("pnl_source") not in ("position_match", "allocated_settlement")
+            or verify_saved_terms(row) is None
+        ):
+            raise ValueError
+        settled = result.get("settled_time")
+        if settled is not None and datetime.fromisoformat(settled).tzinfo is None:
+            raise ValueError
+    except (KeyError, TypeError, ValueError, ArithmeticError, OSError):
+        raise RecordError("A saved outcome requires a verified purchase and valid result") from None
+
+
 def verify(path: Path, rows: list[dict]) -> None:
     """Compare only indexed rows, preserving support for older journals."""
     expected = []
@@ -60,6 +85,7 @@ def verify(path: Path, rows: list[dict]) -> None:
             version = row["request_index"]
             if type(version) is not int or version != 1:
                 raise RecordError("Unsupported request index")
+            _result(row)
             expected.append(entry(row))
     index = index_path(path)
     if record_version(index, require_content=True) is None:
@@ -91,6 +117,15 @@ def verify_reconciliation(before: list[dict], after: list[dict]) -> None:
     old = (row for row in before if "request_index" in row)
     new = (row for row in after if "request_index" in row)
     for prior, proposed in zip(old, new, strict=True):
+        result = prior.get("outcome")
+        if result is not None:
+            # An older result may lack resolution time. Never replace an
+            # existing timestamp or change any of the settlement amounts.
+            saved = proposed.get("outcome")
+            if result.get("settled_time") is None and saved and saved.get("settled_time"):
+                result = dict(result, settled_time=saved["settled_time"])
+            if not same_records([result], [saved]):
+                raise RecordError("Cannot replace an existing result")
         if same_records([_evidence(prior)], [_evidence(proposed)]):
             continue
         if "terminal_receipt" in prior or prior.get("voided") is True:

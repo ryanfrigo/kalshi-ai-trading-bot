@@ -82,7 +82,7 @@ async def test_adding_evidence_preserves_all_indexed_requests(tmp_path):
     prior = load_journal(str(file), strict=True)
     saved = tmp_path / "j.jsonl.requests.jsonl"
     index = saved.read_bytes()
-    updated = [dict(prior[0], outcome={"won": False, "pnl": -0.1})]
+    updated = [dict(prior[0], rationale="Operator note")]
     write_journal(updated, str(file), expected=prior)
     extra = make_decision_record("SAMPLE", "yes", 2, 0.2, order_id="another")
     append_decision(extra, str(file))
