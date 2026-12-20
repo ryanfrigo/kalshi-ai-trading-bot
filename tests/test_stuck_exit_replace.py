@@ -257,3 +257,21 @@ def test_exit_row_swapped_mid_replace_cancels_nothing(tmp_path):
     res = asyncio.run(go())
     assert ("cancel_order", "o1") not in c.calls and c.sent == []
     assert res["orders_placed"] == 0
+
+
+@pytest.mark.parametrize("bad_at", [1, 2])
+def test_conflicting_order_evidence_stops_before_cancel(tmp_path, bad_at):
+    client = FakeKalshi(no_bid_cents=30, o1_cents=50)
+    get_order = client.get_order
+
+    async def changed(oid):
+        reply = await get_order(oid)
+        if client.calls.count(("get_order", oid)) == bad_at:
+            reply["order"]["order_id"] = "other-exit"
+        return reply
+
+    client.get_order = changed
+    _, position, logs = _stop(tmp_path, client)
+    assert not any(action == "cancel_order" for action, _ in client.calls)
+    assert not client.sent and not logs
+    assert position.exit_order_id == "o1"

@@ -1,7 +1,7 @@
-"""Single-page checks for ticker-filtered account reads.
+"""Validate ticker-filtered account reads.
 
-Use only when another page means the caller must stop. For full history,
-follow the cursor as described at https://docs.kalshi.com/getting_started/pagination.
+Use complete_rows when another page means the caller must stop. For full
+history, follow the cursor as described at https://docs.kalshi.com/getting_started/pagination.
 """
 
 import re
@@ -17,15 +17,26 @@ def clean_response(value: object) -> bool:
     )
 
 
-def complete_rows(page: dict, key: str, ticker: str) -> list[dict]:
-    """An empty cursor is the end marker regardless of the number of rows."""
-    if not clean_response(page) or page.get("cursor") != "":
-        raise ValueError("Incomplete account page")
+def filtered_page(page: dict, key: str, ticker: str) -> tuple[list[dict], str]:
+    """Require a well-formed response and the requested market on every row."""
+    if not clean_response(page):
+        raise ValueError("Invalid account page")
+    cursor = page.get("cursor")
+    if not isinstance(cursor, str) or not cursor.isprintable() or any(c.isspace() for c in cursor):
+        raise ValueError("Invalid account cursor")
     rows = page.get(key)
     if not isinstance(rows, list) or any(
         not clean_response(row) or row.get("ticker") != ticker for row in rows
     ):
         raise ValueError("Unreadable or mismatched account row")
+    return rows, cursor
+
+
+def complete_rows(page: dict, key: str, ticker: str) -> list[dict]:
+    """An empty cursor is the end marker regardless of the number of rows."""
+    rows, cursor = filtered_page(page, key, ticker)
+    if cursor:
+        raise ValueError("Incomplete account page")
     return rows
 
 

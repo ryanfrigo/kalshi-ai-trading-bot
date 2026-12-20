@@ -26,10 +26,10 @@ class FakeKalshi:
         self.orders = orders
 
     async def get_orders(self, ticker=None, limit=None, cursor=None):
-        return {"orders": [o for o in self.orders if o.get("ticker") == ticker], "cursor": None}
+        return {"orders": [o for o in self.orders if o.get("ticker") == ticker], "cursor": ""}
 
     async def get_historical_orders(self, ticker, limit=None, cursor=None):
-        return {"orders": [], "cursor": None}
+        return {"orders": [], "cursor": ""}
 
 
 ORDERS = [
@@ -136,10 +136,9 @@ def test_c_zero_fill_voided_despite_settlement(tmp_path):
     assert c["outcome"] is None
 
 
-def test_d_order_never_reached_book_voided_despite_settlement(tmp_path):
+def test_d_missing_order_stays_pending_despite_settlement(tmp_path):
     d = _by_ticker(_run(tmp_path)[0])["KXD"]
-    assert d["voided"] is True
-    assert d["voided_reason"] == "order never reached the book"
+    assert d["status"] == "pending" and not d.get("voided")
     assert d["outcome"] is None
 
 

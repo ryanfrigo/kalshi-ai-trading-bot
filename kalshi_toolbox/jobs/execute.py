@@ -5,6 +5,7 @@ This job takes a position and executes it as a trade.
 """
 import asyncio
 import math
+import re
 import uuid
 from dataclasses import replace
 from datetime import datetime
@@ -15,7 +16,10 @@ from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.clients.kalshi_client import KalshiClient, KalshiAPIError, KalshiOrderOutcomeUnknown
 from kalshi_toolbox.utils.market_prices import get_market_prices
 from kalshi_toolbox.utils.account_pages import (
-    complete_rows, hundredths, position_units, remaining_units,
+    clean_response, complete_rows, hundredths, position_units, remaining_units,
+)
+from kalshi_toolbox.utils.order_lookup import (
+    archived_order, find_order_by_request, order_outcome as _order_outcome, valid_order_id,
 )
 from kalshi_toolbox.utils.entry_receipts import EntryReceipt, entry_ask
 from kalshi_toolbox.utils.funding import cash_cents, estimate_entry_cents
@@ -360,15 +364,18 @@ async def _cancel_exit_above(position: Position, limit_cents: int, kalshi_client
     async def refresh(expected_oid) -> bool:
         fresh = await db_manager.get_position_by_market_and_side(position.market_id,
                                                                  position.side)
-        if fresh is None or owner_managed(fresh) or fresh.id != position.id or fresh.exit_order_id != expected_oid:
+        if (fresh is None or owner_managed(fresh) or fresh.id != position.id
+                or fresh.exit_order_id != expected_oid or fresh.exit_order_read_failures):
             return False
         vars(position).update(vars(fresh))
         return True
 
     try:
-        order = (await kalshi_client.get_order(oid)).get("order")
-        cents = int(round(float(order[f"{position.side.lower()}_price_dollars"]) * 100))
-        if order["status"] != "resting" or cents <= limit_cents:
+        if not valid_order_id(oid):
+            return False
+        status, _, _, price = _exit_progress(await kalshi_client.get_order(oid), position, oid)
+        cents = int(round(price * 100))
+        if status != "resting" or cents <= limit_cents:
             return False
         if (await reconcile_resting_exit(position, kalshi_client, db_manager)
                 not in ("unchanged", "shrunk") or not await refresh(oid)):
@@ -381,32 +388,6 @@ async def _cancel_exit_above(position: Position, limit_cents: int, kalshi_client
     except Exception as e:
         logger.error(f"Exit {oid} on {position.market_id} not replaced ({e!r}).")
         return False
-
-
-def _order_outcome(o: Dict) -> Optional[str]:
-    """Outcome ('yes'/'no') a resting order is positioned for; None if unreadable.
-
-    Kalshi's Order schema: outcome_side ("buy-yes and sell-no produce 'yes';
-    buy-no and sell-yes produce 'no'"), book_side ('bid' = yes, 'ask' = no), and
-    the deprecated side + action (https://docs.kalshi.com/api-reference/orders/get-orders).
-    """
-    if not isinstance(o, dict):
-        return None
-    outcomes = set()
-    if "outcome_side" in o:
-        outcomes.add(str(o["outcome_side"]).lower())
-    if "book_side" in o:
-        book = str(o["book_side"]).lower()
-        outcomes.add({"bid": "yes", "ask": "no"}.get(book))
-    if "side" in o or "action" in o:
-        side, action = str(o.get("side")).lower(), str(o.get("action")).lower()
-        if side not in ("yes", "no") or action not in ("buy", "sell"):
-            return None
-        outcomes.add(side if action == "buy" else ("no" if side == "yes" else "yes"))
-    if len(outcomes) != 1:
-        return None
-    outcome = outcomes.pop()
-    return outcome if outcome in ("yes", "no") else None
 
 
 async def _sellable_contracts(kalshi_client: KalshiClient, ticker: str,
@@ -576,9 +557,6 @@ async def _exit_read_failed(position: Position, db_manager: DatabaseManager, log
     return "unchanged"
 
 
-_HISTORICAL_ORDER_PAGES = 5
-_ORDER_LOOKUP_PAGES = 10
-
 # exit_order_id value for an exit sell whose POST outcome is unknown: the prefix
 # plus its client_order_id. Kalshi order ids are UUIDs, so they never collide.
 PENDING_EXIT_PREFIX = "coid:"
@@ -591,56 +569,54 @@ def _pending_coid(exit_order_id: Optional[str]) -> Optional[str]:
     return None
 
 
-async def _find_by_client_order_id(coid: str, ticker: str,
-                                   kalshi_client: KalshiClient) -> Optional[Dict]:
-    """The order with ``coid`` among the ticker's orders, then its archived orders.
+def _check_exit_identity(order: dict, position: Position, oid: str) -> None:
+    """Never accept another order or an explicit direction that contradicts this sale."""
+    if (not clean_response(order) or not valid_order_id(oid) or order.get("order_id") != oid
+            or order.get("ticker") != position.market_id or position.side not in ("YES", "NO")):
+        raise ValueError("Exit order identity mismatch")
+    if any(k in order for k in ("outcome_side", "book_side", "side", "action")):
+        expected = "no" if position.side == "YES" else "yes"
+        if _order_outcome(order) != expected or str(order.get("action", "sell")).lower() != "sell":
+            raise ValueError("Unexpected exit direction")
 
-    Same lookup as KalshiClient._resolve_order_create (no client_order_id filter
-    exists, so page and match locally), plus the archive. None only when every page
-    of both was read; a failed read or a page cap hit raises.
-    """
-    reads = ((lambda c: kalshi_client.get_orders(ticker=ticker, limit=200, cursor=c),
-              _ORDER_LOOKUP_PAGES),
-             (lambda c: kalshi_client.get_historical_orders(ticker, limit=1000, cursor=c),
-              _HISTORICAL_ORDER_PAGES))
-    for fetch, max_pages in reads:
-        cursor = None
-        for _ in range(max_pages):
-            page = await fetch(cursor)
-            for o in page.get("orders") or []:
-                if isinstance(o, dict) and o.get("client_order_id") == coid:
-                    return o
-            cursor = page.get("cursor")
-            if not cursor:
-                break
-        else:
-            raise LookupError(f"orders for {ticker} span more than {max_pages} pages")
-    return None
+
+def _exit_progress(reply: dict, position: Position, oid: str):
+    """Return verified status, cumulative fill, new quantity and price."""
+    if not clean_response(reply):
+        raise ValueError("Invalid order reply")
+    order = reply["order"]
+    _check_exit_identity(order, position, oid)
+    for key in ("order_id", "ticker", "client_order_id", "status", "fill_count_fp", "fill_count"):
+        if key in reply and reply[key] != order.get(key):
+            raise ValueError("Conflicting exit reply")
+    status = order["status"]
+    if status not in ("resting", "canceled", "executed"):
+        raise ValueError("Unknown exit status")
+    raw = order[f"{position.side.lower()}_price_dollars"]
+    if not isinstance(raw, str) or not re.fullmatch(r"0\.[0-9]{1,4}", raw) or float(raw) == 0:
+        raise ValueError("Invalid exit price")
+    if not isinstance(order["fill_count_fp"], str):
+        raise ValueError("Expected a fixed-point fill count")
+    filled = hundredths(order["fill_count_fp"])
+    if "fill_count" in order and hundredths(order["fill_count"]) != filled:
+        raise ValueError("Conflicting fill counts")
+    prior = position.exit_order_filled
+    delta = filled - (0 if prior is None else hundredths(prior))
+    if not 0 <= delta <= hundredths(position.quantity):
+        raise ValueError("Impossible exit fill")
+    return status, filled / 100, delta / 100, float(raw)
 
 
 async def _read_exit_order(oid: str, ticker: str, kalshi_client: KalshiClient) -> Dict:
-    """get_order, plus an archive lookup when (and only when) Kalshi answers a definitive 404.
-
-    A 5xx, a timeout or any other error propagates: the order is just unreadable.
-    On a 404 the order may have been archived, so page the historical orders for the
-    ticker (capped) and match the id locally. Not found, or the lookup failing, raises
-    so the caller keeps the id and counts a failure.
-    """
+    """Use the archive only after a definitive 404 on the order endpoint."""
+    if not valid_order_id(oid):
+        raise ValueError("Invalid exit identifier")
     try:
         return await kalshi_client.get_order(oid)
     except KalshiAPIError as e:
-        if getattr(e, "status_code", None) != 404:
+        if e.status_code != 404:
             raise
-    cursor = None
-    for _ in range(_HISTORICAL_ORDER_PAGES):
-        page = await kalshi_client.get_historical_orders(ticker, limit=1000, cursor=cursor)
-        for o in page.get("orders") or []:
-            if isinstance(o, dict) and o.get("order_id") == oid:
-                return {"order": o}
-        cursor = page.get("cursor")
-        if not cursor:
-            break
-    raise LookupError(f"order {oid} is 404 on get_order and not in the historical orders")
+    return {"order": await archived_order(oid, ticker, kalshi_client)}
 
 
 async def reconcile_resting_exit(position: Position, kalshi_client: KalshiClient,
@@ -657,17 +633,11 @@ async def reconcile_resting_exit(position: Position, kalshi_client: KalshiClient
     coid = _pending_coid(position.exit_order_id)
     if coid:
         try:
-            found = await _find_by_client_order_id(coid, position.market_id, kalshi_client)
-            if found is not None and not found.get("order_id"):
-                raise ValueError("found without an order_id")
-        except Exception as e:
-            logger.error(f"Pending exit {coid} on {position.market_id} unresolved ({e!r}); "
-                         f"new exits and settlement stay blocked.")
+            found = await find_order_by_request(coid, position.market_id, kalshi_client)
+            _check_exit_identity(found, position, found["order_id"])
+        except Exception:
+            logger.error("Pending exit unresolved. New exits and settlement stay blocked.")
             return await _exit_read_failed(position, db_manager, logger)
-        if found is None:
-            await db_manager.set_exit_order(position.id, None, None)
-            logger.info(f"Pending exit {coid} on {position.market_id} never landed; cleared.")
-            return "cleared"
         # Nothing of it was booked yet: track it from a zero baseline.
         await db_manager.set_exit_order(position.id, found["order_id"], 0.0)
         position.exit_order_id, position.exit_order_filled = found["order_id"], 0.0
@@ -676,18 +646,10 @@ async def reconcile_resting_exit(position: Position, kalshi_client: KalshiClient
                     f"{found['order_id']}; reconciling it.")
     oid, ticker = position.exit_order_id, position.market_id
     try:
-        order = (await _read_exit_order(oid, ticker, kalshi_client)).get("order")
-        filled = float(order["fill_count_fp"])
-        price = float(order[f"{position.side.lower()}_price_dollars"])
-        status = order["status"]
-    except Exception as e:
-        logger.error(f"Exit order {oid} on {ticker} unreadable ({e!r}); position unchanged.")
-        return await _exit_read_failed(position, db_manager, logger)
-    new = round(min(filled - (position.exit_order_filled or 0), position.quantity), 2)
-    if (order.get("ticker") != ticker or status not in ("resting", "canceled", "executed")
-            or not math.isfinite(filled) or not math.isfinite(price) or new < 0):
-        logger.error(f"Exit order {oid} on {ticker} inconsistent (ticker={order.get('ticker')}, "
-                     f"status={status}, filled={filled}); position unchanged.")
+        reply = await _read_exit_order(oid, ticker, kalshi_client)
+        status, filled, new, price = _exit_progress(reply, position, oid)
+    except Exception:
+        logger.error("Exit order unreadable or inconsistent. Position unchanged.")
         return await _exit_read_failed(position, db_manager, logger)
     done = status != "resting"
     if new == 0:

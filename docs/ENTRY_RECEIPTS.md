@@ -80,6 +80,14 @@ SELECT state, COUNT(*) AS requests FROM entry_receipts GROUP BY state;
 
 These checks cover the directional entry helper. Market making, manual orders, exits, direct client calls and older databases require separate verification. A recorded fill does not prove that all inventory in a market belongs to this bot. Do not use shared inventory for automated exits without independent ownership evidence.
 
+## When an exit times out
+
+An uncertain exit can leave a pending request identifier on the local position. The reconciler searches [current orders](https://docs.kalshi.com/api-reference/orders/get-orders) and [archived orders](https://docs.kalshi.com/api-reference/historical/get-historical-orders). A missing result, duplicate match, incomplete response, conflicting direction or repeated cursor keeps the hold in place. Keep workers stopped during independent reconciliation. An empty search alone cannot justify a second sell.
+
+A match leads to a [single order check](https://docs.kalshi.com/api-reference/orders/get-order). A definitive 404 permits an archive lookup. The bot checks the stored order identity, market, readable price and cumulative quantity before updating the local position. It refuses a replacement on contradictory evidence. The order price is a limit. A fill-level record with actual prices and fees is still needed to measure returns.
+
+The AI journal uses the same read-only lookup for uncertain orders. A missing order stays pending. A single terminal match with a valid zero-fill cancellation or expiry can be voided. Duplicate request or exchange order identities prevent assignment. For newly recovered fills, `price_source` distinguishes an average inferred from costs (`fill_cost`) from an order limit (`order_limit`) or a local fallback (`journal_limit`). Limit prices are estimates. Leave these out of execution-quality claims until checked against fills.
+
 ## Maker quotes
 
 Treat the maker as experimental. Its analysis expects a flat market fixture. The live market envelope, maker inventory reconciliation and shared-account ownership are unresolved. Keep it off on shared accounts.

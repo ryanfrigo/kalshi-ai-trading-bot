@@ -320,7 +320,7 @@ def test_404_not_found_in_historical_keeps_the_id_and_counts_a_failure(tmp_path,
 
 
 def test_404_historical_paging_is_capped(tmp_path):
-    hist = AsyncMock(return_value=_historical([], "more"))  # never ends
+    hist = AsyncMock(side_effect=[_historical([], f"more-{i}") for i in range(8)])
     result, row, logs, _ = _reconcile_404(tmp_path, hist)
     assert result == "unchanged" and row[2] == "o1"
     assert hist.await_count == 5
@@ -480,3 +480,34 @@ def test_an_ioc_exit_that_filled_nothing_books_nothing(tmp_path):
     result, row, logs = asyncio.run(go())
     assert result == "none"
     assert row == ("open", 10, None, None) and logs == []
+
+
+@pytest.mark.parametrize("changes", [
+    {"order_id": "unrelated"}, {"order_id": None},
+    {"fill_count_fp": "10.01"}, {"fill_count_fp": "1.009"}, {"fill_count_fp": True},
+    {"yes_price_dollars": "-0.1"}, {"yes_price_dollars": "2.00"},
+    {"book_side": "bid"}, {"outcome_side": "yes"}, {"action": "buy", "side": "no"},
+    {"fill_count": 0}, {"error": "failed"},
+])
+def test_wrong_or_inconsistent_exit_never_changes_inventory(tmp_path, changes):
+    reply = _order(10, "executed")
+    reply["order"].update(changes)
+    result, row, logs = _reconcile(tmp_path, AsyncMock(return_value=reply))
+    assert result == "unchanged"
+    assert row == ("open", 10, "o1", 0.0)
+    assert not logs
+
+
+def test_repeated_history_cursor_stops_before_the_page_cap(tmp_path):
+    hist = AsyncMock(return_value=_historical([], "cycle"))
+    result, row, logs, _ = _reconcile_404(tmp_path, hist)
+    assert result == "unchanged" and row[2] == "o1" and not logs
+    assert hist.await_count == 2
+
+
+@pytest.mark.parametrize("changes", [{"order_id": "unrelated"}, {"error": "bad"}])
+def test_mismatched_envelope_cannot_confirm_the_nested_order(tmp_path, changes):
+    result, row, logs = _reconcile(
+        tmp_path, AsyncMock(return_value={**_order(10, "executed"), **changes})
+    )
+    assert result == "unchanged" and row[2] == "o1" and not logs

@@ -4,8 +4,8 @@ place_order raises KalshiOrderOutcomeUnknown when the POST may have landed but
 the order could not be found. The exit's client_order_id is then stored as a
 pending marker in exit_order_id, so new exits and settlement stay blocked
 exactly as for an unread exit order. Each pass looks it up by client_order_id:
-found -> its order_id is stored and reconciled as usual; absent after a full
-lookup -> cleared; lookup failure -> kept. Kalshi is faked; the DB is temp SQLite.
+found -> its order_id is stored and reconciled as usual. Absence and incomplete
+lookups keep the marker. Kalshi is faked and the DB is temporary SQLite.
 """
 import asyncio
 from datetime import datetime
@@ -166,7 +166,7 @@ def test_exit_found_only_in_historical_orders_is_tracked(tmp_path):
     assert len(logs) == 1 and logs[0].quantity == 4
 
 
-def test_exit_absent_after_full_lookup_clears_pending_and_allows_a_new_exit(tmp_path):
+def test_exit_absent_after_full_lookup_keeps_pending_and_blocks_a_second_exit(tmp_path):
     ex = Exchange(pages=[{"orders": [_found("other")], "cursor": "1"},
                          {"orders": [], "cursor": ""}],
                   history=[{"orders": [], "cursor": "1"}, {"orders": [], "cursor": ""}])
@@ -180,10 +180,10 @@ def test_exit_absent_after_full_lookup_clears_pending_and_allows_a_new_exit(tmp_
         await place_sell_limit_order(pos, 0.60, db, ex, live=True)
         return result, row, await db.get_all_trade_logs()
     result, row, logs = asyncio.run(go())
-    assert result == "cleared"
-    assert row[:4] == ("open", 10, None, None)
+    assert result == "unchanged"
+    assert row == ("open", 10, PENDING_EXIT_PREFIX + "c-1", None, 1)
     assert logs == []
-    assert len(ex.sent) == 1  # the new exit went out
+    assert not ex.sent
     assert ex.history_reads == [("UX-1", None), ("UX-1", "1")]
 
 
@@ -276,3 +276,54 @@ def test_read_failure_right_after_resolving_counts_from_zero(tmp_path):
     result, row, logs = asyncio.run(go())
     assert result == "unchanged" and logs == []
     assert row == ("open", 10, "real-1", 0.0, 1)
+
+
+@pytest.mark.parametrize("page", [
+    {}, {"orders": None}, {"orders": [], "cursor": False}, {"orders": []},
+    {"orders": [_found("c-1")], "cursor": "", "error": "partial"},
+    {"orders": [_found("c-1", ticker="DIFFERENT")], "cursor": ""},
+    {"orders": [_found("c-1", outcome_side="yes")], "cursor": ""},
+    {"orders": [_found("c-1", oid="   ")], "cursor": ""},
+    {"orders": [_found("c-1", oid="coid:stale")], "cursor": ""},
+    {"orders": [_found("c-1"), _found("c-1", oid="second")], "cursor": ""},
+])
+def test_invalid_lookup_does_not_assign_an_order_to_our_request(tmp_path, page):
+    ex = Exchange(pages=[page])
+    ex.get_order = AsyncMock(return_value=_get_order(10, "executed"))
+    result, row, logs = _reconcile(tmp_path, ex)
+    assert result == "unchanged"
+    assert row == ("open", 10, PENDING_EXIT_PREFIX + "c-1", None, 1)
+    assert not ex.sent and logs == []
+    ex.get_order.assert_not_awaited()
+
+
+def test_delayed_match_after_restart_books_only_once(tmp_path):
+    async def scenario():
+        db = await _db(tmp_path, exit_order_id=PENDING_EXIT_PREFIX + "c-1")
+        empty = Exchange()
+        position, = await db.get_open_live_positions()
+        assert await reconcile_resting_exit(position, empty, db) == "unchanged"
+        reopened = DatabaseManager(db.db_path)
+        await reopened.initialize()
+        position, = await reopened.get_open_live_positions()
+        assert not await place_sell_limit_order(position, 0.6, reopened, empty, live=True)
+        assert not empty.sent
+        found = Exchange(pages=[{"orders": [_found("c-1")], "cursor": ""}])
+        found.get_order = AsyncMock(return_value=_get_order(4, "executed"))
+        assert await reconcile_resting_exit(position, found, reopened) == "shrunk"
+        assert (await _row(reopened))[:4] == ("open", 6, None, None)
+        log, = await reopened.get_all_trade_logs()
+        assert log.quantity == 4 and not found.sent
+
+    asyncio.run(scenario())
+
+
+def test_duplicate_request_in_history_keeps_the_hold(tmp_path):
+    ex = Exchange(
+        pages=[{"orders": [_found("c-1")], "cursor": ""}],
+        history=[{"orders": [_found("c-1", "another")], "cursor": ""}],
+    )
+    result, row, logs = _reconcile(tmp_path, ex)
+    assert result == "unchanged" and row[2] == PENDING_EXIT_PREFIX + "c-1"
+    assert not logs and not ex.sent
+    ex.get_order.assert_not_awaited()

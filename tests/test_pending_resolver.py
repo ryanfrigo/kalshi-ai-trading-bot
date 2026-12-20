@@ -1,6 +1,8 @@
 """resolve_pending: fake read-only client, one test per branch (each fails if its branch is wrong)."""
 import asyncio
 
+import pytest
+
 from kalshi_toolbox.agent.journal import is_pending
 from kalshi_toolbox.agent.learnings import reconcile_outcomes
 from kalshi_toolbox.agent.pending import resolve_pending
@@ -14,7 +16,7 @@ def _rec(coid="c-1"):
 
 class FakeClient:
     """Read-only: only get_orders / get_historical_orders exist, so any write would AttributeError."""
-    def __init__(self, live=(), archived=(), fail=False, live_cursor=None):
+    def __init__(self, live=(), archived=(), fail=False, live_cursor=""):
         self.live, self.archived, self.fail, self.live_cursor = list(live), list(archived), fail, live_cursor
 
     async def get_orders(self, ticker=None, limit=None, cursor=None, status=None):
@@ -25,11 +27,11 @@ class FakeClient:
     async def get_historical_orders(self, ticker, limit=None, cursor=None):
         if self.fail:
             raise RuntimeError("503")
-        return {"orders": self.archived, "cursor": None}
+        return {"orders": self.archived, "cursor": ""}
 
 
 def _order(fill, status, coid="c-1", price="0.88"):
-    return {"order_id": "oid-9", "client_order_id": coid, "status": status,
+    return {"ticker": "KXP-1", "order_id": "oid-9", "client_order_id": coid, "status": status,
             "fill_count_fp": fill, "no_price_dollars": price,
             "taker_fill_cost_dollars": "0.0000", "maker_fill_cost_dollars": "0.0000"}
 
@@ -70,9 +72,9 @@ def test_zero_fill_resting_stays_pending():
     assert is_pending(r) and not r.get("voided") and ch == []
 
 
-def test_absent_after_all_pages_is_voided():
+def test_absent_after_all_pages_stays_pending():
     (r,), ch = _run([_rec()], FakeClient(live=[_order("5.00", "executed", coid="other")]))
-    assert r["voided"] is True and ch[0]["change"] == "voided (absent)"
+    assert is_pending(r) and not r.get("voided") and not ch
 
 
 def test_read_failure_stays_pending():
@@ -104,9 +106,9 @@ def test_resting_partial_stays_pending():
     assert is_pending(r) and r["order_id"] is None and ch == []
 
 
-def test_resting_full_fill_resolves():
+def test_resting_full_fill_waits_for_a_consistent_terminal_reply():
     (r,), _ = _run([_rec()], FakeClient(live=[_order("10.00", "resting")]))
-    assert r["count"] == 10 and not is_pending(r)
+    assert is_pending(r) and r["order_id"] is None
 
 
 def test_canceled_after_partial_resolves_with_partial_count():
@@ -118,6 +120,7 @@ def test_average_fill_price_from_fill_costs():
     o = _order("10.00", "executed", price="0.95")
     o.update(taker_fill_cost_dollars="3.00", maker_fill_cost_dollars="6.00")
     (r,), _ = _run([_rec()], FakeClient(live=[o]))
+    assert r["price_source"] == "fill_cost"
     assert abs(r["price"] - 0.90) < 1e-9  # (3+6)/10, not the 0.95 limit
 
 
@@ -181,6 +184,7 @@ def test_missing_side_price_and_bad_costs_fall_back_to_record_price_exactly():
     o.update(taker_fill_cost_dollars="oops", maker_fill_cost_dollars="1.0")
     (r,), _ = _run([_rec()], FakeClient(live=[o]))
     assert r["price"] == 0.90 and r["order_id"] == "oid-9"
+    assert r["price_source"] == "journal_limit"
 
 
 def test_zero_costs_with_fill_fall_back_to_limit_price_not_zero():
@@ -226,3 +230,43 @@ def test_a_fill_whose_price_is_not_finite_stays_pending():
     order = _order("10.00", "executed", price="inf")
     rec = _rec()
     assert _run([rec], FakeClient(live=[order])) == ([rec], [])
+
+
+@pytest.mark.parametrize("change", [
+    {"ticker": "OTHER"}, {"action": "sell", "side": "no"}, {"outcome_side": "yes"},
+    {"book_side": "bid"}, {"status": "invalid"}, {"fill_count_fp": True},
+    {"fill_count_fp": "11.00"}, {"fill_count_fp": "2.234"}, {"fill_count": 3},
+    {"order_id": " "}, {"remaining_count_fp": "1.00"}, {"error": "bad"},
+])
+def test_malformed_or_unrelated_match_remains_pending(change):
+    rec = _rec()
+    match = {**_order("10.00", "executed"), **change}
+    assert _run([rec], FakeClient(live=[match])) == ([rec], [])
+
+
+def test_duplicate_local_claims_and_duplicate_matches_stay_pending():
+    rec = _rec()
+    order = _order("10.00", "executed")
+    other = dict(order, order_id="second")
+    assert _run([rec], FakeClient(live=[order], archived=[other])) == ([rec], [])
+    assert _run([rec, rec.copy()], FakeClient(live=[order])) == ([rec, rec], [])
+    settled = dict(rec, status="open", order_id="oid-9", client_order_id="another")
+    assert _run([settled, rec], FakeClient(live=[order])) == ([settled, rec], [])
+
+
+def test_missing_response_can_arrive_later_without_rewriting_the_past():
+    rec = _rec()
+    one, changes = _run([rec], FakeClient())
+    assert not changes and one == [rec]
+    found = _order("8.00", "canceled")
+    resolved, changes = _run(one, FakeClient(archived=[found]))
+    assert len(changes) == 1 and resolved[0]["count"] == 8
+    assert resolved[0]["price_source"] == "order_limit"
+    assert _run(resolved, FakeClient(live=[found])) == (resolved, [])
+
+
+def test_an_order_id_shared_by_two_requests_cannot_be_awarded_to_the_first_row():
+    recs = [_rec("c-1"), _rec("c-2")]
+    rows = [_order("5.00", "executed", coid=x) for x in ("c-1", "c-2")]
+    for records in (recs, recs[::-1]):
+        assert _run(records, FakeClient(live=rows)) == (records, [])
