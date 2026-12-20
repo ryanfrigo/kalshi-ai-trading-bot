@@ -626,11 +626,14 @@ async def test_read_only_tools_send_only_gets_and_never_touch_the_order_path(ex,
     assert out["history"]["total_trades"] == 1
     assert db.read_bytes() == before_db
     # Local files those tools write (none is the account, none is an order):
-    # brief/trade's governor check persists its baseline, and scores creates the
+    # The governor persists a baseline and its empty writer lock. Scores creates the
     # category-score tables in ./trading_system.db. settle appends to the
     # settlements log only when there are new settlements (none here).
     changed = {k for k in after if before.get(k) != after[k]}
-    assert changed == {"data/runtime/risk_governor_state.json", "trading_system.db"}, changed
+    baseline = "data/runtime/risk_governor_state.json"
+    assert changed == {baseline, baseline + ".lock", "trading_system.db"}, changed
+    assert after[baseline + ".lock"] == b""
+    assert before.keys() <= after.keys()
 
 
 async def test_learnings_default_dry_writes_no_journal_or_learnings(ex, tmp_path):

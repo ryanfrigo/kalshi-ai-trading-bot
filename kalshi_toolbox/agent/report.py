@@ -39,8 +39,8 @@ def _account_section(equity: Optional[Dict[str, Any]]) -> List[str]:
     # read_errors holds tickers, which this report does not print: use it, never print it.
     errors = equity.get("read_errors") or []
     balance_read = "balance" not in errors
-    # A corrupt state file leaves the governor no baselines to measure from.
-    state_ok = not any(r.startswith("STATE_CORRUPT") for r in gov.get("reasons") or [])
+    # A missing, busy or corrupt file leaves no baseline to measure from.
+    state_ok = not any(r.startswith("STATE_") for r in gov.get("reasons") or [])
     unavailable = "unavailable (read failed)"
     equity_cell = f"${float(equity.get('equity', 0)):,.2f}" if balance_read else unavailable
     cash_cell = f"${float(equity.get('cash', 0)):,.2f}" if balance_read else unavailable
@@ -76,7 +76,9 @@ def _account_section(equity: Optional[Dict[str, Any]]) -> List[str]:
             f"Drawdown since governor re-baseline ({rebase['date']})" if rebase
             else "Drawdown from peak"
         )
-        if balance_read and state_ok:
+        if balance_read and state_ok and all(
+            gov.get(key) is not None for key in ("drawdown_pct", "daily_pnl_cents")
+        ):
             # Without a balance or baselines these would be false.
             lines += [
                 f"| {dd_label} | {gov.get('drawdown_pct', 0)}% |",

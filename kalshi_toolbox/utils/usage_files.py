@@ -1,4 +1,4 @@
-"""Atomic, owner-only files for local cost accounting."""
+"""Atomic, owner-only files for local accounting and risk evidence."""
 
 import os
 import stat
@@ -94,19 +94,26 @@ def _check_locks() -> None:
 
 
 @contextmanager
-def writer_lock(path: Path):
-    """Lock a stable sibling, since the data inode changes on replacement."""
+def writer_lock(path: Path, *, wait: bool = True):
+    """Lock a stable sibling. Yield whether this call created the lock file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     lock = path.with_name(path.name + ".lock")
-    with _open(lock, os.O_CREAT | os.O_RDWR, "r+b") as stream:
+    try:
+        opened = _open(lock, os.O_CREAT | os.O_EXCL | os.O_RDWR, "r+b")
+        created = True
+    except FileExistsError:
+        opened = _open(lock, os.O_RDWR, "r+b")
+        created = False
+    with opened as stream:
         if os.name == "nt":
             import msvcrt
 
-            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
         else:
             import fcntl
 
-            fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+            flags = fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB
+            fcntl.flock(stream.fileno(), flags)
         # A restore can rename the lock file while this process is waiting.
         # Compare the locked descriptor with the path other writers open.
         held = (lock.absolute(), _version(os.fstat(stream.fileno())))
@@ -114,7 +121,7 @@ def writer_lock(path: Path):
         try:
             _check_locks()
             _check_target(path)
-            yield
+            yield created
             _check_locks()
         finally:
             _held.reset(token)  # Closing the descriptor also releases the OS lock.
@@ -130,9 +137,12 @@ def _install(path: Path, tmp: Path, before: tuple | None) -> None:
     sync_directory(path.parent)
 
 
-def replace_bytes_locked(path: Path, data: bytes) -> None:
+_CURRENT = object()
+
+
+def replace_bytes_locked(path: Path, data: bytes, *, expected=_CURRENT) -> None:
     """Install a private record under writer_lock, checking for concurrent edits."""
-    before = record_version(path)
+    before = record_version(path) if expected is _CURRENT else expected
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
         tmp = Path(out.name)
         try:

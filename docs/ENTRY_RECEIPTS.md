@@ -39,6 +39,22 @@ The governor expects percentages greater than zero through 100. In settings, `ma
 
 Run `python -m pytest -q tests/test_risk_governor.py tests/test_risk_gate_wiring.py` for the boundary examples. They use synthetic amounts and temporary state.
 
+### Preserve baselines when restarting
+
+Back up `risk_governor_state.json` and its sibling `risk_governor_state.json.lock` together, with writers stopped. The empty lock file stays after a normal run. The operating system releases the lock when the writer closes it. Keep all callers on the same version and private local filesystem. Writers that ignore this protocol can still interfere.
+
+On first use a valid older state file without a lock is accepted. A **missing state file beside an existing lock** blocks the next update. A failed first save can leave this combination too. Preserve both files, stop writers and independently reconcile the original day opening, rolling peak and current equity before recovering. Never delete a lock to clear a halt. If the whole directory disappears, a local check cannot distinguish that from first use.
+
+The saved object must contain only `date` in YYYY-MM-DD format and integer `sod_equity_cents` and `peak_equity_cents`. A date after the governor's current day, a peak below the opening balance, unknown fields, duplicate keys and amounts stored as text all stop the update. A legacy zero opening can adopt the first usable reading. A normal new UTC day updates the opening and carries the highest observed peak forward.
+
+| Reason | What to inspect |
+| --- | --- |
+| `STATE_CORRUPT` | Missing or malformed prior data, date or machine clock |
+| `STATE_UNAVAILABLE` | Another writer, a link, a changed file, permissions or a failed save |
+| `STATE_CHANGED` | A governor balance request spanned a day or runtime directory change |
+
+Without usable baselines and a positive current reading, `GovernorDecision.to_dict()` returns null for daily P&L, daily loss and drawdown. Check the halt reasons first. An account report omits those rows when the state cannot be verified. These safeguards do not reserve capital, verify the exchange clock or isolate a bot from manual activity. Run `python -m pytest -q tests/test_governor_storage.py` to rehearse the failures on temporary files.
+
 ### What a manual stop covers
 
 The [client](../kalshi_toolbox/clients/kalshi_client.py) checks for `TRADING_HALTED` in the active runtime during the order checks and again after the delay before each submission. A file, even an empty one, stops both buys and sells. An unreadable marker, a dangling link, a changed runtime setting or a replaced runtime directory also blocks the request. Use a short, non-sensitive note. The governor may include it in local errors.

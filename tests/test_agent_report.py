@@ -269,6 +269,13 @@ def test_corrupt_governor_state_publishes_no_drawdown_or_day_pnl():
     assert "Drawdown from peak" not in md and "Day P&L" not in md and "/x/state.json" not in md
 
 
+def test_busy_governor_does_not_turn_equity_into_a_full_day_gain():
+    gov = {"halted": True, "reasons": ["STATE_UNAVAILABLE: busy"], "drawdown_pct": 0, "daily_pnl_cents": 50000}
+    md = _account_md(equity=500.0, cash=500.0, governor=gov)
+    assert "| Governor halted | YES |" in md and "| Equity | $500.00 |" in md
+    assert "Drawdown from peak" not in md and "Day P&L" not in md
+
+
 def test_a_true_zero_balance_still_publishes_its_drawdown():
     gov = {"halted": True, "reasons": ["EQUITY_UNREADABLE: equity 0c is not a usable reading"],
            "drawdown_pct": 100.0, "daily_pnl_cents": -50000}

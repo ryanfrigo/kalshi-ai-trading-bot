@@ -18,14 +18,16 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from fractions import Fraction
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
-from kalshi_toolbox.utils.usage_files import RecordError, open_record, write_stop_marker
+from kalshi_toolbox.utils.strict_json import loads as strict_loads
+from kalshi_toolbox.utils.usage_files import (
+    RecordError, open_record, record_version, replace_bytes_locked, write_stop_marker, writer_lock,
+)
 
 # Anchored to the repo root (kalshi_toolbox/risk/ -> repo), not the cwd: a process started
 # from anywhere must read the same baseline and the same kill switch.
@@ -71,12 +73,22 @@ def manual_halt_present(path: Path | None = None) -> bool:
     return True
 
 
+def _directory_identity(directory: Path) -> tuple[int, int] | None:
+    try:
+        info = directory.stat()
+    except FileNotFoundError:
+        if directory.is_symlink():
+            raise
+        return None
+    return info.st_dev, info.st_ino
+
+
 class OrderStop:
     """Remember an observed stop and the original runtime across awaits."""
 
     def __init__(self) -> None:
         self._path: Path | None = None
-        self._directory: os.stat_result | None = None
+        self._directory: tuple[int, int] | None = None
         self._stopped = False
         self.blocked()
 
@@ -95,15 +107,10 @@ class OrderStop:
         return self._stopped
 
     def _directory_changed(self, directory: Path) -> bool:
-        try:
-            current = directory.stat()
-        except FileNotFoundError:
-            # A first governor check may create the runtime. Once it exists,
-            # losing it or pointing at a dangling link is a stop.
-            return self._directory is not None or directory.is_symlink()
+        current = _directory_identity(directory)
         if self._directory is None:
             self._directory = current
-        return not os.path.samestat(self._directory, current)
+        return self._directory != current
 
 
 def _halt_reason(path: Path) -> str:
@@ -161,15 +168,17 @@ class GovernorDecision:
         return (self.peak_equity_cents - self.current_equity_cents) / self.peak_equity_cents * 100.0
 
     def to_dict(self) -> Dict:
+        # A failed balance read can leave both prior baselines intact.
+        available = min(self.current_equity_cents, self.sod_equity_cents, self.peak_equity_cents) > 0
         return {
             "halted": self.halted,
             "reasons": self.reasons,
             "current_equity_cents": self.current_equity_cents,
             "sod_equity_cents": self.sod_equity_cents,
             "peak_equity_cents": self.peak_equity_cents,
-            "daily_pnl_cents": self.daily_pnl_cents,
-            "daily_loss_pct": round(self.daily_loss_pct, 2),
-            "drawdown_pct": round(self.drawdown_pct, 2),
+            "daily_pnl_cents": self.daily_pnl_cents if available else None,
+            "daily_loss_pct": round(self.daily_loss_pct, 2) if available else None,
+            "drawdown_pct": round(self.drawdown_pct, 2) if available else None,
         }
 
 
@@ -254,19 +263,23 @@ def equity_cents_from_balance(bal: Dict) -> int:
 
 
 def _valid_state(state: object) -> bool:
-    """True only for the shape ``roll_state`` relies on."""
-    if not isinstance(state, dict) or not isinstance(state.get("date"), str):
+    """Accept the original zero baseline, but never round or coerce stored values."""
+    if not isinstance(state, dict) or set(state) != {"date", "sod_equity_cents", "peak_equity_cents"}:
         return False
-    for key in ("sod_equity_cents", "peak_equity_cents"):
-        value = state.get(key)
-        if isinstance(value, bool):
+    try:
+        if date.fromisoformat(state["date"]).isoformat() != state["date"]:
             return False
-        try:
-            if int(value) < 0:
-                return False
-        except (TypeError, ValueError, OverflowError):
-            return False
-    return True
+    except (TypeError, ValueError):
+        return False
+    sod, peak = state["sod_equity_cents"], state["peak_equity_cents"]
+    return _valid_cents(sod) and _valid_cents(peak) and sod <= peak
+
+
+def _encoded_state(state: dict) -> bytes:
+    payload = json.dumps(state, allow_nan=False, indent=2).encode("utf-8")
+    if not _valid_state(state):
+        raise RiskStateCorrupt("Invalid equity state")
+    return payload
 
 
 DEFAULT_MAX_DAILY_LOSS_PCT = 5.0
@@ -317,36 +330,41 @@ class RiskGovernor:
 
     def load_state(self) -> Dict:
         try:
-            raw = self.state_path.read_text()
+            with open_record(self.state_path) as data:
+                raw = data.read(65537)
+            if len(raw) > 65536:
+                raise RiskStateCorrupt("Oversized equity state")
+            state = strict_loads(raw.decode("utf-8"))
         except FileNotFoundError:
-            return {}  # first run: no baseline yet
-        try:
-            state = json.loads(raw)
-        except ValueError as exc:
-            raise RiskStateCorrupt(str(self.state_path)) from exc
+            return {}
+        except (ValueError, RecursionError) as exc:
+            raise RiskStateCorrupt("Invalid equity state") from exc
         if not _valid_state(state):
-            raise RiskStateCorrupt(str(self.state_path))
+            raise RiskStateCorrupt("Invalid equity state")
         return state
 
     def save_state(self, state: Dict) -> None:
-        """Write via temp file + fsync + rename, so a crash never leaves a torn file."""
-        payload = json.dumps(state, indent=2)
-        self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(
-            dir=self.state_path.parent, prefix=f".{self.state_path.name}.", suffix=".tmp"
-        )
-        try:
-            with os.fdopen(fd, "w") as f:
-                f.write(payload)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, self.state_path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except FileNotFoundError:
-                pass
-            raise
+        """Explicit state write. Normal checks use a locked read-modify-write."""
+        payload = _encoded_state(state)
+        with writer_lock(self.state_path, wait=False):
+            replace_bytes_locked(self.state_path, payload)
+
+    def _baseline(self, current: int, today: str) -> Dict:
+        # No exchange calls or awaits under this lock. Another writer means
+        # we cannot establish a current baseline before submitting this order.
+        with writer_lock(self.state_path, wait=False) as first:
+            before = record_version(self.state_path)
+            prev = self.load_state()
+            if not prev and (not first or before is not None):
+                raise RiskStateCorrupt("Missing previous equity state")
+            if prev and prev["date"] > today:
+                raise RiskStateCorrupt("Clock precedes saved state")
+            state = roll_state(prev, current, today)
+            if prev != state:
+                replace_bytes_locked(self.state_path, _encoded_state(state), expected=before)
+            elif record_version(self.state_path) != before:
+                raise RecordError("Equity state changed")
+            return state
 
     # --- manual kill switch -------------------------------------------------
     def is_manually_halted(self) -> bool:
@@ -373,38 +391,38 @@ class RiskGovernor:
 
     # --- the check ----------------------------------------------------------
     async def check(self, current_equity_cents: Optional[int] = None) -> GovernorDecision:
+        today = self._today()
         if current_equity_cents is None:
+            try:
+                directory = _directory_identity(self.state_path.parent)
+            except OSError:
+                return GovernorDecision(True, ["STATE_UNAVAILABLE: verify equity directory"], 0, 0, 0)
             current_equity_cents = await self.current_equity_cents()
+            try:
+                if self._today() != today or _directory_identity(self.state_path.parent) != directory:
+                    return GovernorDecision(True, ["STATE_CHANGED: recheck equity in its original scope"], 0, 0, 0)
+            except OSError:
+                return GovernorDecision(True, ["STATE_UNAVAILABLE: verify equity directory"], 0, 0, 0)
         if not _valid_cents(current_equity_cents):
             current_equity_cents = 0
 
         try:
-            prev = self.load_state()
+            if not current_equity_cents:
+                # A failed balance read must not leave a first-run marker.
+                prev = self.load_state()
+                return GovernorDecision(
+                    halted=True,
+                    reasons=["EQUITY_UNREADABLE: no usable equity reading"],
+                    current_equity_cents=0,
+                    sod_equity_cents=prev.get("sod_equity_cents", 0),
+                    peak_equity_cents=prev.get("peak_equity_cents", 0),
+                )
+            state = self._baseline(current_equity_cents, today)
         except RiskStateCorrupt:
-            # Baselines are unknowable, so treat as halted and leave the file
-            # as-is for the operator. Writing a fresh baseline here would
-            # silently reset peak/day-start and fail open.
-            return GovernorDecision(
-                halted=True,
-                reasons=[f"STATE_CORRUPT: {self.state_path}"],
-                current_equity_cents=current_equity_cents,
-                sod_equity_cents=0,
-                peak_equity_cents=0,
-            )
-
-        if current_equity_cents <= 0:
-            # A zero/negative reading is a failed read, not an equity: never persist
-            # a baseline from it, and refuse to trade on it.
-            return GovernorDecision(
-                halted=True,
-                reasons=[f"EQUITY_UNREADABLE: equity {current_equity_cents}c is not a usable reading"],
-                current_equity_cents=current_equity_cents,
-                sod_equity_cents=int(prev.get("sod_equity_cents", 0)) if prev else 0,
-                peak_equity_cents=int(prev.get("peak_equity_cents", 0)) if prev else 0,
-            )
-
-        state = roll_state(prev, current_equity_cents, self._today())
-        self.save_state(state)
+            return GovernorDecision(True, [f"STATE_CORRUPT: {self.state_path}"], current_equity_cents, 0, 0)
+        except (RecordError, OSError):
+            return GovernorDecision(True, ["STATE_UNAVAILABLE: verify equity records and writers"],
+                                    current_equity_cents, 0, 0)
 
         decision = evaluate_risk(
             current_equity_cents,

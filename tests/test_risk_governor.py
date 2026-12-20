@@ -189,7 +189,7 @@ def test_failed_replace_leaves_previous_state_byte_identical(tmp_path, monkeypat
     monkeypatch.undo()
 
     assert gov.state_path.read_bytes() == before
-    assert [p.name for p in tmp_path.iterdir()] == ["state.json"]  # tmp cleaned up
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["state.json", "state.json.lock"]  # tmp cleaned up
 
 
 def test_unserializable_state_leaves_previous_state_byte_identical(tmp_path):
@@ -201,7 +201,7 @@ def test_unserializable_state_leaves_previous_state_byte_identical(tmp_path):
         gov.save_state({"date": "2026-06-18", "sod_equity_cents": object(), "peak_equity_cents": 1})
 
     assert gov.state_path.read_bytes() == before
-    assert [p.name for p in tmp_path.iterdir()] == ["state.json"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["state.json", "state.json.lock"]
 
 
 # --- schema validation ------------------------------------------------------
@@ -317,6 +317,8 @@ def test_a_partial_balance_never_loosens_the_daily_limit(tmp_path):
     client.bal = {"balance": 10000}
     partial = asyncio.run(gov.check())
     assert partial.halted is True and partial.reasons[0].startswith("EQUITY_UNREADABLE")
+    for key in ("daily_pnl_cents", "daily_loss_pct", "drawdown_pct"):
+        assert partial.to_dict()[key] is None
     assert state.read_text() == before
 
     client.bal = {"balance": 10000, "portfolio_value": 70000}
