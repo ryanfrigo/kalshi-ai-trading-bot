@@ -39,16 +39,9 @@ async def checkup() -> dict[str, Any]:
 
 
 def _run() -> None:
-    # Stdio carries the MCP protocol. The general client can log request
-    # failures and key paths, so discard its structured events in this server.
-    import logging
-    import structlog
+    from kalshi_toolbox.mcp_cli import configure_private_stdio
 
-    def discard(*_args):
-        raise structlog.DropEvent
-
-    structlog.configure(processors=[discard])
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    configure_private_stdio()
     mcp.run()
 
 

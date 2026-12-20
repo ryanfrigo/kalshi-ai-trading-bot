@@ -42,6 +42,19 @@ def dispatch(command: str, start: Callable[[], None] | None = None) -> None:
     start()
 
 
+def configure_private_stdio() -> None:
+    """Keep client events off the protocol stream and request URLs out of stderr."""
+    import logging
+
+    import structlog
+
+    def discard(*_args):
+        raise structlog.DropEvent
+
+    structlog.configure(processors=[discard])
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
 def trading() -> None:
     dispatch(_TRADING)
 
