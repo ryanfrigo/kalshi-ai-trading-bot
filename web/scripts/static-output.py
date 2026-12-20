@@ -80,6 +80,33 @@ def package(source: Path, output: Path) -> int:
     return len(files)
 
 
+def preview_routes(output: Path):
+    """Resolve decoded paths using only the rules in a freshly packaged preview."""
+    root = (output / "static").resolve()
+    routes = json.loads((output / "config.json").read_text())["routes"]
+
+    def resolve(path: str):
+        headers = {}
+        for rule in routes:
+            if rule.get("handle") == "filesystem":
+                name = path.removeprefix("/")
+                if not allowed(name):
+                    continue
+            elif not re.fullmatch(rule["src"], path):
+                continue
+            elif rule.get("continue"):
+                headers.update(rule["headers"])
+                continue
+            else:
+                name = rule["dest"].removeprefix("/")
+            file = (root / name).resolve()
+            if file.is_relative_to(root) and file.is_file():
+                return file, rule.get("status", 200), headers
+        raise ValueError("No fallback route in static preview")
+
+    return resolve
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="a fresh directory, e.g. .vercel/output")

@@ -1715,7 +1715,7 @@ def contribute(page, javascript):
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
-def inspect(browser, width, javascript=True, index=None):
+def inspect(browser, width, javascript=True, index=None, handler=local_response):
     context = browser.new_context(
         viewport={"width": width, "height": 900},
         java_script_enabled=javascript,
@@ -1733,7 +1733,7 @@ def inspect(browser, width, javascript=True, index=None):
 
             context.on("request", audit_request)
         else:
-            context.route("**/*", local_response)
+            context.route("**/*", handler)
 
             def require_local(request):
                 if urlsplit(request.url).scheme in ("http", "https") and not request.url.startswith(ORIGIN + "/"):
@@ -1836,7 +1836,29 @@ def inspect(browser, width, javascript=True, index=None):
 @contextmanager
 def preview(portable):
     if not portable:
-        yield None
+        config = json.loads((BUILD / "required-server-files.json").read_text())["config"]
+        if config.get("output") != "export":
+            yield None, local_response
+            return
+        # An exported app loads .txt assets for client navigation. A server
+        # response here forces a reload and loses in-memory search selections.
+        tools = runpy.run_path(str(ROOT / "scripts/static-output.py"))
+        with TemporaryDirectory(prefix="Static preview ") as temp:
+            output = Path(temp) / "output"
+            tools["package"](ROOT / "out", output)
+            resolve = tools["preview_routes"](output)
+
+            def static_response(route, request):
+                url = urlsplit(request.url)
+                if request.method != "GET" or url.scheme + "://" + url.netloc != ORIGIN:
+                    return route.abort()
+                file, status, headers = resolve(unquote(url.path))
+                mime = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
+                if mime.startswith("text/"):
+                    mime += "; charset=utf-8"
+                route.fulfill(path=file, status=status, headers=headers, content_type=mime)
+
+            yield None, static_response
         return
     # Only open the archive that has just been built by this checkout.
     packer = runpy.run_path(str(ROOT / "scripts/pack-offline.py"))
@@ -1844,7 +1866,7 @@ def preview(portable):
     with TemporaryDirectory(prefix="Fictional kit # ") as temp:
         with ZipFile(io.BytesIO(data)) as archive:
             archive.extractall(temp)
-        yield Path(temp).resolve() / "KalshiBot/index.html"
+        yield Path(temp).resolve() / "KalshiBot/index.html", None
 
 
 def main():
@@ -1863,12 +1885,12 @@ def main():
     if not args.portable and not (APP / "index.html").is_file():
         parser.error("First run npm run build -- --webpack with checkout disabled")
     engines = ["chromium", "webkit", "firefox"] if args.all else ["chromium"]
-    with preview(args.portable) as index, sync_playwright() as api:
+    with preview(args.portable) as (index, handler), sync_playwright() as api:
         for name in engines:
             browser = getattr(api, name).launch()
             try:
                 for width, js in [(1366, True), (390, True), (320, True), (320, False)]:
-                    inspect(browser, width, js, index)
+                    inspect(browser, width, js, index, handler)
                     print(f"{name} | {width}px | JS {js} | passed", flush=True)
             finally:
                 browser.close()

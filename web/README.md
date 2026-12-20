@@ -37,6 +37,6 @@ With Playwright for Python and the browser binaries installed, `python3 -IB scri
 
 ## Static site
 
-Use a clean checkout with no environment files. Build the static edition with `STATIC_EXPORT=1 npm run build -- --webpack` and run `python3 -ISB scripts/static-output.py build/static-output` with a fresh target. This creates a Vercel Build Output directory containing only public static assets and routing metadata. Nothing is deployed by either command.
+Use a clean checkout with no environment files. Build the static edition with `STATIC_EXPORT=1 npm run build -- --webpack`. Run `python3 -IB scripts/check-site.py --all` again to test navigation, downloads and search against a freshly packaged copy of `out/`. The checker detects the build format automatically. To prepare a release, run `python3 -ISB scripts/static-output.py build/static-output` with a fresh target. This creates a Vercel Build Output directory containing only public static assets and routing metadata. Nothing is deployed by either command.
 
 Keep updates reproducible with generated examples. Do not add API credentials, broker records, model traces or real trading data to this directory. Publish examples only after reviewing the generated files as well as their source.

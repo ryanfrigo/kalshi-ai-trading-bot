@@ -60,3 +60,34 @@ def test_invalid_exports_are_refused_before_writing(tmp_path, case):
     }
     assert expected[case] in str(error.value)
     assert not output.exists()
+
+
+def test_preview_resolves_the_public_package_and_static_navigation(tmp_path):
+    tools = _release()
+    source = tmp_path / "out"
+    packaged = tmp_path / "release"
+    for name in (
+        tools["ASSETS"] | {p + ".html" for p in tools["HTML"]}
+        | {(p or "index") + ".txt" for p in tools["ROUTES"]}
+        | {"_next/static/chunks/test.js", "reference/checkup/__next._tree.txt"}
+    ):
+        file = source / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(name)
+    tools["package"](source, packaged)
+    resolve = tools["preview_routes"](packaged)
+    for path, expected in {
+        "/": "index.html",
+        "/reference/checkup": "reference/checkup.html",
+        "/reference/checkup/": "reference/checkup.html",
+        "/reference/checkup.txt": "reference/checkup.txt",
+        "/reference/checkup/__next._tree.txt": "reference/checkup/__next._tree.txt",
+        "/_next/static/chunks/test.js": "_next/static/chunks/test.js",
+        "/tools/bot-starter": "tools/bot-starter.html",
+    }.items():
+        file, status, headers = resolve(path)
+        assert file.read_text() == expected
+        assert status == 200 and headers["X-Frame-Options"] == "DENY"
+    for path in ("/missing", "/../config.json", "//etc/passwd", "/..\\config.json", "/.env", "/\x00"):
+        file, status, _ = resolve(path)
+        assert file.read_text() == "404.html" and status == 404
