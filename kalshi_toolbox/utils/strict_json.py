@@ -4,6 +4,18 @@ import math
 from decimal import Decimal, DecimalException
 
 
+def successful_reply(response: dict, *, expected_status: int) -> bool:
+    """Check optional adapter metadata against this operation's HTTP contract."""
+    status = response.get("status_code", expected_status)
+    return (
+        "error" not in response
+        and type(status) is int
+        and status == expected_status
+        and response.get("empty_body", False) is False
+        and response.get("success", True) is True
+    )
+
+
 def unique_fields(pairs):
     values = {}
     for key, value in pairs:

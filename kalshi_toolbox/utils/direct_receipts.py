@@ -17,6 +17,7 @@ from kalshi_toolbox.utils.order_evidence import (
     requested_direction,
 )
 from kalshi_toolbox.utils.order_values import reported_contracts
+from kalshi_toolbox.utils.strict_json import successful_reply
 
 
 @dataclass(frozen=True)
@@ -35,7 +36,7 @@ def reported_count(row: dict, name: str) -> Decimal | None:
 
 def _terms(row: dict, sent: dict, oid: str, count: Decimal, price: Decimal) -> None:
     require_primary(row)
-    if row.get("error") is not None or "recovered_by_client_order_id" in row:
+    if not successful_reply(row, expected_status=201) or "recovered_by_client_order_id" in row:
         raise ValueError("expected a direct response")
     if "reduce_only_ioc" in row and (
         row["reduce_only_ioc"] is not True or sent.get("reduce_only") is not True

@@ -447,7 +447,12 @@ class KalshiClient(TradingLoggerMixin):
                 )
                 
                 response.raise_for_status()
+                if "content-range" in response.headers:
+                    raise ValueError("Incomplete response")
                 if order_create:
+                    # A plausible ID in any other response still needs read-only recovery.
+                    if response.status_code != 201:
+                        raise ValueError("Unconfirmed order creation")
                     data = exchange_object(response.content)
                     verify_acknowledgement(data, json_data)
                     return data

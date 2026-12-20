@@ -4,6 +4,7 @@ from contextlib import aclosing
 from typing import Any, AsyncGenerator, Callable
 
 from kalshi_toolbox.utils.account_scope import require_primary
+from kalshi_toolbox.utils.strict_json import successful_reply
 
 PAGE_LIMIT = 200
 MAX_PAGES = 50
@@ -26,14 +27,7 @@ def successful_read(response: dict) -> bool:
     Adapters may include response metadata alongside the data. If supplied,
     require the same successful read as the HTTP client, without coercion.
     """
-    status = response.get("status_code", 200)
-    return (
-        "error" not in response
-        and type(status) is int
-        and status == 200
-        and response.get("empty_body", False) is False
-        and response.get("success", True) is True
-    )
+    return successful_reply(response, expected_status=200)
 
 
 def evidence_cursor(response: dict) -> str:
