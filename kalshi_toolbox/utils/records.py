@@ -6,6 +6,7 @@ import stat
 import tempfile
 from collections.abc import Callable
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from kalshi_toolbox.utils.strict_json import loads
@@ -157,6 +158,18 @@ def read_records(path: Path, *, strict: bool = True, exact_numbers: bool = True)
     return records
 
 
+# One lock may protect a journal and its index. Some reviews also hold
+# multiple locks at once. Track each open lock in this execution context
+# so the low-level write can check the same files the caller acquired.
+_held: ContextVar[tuple[tuple[Path, tuple], ...]] = ContextVar("record_locks", default=())
+
+
+def _check_locks() -> None:
+    for lock, version in _held.get():
+        if record_version(lock) != version:
+            raise RecordError("Writer lock changed. Preserve the files and check for prior writes.")
+
+
 @contextmanager
 def writer_lock(path: Path):
     """Lock a stable sibling, since the data inode changes on replacement."""
@@ -171,18 +184,29 @@ def writer_lock(path: Path):
             import fcntl
 
             fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
-        _check_target(path)
-        yield  # Closing the descriptor releases the lock, including on errors.
+        # A restore can rename the lock file while this process is waiting.
+        # Compare the locked descriptor with the path other writers open.
+        held = (lock.absolute(), _version(os.fstat(stream.fileno())))
+        token = _held.set((*_held.get(), held))
+        try:
+            _check_locks()
+            _check_target(path)
+            yield
+            _check_locks()
+        finally:
+            _held.reset(token)  # Closing the descriptor also releases the OS lock.
 
 
 def append_locked(path: Path, rows: list[dict]) -> None:
     """Append under writer_lock. Never fuse a new decision to a partial last line."""
     block = "".join(json.dumps(row, allow_nan=False) + "\n" for row in rows).encode()
+    _check_locks()
     with _open(path, os.O_CREAT | os.O_RDWR | os.O_APPEND, "a+b") as stream:
         if stream.seek(0, os.SEEK_END):
             stream.seek(-1, os.SEEK_END)
             if stream.read(1) != b"\n":
                 block = b"\n" + block
+        _check_locks()
         stream.write(block)
         stream.flush()
         os.fsync(stream.fileno())
@@ -194,6 +218,7 @@ def _install(path: Path, tmp: Path, before: tuple | None) -> None:
     # replacement was being serialized. This check cannot replace the lock.
     if record_version(path) != before:
         raise RecordError("Records changed during reconciliation. Rerun the review.")
+    _check_locks()
     tmp.replace(path)
     sync_directory(path.parent)
 
