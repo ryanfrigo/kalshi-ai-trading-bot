@@ -897,6 +897,7 @@ async def test_close_confirm_sells_the_held_side_at_the_bid(ex):
     # sell NO at the 50c NO bid = bid the YES leg at 50c
     assert (p["side"], p["price"], p["count"]) == ("bid", "0.5000", "6.00")
     assert not ex.resting and p["reduce_only"] is True and p["time_in_force"] == "immediate_or_cancel"
+    assert "guarded_exit" not in p and "guarded_exit" not in _journal_lines()[0]
     assert out["execution_status"] == "unfilled" and out["fill_count"] == 0
     assert len(_journal_lines()) == 1
     assert json.loads(_journal_lines()[0])["submission_route"] == "mcp"
@@ -989,6 +990,86 @@ async def test_close_detects_a_portfolio_change_after_journaling(ex, event):
     saved = json.loads(_journal_lines()[0])
     assert saved["reduce_only_ioc"] is True and saved["status"] == "rejected"
     assert saved.get("order_id") is None
+
+
+@pytest.mark.parametrize("change", [
+    "growth", "smaller", "new bid", "new ask", "replacement", "removed", "price", "basis", "offset"
+])
+@pytest.mark.parametrize("halt", [False, True])
+async def test_partial_close_detects_changed_inventory_even_with_room(ex, monkeypatch, change, halt):
+    if halt:
+        _governor_state(sod_cents=100_000, peak_cents=200_000)
+    ex.positions["T-A"] = "10.00"
+    before = dict(_resting_entry(), book_side="ask")
+    ex.resting.append(before)
+    original, positions = KalshiClient.place_order, KalshiClient.get_positions
+
+    async def evidence(self, **kwargs):
+        page = await positions(self, **kwargs)
+        changed = change == "basis" and _IN_PLACE_ORDER.get()
+        page["market_positions"][0]["market_exposure_dollars"] = "4.01" if changed else "4.00"
+        return page
+
+    async def changed(client, **kw):
+        assert json.loads(_journal_lines()[0])["status"] == "pending"
+        if change == "growth":
+            ex.positions["T-A"] = "10.01"
+        elif change == "smaller":
+            ex.positions["T-A"] = "9.99"
+        elif change in ("new bid", "new ask"):
+            ex.resting.append(dict(_resting_entry("new"), book_side=change.split()[1]))
+        elif change == "replacement":
+            before["order_id"] = "replacement"
+        elif change == "removed":
+            ex.resting.clear()
+        elif change == "price":
+            before["yes_price_dollars"] = "0.4201"
+        elif change == "offset":
+            ex.positions["T-A"] = "11.00"
+            before["remaining_count_fp"] = "3.00"
+        return await original(client, **kw)
+
+    monkeypatch.setattr(KalshiClient, "get_positions", evidence)
+    with patch.object(KalshiClient, "place_order", changed), pytest.raises(
+        KalshiAPIError, match="^RISK_HALT$" if halt else "^EXIT_QUANTITY_CHANGED$"
+    ):
+        await server.close(ticker="T-A", count=1, confirm=True)
+    assert ex.gets_only() and json.loads(_journal_lines()[0])["status"] == "rejected"
+    assert not any("historical" in path for _, path, _ in ex.log)
+
+
+@pytest.mark.parametrize("position", ["10.00", "-10.00"])
+async def test_close_review_is_independent_of_response_order_and_stays_private(ex, position):
+    ex.positions["T-A"] = position
+    ex.resting.extend([_resting_entry("BID-EXAMPLE"), dict(_resting_entry("ASK-EXAMPLE"), book_side="ask")])
+    original = KalshiClient.place_order
+
+    async def reorder(client, **kw):
+        ex.resting.reverse()
+        for i, row in enumerate(ex.resting):
+            ex.resting[i] = dict(reversed(list(row.items())))
+        return await original(client, **kw)
+
+    with patch.object(KalshiClient, "place_order", reorder):
+        result = await server.close(ticker="T-A", confirm=True)
+    assert result["ok"] and result["count"] == 8 and len(ex.posts) == 1
+    exposed = json.dumps([ex.posts, result, _journal_lines()])
+    assert not any(word in exposed for word in ("guarded_exit", "orders_key", "BID-EXAMPLE", "ASK-EXAMPLE"))
+
+
+async def test_close_requires_a_stable_position_while_calculating_availability(ex, monkeypatch):
+    ex.positions["T-A"] = "10.00"
+    positions = KalshiClient.get_positions
+
+    async def changed(self, **kwargs):
+        page = await positions(self, **kwargs)
+        ex.positions["T-A"] = "11.00"
+        return page
+
+    monkeypatch.setattr(KalshiClient, "get_positions", changed)
+    result = await server.close(ticker="T-A", count=1, confirm=True)
+    assert not result["ok"] and result["reason"] == "sellable_unreadable"
+    assert ex.gets_only() and not _journal_lines()
 
 
 async def test_close_sells_only_the_part_not_already_resting(ex):

@@ -24,6 +24,7 @@ from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.config.trading_mode import run_blocks_write, stop_current_run
 from kalshi_toolbox.risk.risk_governor import DispatchState
 from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin
+from kalshi_toolbox.utils.exposure import SaleReview
 from kalshi_toolbox.utils.market_quote import MarketQuote
 from kalshi_toolbox.utils.direct_receipts import verify_acknowledgement
 from kalshi_toolbox.utils.order_evidence import (
@@ -711,6 +712,7 @@ class KalshiClient(TradingLoggerMixin):
         guarded_intent: Optional[Callable[[], bool]] = None,
         guarded_runtime: Optional[tuple[Path, Path]] = None,
         guarded_entry: Optional[Callable[[int], Awaitable[bool]]] = None,
+        guarded_exit: Optional[SaleReview] = None,
     ) -> Dict[str, Any]:
         """
         Place a trading order.
@@ -736,6 +738,7 @@ class KalshiClient(TradingLoggerMixin):
             guarded_intent: Local reservation check after signing. Never serialized.
             guarded_runtime: State and stop locations from before the first account read.
             guarded_entry: Recheck the account evidence used to size a guarded buy.
+            guarded_exit: Require the inventory reviewed for an explicit close.
         
         Returns:
             Order response
@@ -755,6 +758,8 @@ class KalshiClient(TradingLoggerMixin):
             yes_price, no_price, expiration_ts, reduce_only=reduce_only,
         )
         requested_reduction = reduce_only
+        if guarded_exit is not None and (not requested_reduction or type(guarded_exit) is not SaleReview):
+            raise KalshiOrderBlocked("EXIT_QUANTITY_CHANGED")
         if requested_reduction and Decimal(payload["count"]) != Decimal(str(count)):
             raise KalshiOrderBlocked("Unsupported reduction precision")
         # --- risk governor gate ---
@@ -819,7 +824,11 @@ class KalshiClient(TradingLoggerMixin):
 
                 # The limit-halt exception and explicit closes need the same
                 # inventory evidence. Keep any halt until all pages agree.
-                available = await available_to_sell(self, ticker, side)
+                if guarded_exit is not None:
+                    sale = await available_to_sell(self, ticker, side, with_evidence=True)
+                    available = sale.available if sale == guarded_exit else None
+                else:
+                    available = await available_to_sell(self, ticker, side)
                 if DispatchState.locations() != locations:
                     raise ValueError("Runtime changed during exit review")
                 if self._within_held(count, available):
@@ -834,6 +843,8 @@ class KalshiClient(TradingLoggerMixin):
             except Exception:
                 pass
         if gate_error:
+            if guarded_exit is not None:
+                stop_current_run()
             raise KalshiOrderBlocked(gate_error)
         if guarded_entry is not None:
             try:

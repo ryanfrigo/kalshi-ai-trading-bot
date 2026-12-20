@@ -1,5 +1,8 @@
 """Consistent market, quantity and commitment checks for portfolio reads."""
 
+import hashlib
+import json
+from dataclasses import dataclass
 from decimal import Decimal
 
 from kalshi_toolbox.utils.balances import fixed_amount, fixed_count, money_math
@@ -110,21 +113,49 @@ def resting_cost(row: dict) -> tuple[Decimal, Decimal]:
     return size, context.multiply(size, limit if limit is not None else Decimal(1))
 
 
-async def available_to_sell(client, ticker: str, side: str) -> Decimal:
+def evidence_key(rows: object) -> bytes:
+    """Compare typed exchange fields in memory without retaining raw rows."""
+    data = json.dumps(rows, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    return hashlib.sha256(data.encode("ascii")).digest()
+
+
+@dataclass(frozen=True, repr=False)
+class SaleReview:
+    ticker: str
+    side: str
+    available: Decimal
+    position_key: bytes
+    orders_key: bytes
+
+
+async def available_to_sell(
+    client, ticker: str, side: str, *, with_evidence: bool = False
+) -> Decimal | SaleReview:
     """Held contracts less every open order that could consume the same side.
 
     A buy on the opposite leg and a sale of the held leg are equivalent.
     This snapshot cannot determine who owns the position or reserve a lot.
     """
     against = {"yes": "no", "no": "yes"}[side.lower()]
-    held = await client._held_on_side(ticker, side)
+    if with_evidence:
+        positions = await fetch_all_pages(
+            client.get_positions, "market_positions", page_size=None, ticker=ticker
+        )
+        position = position_for(positions, ticker)
+        signed = position_size(position, ticker) if position is not None else Decimal(0)
+        if position is not None:
+            holding_cost(position, ticker)  # Matching snapshots can still contain conflicting units.
+        held = max(signed if side.lower() == "yes" else signed.copy_negate(), Decimal(0))
+        position_key = evidence_key(position)
+    else:
+        held = await client._held_on_side(ticker, side)
     if type(held) not in (int, float, Decimal):
         raise ValueError("Unverified holding")
     net = fixed_count(str(held))
     rows = await fetch_all_pages(
         client.get_orders, "orders", page_size=None, ticker=ticker, status="resting"
     )
-    seen = set()
+    seen = {}
     context = money_math()
     for row in rows:
         if not matches_market(row, ticker):
@@ -132,8 +163,10 @@ async def available_to_sell(client, ticker: str, side: str) -> Decimal:
         oid = identifier(row.get("order_id"))
         if oid in seen:
             raise ValueError("Repeated resting order")
-        seen.add(oid)
+        seen[oid] = row
         size, _ = resting_cost(row)
         if direction(row) == against:
             net = context.subtract(net, size)
+    if with_evidence:
+        return SaleReview(ticker, side.lower(), net, position_key, evidence_key(seen))
     return net

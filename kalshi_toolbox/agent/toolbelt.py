@@ -12,7 +12,6 @@ from __future__ import annotations
 import logging
 import math
 import asyncio
-import json
 import re
 import uuid
 from contextlib import aclosing
@@ -36,7 +35,8 @@ from kalshi_toolbox.utils.balances import (
 from kalshi_toolbox.utils.fees import affordable_contracts
 from kalshi_toolbox.utils.market_quote import MarketQuote, fetch_active_quote
 from kalshi_toolbox.utils.exposure import (
-    available_to_sell, holding_cost, matches_market, position_for, resting_cost, resting_terms,
+    SaleReview, available_to_sell, evidence_key, holding_cost, matches_market, position_for,
+    resting_cost, resting_terms,
 )
 from kalshi_toolbox.utils.order_evidence import direction, identifier, position_size
 from kalshi_toolbox.utils.records import RecordError
@@ -123,7 +123,7 @@ def _acknowledged_order(resp: dict, request: dict) -> tuple[str, int | float | N
 
 async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
                             decision: dict, result: dict, *, quote: MarketQuote | None,
-                            policy_check=None, entry_check=None) -> dict:
+                            policy_check=None, entry_check=None, exit_review: SaleReview | None = None) -> dict:
     """Persist intent before one dispatch. Cancellation deliberately leaves it pending."""
     if quote is not None and run_blocks_write():
         return {"ok": False, "reason": "run_stopped", "journaled": False}
@@ -165,6 +165,8 @@ async def _submit_journaled(client, journal: SubmissionJournal, request: dict,
             opts["guarded_runtime"] = journal.runtime
             if entry_check is not None:
                 opts["guarded_entry"] = entry_check
+            if exit_review is not None:
+                opts["guarded_exit"] = exit_review
         response = await client.place_order(**request, **opts)
     except asyncio.CancelledError:
         stop_current_run()
@@ -221,7 +223,7 @@ async def _committed_cents(kalshi_client, ticker: str, price_cents: int) -> int:
 
 
 async def _entry_commitments(kalshi_client, ticker: str, price_cents: int, *,
-                             snapshot: bool) -> tuple[int, str | None]:
+                             snapshot: bool) -> tuple[int, bytes | None]:
     """A cheaper new order must never discount existing commitments.
 
     Use the larger of the proposed price and the actual basis or resting
@@ -254,7 +256,7 @@ async def _entry_commitments(kalshi_client, ticker: str, price_cents: int, *,
     # A cost alone can hide a position flip, a replacement or a changed
     # limit. Compare complete rows independent of page order. Keep private
     # account evidence in memory only, outside the journal and order body.
-    evidence = json.dumps([position, orders], sort_keys=True, allow_nan=False) if snapshot else None
+    evidence = evidence_key([position, orders]) if snapshot else None
     return math.ceil(total), evidence
 
 
@@ -641,7 +643,11 @@ async def close_position(
         return {"ok": False, "reason": "fractional holding only", "ticker": ticker}
 
     try:
-        sellable = await available_to_sell(kalshi_client, ticker, side)
+        initial = evidence_key(mine)
+        sale = await available_to_sell(kalshi_client, ticker, side, with_evidence=True)
+        if sale.position_key != initial:
+            raise ValueError("Position changed during review")
+        sellable = sale.available
     except Exception:
         return {"ok": False, "reason": "sellable_unreadable", "ticker": ticker, "side": side}
     n = min(n, math.floor(sellable))
@@ -676,4 +682,6 @@ async def close_position(
         ticker=ticker, side=side, count=n, price=price_cents / 100.0, action="sell",
         rationale=rationale, submission_route=submission_route,
     )
-    return await _submit_journaled(kalshi_client, journal, kwargs, record, result, quote=quote)
+    return await _submit_journaled(
+        kalshi_client, journal, kwargs, record, result, quote=quote, exit_review=sale
+    )

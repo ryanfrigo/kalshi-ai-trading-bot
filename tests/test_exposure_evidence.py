@@ -76,6 +76,21 @@ async def test_conflicting_or_malformed_position_never_means_flat(bad):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [
+    {"market_exposure_dollars": "-1"},
+    {"market_exposure_dollars": "1.00", "market_exposure": 2},
+    {"market_exposure": False},
+    {"market_exposure_dollars": "10.0001"},
+])
+async def test_identical_invalid_basis_does_not_verify_a_close(bad):
+    c = reads(positions=[{"ticker": "M", "position_fp": "10.00", **bad}])
+    result = await close_position(c, "M", dry=True)
+    assert result["reason"] == "sellable_unreadable"
+    c.get_market.assert_not_awaited()
+    c.place_order.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_duplicates_do_not_create_certainty_about_a_flat_position():
     c = reads(positions=[{"ticker": "M", "position_fp": "0.00"}] * 2)
     with pytest.raises(ValueError):
