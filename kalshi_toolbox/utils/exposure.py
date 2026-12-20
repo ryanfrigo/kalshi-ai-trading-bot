@@ -22,6 +22,14 @@ from kalshi_toolbox.utils.order_values import (
 from kalshi_toolbox.utils.pagination import MAX_PAGES, fetch_all_pages, iter_pages, successful_read
 
 
+def check_market_spelling(spellings: dict[str, str], value: object) -> str:
+    """Detect aliases across pages and endpoints. Keep the original for every lookup."""
+    ticker = identifier(value)
+    if spellings.setdefault(ticker.upper(), ticker) != ticker:
+        raise ValueError("Inconsistent market spelling")
+    return ticker
+
+
 def matches_market(row: dict, ticker: str) -> bool:
     """Reject unidentified and contradictory rows before filtering by market."""
     if not isinstance(row, dict):
@@ -30,6 +38,8 @@ def matches_market(row: dict, ticker: str) -> bool:
     if row.get("market_ticker", market) != market:
         raise ValueError("conflicting portfolio market")
     if market != identifier(ticker):
+        if market.upper() == ticker.upper():
+            raise ValueError("Inconsistent market spelling")
         return False
     require_primary(row)
     return True
@@ -105,13 +115,15 @@ def _remember(rows: dict[str, str], row: dict, field: str) -> None:
         raise ValueError("Invalid portfolio record")
     require_primary(row)
     key = identifier(row.get(field))
+    if field == "event_ticker":
+        key = key.upper()
     if key in rows:
         raise ValueError("Repeated portfolio record")
     rows[key] = evidence_key(row).hex()
 
 
 async def review_positions(
-    client, ticker: str, *, max_pages: int = MAX_PAGES
+    client, ticker: str, *, max_pages: int = MAX_PAGES, spellings: dict[str, str] | None = None
 ) -> tuple[dict | None, bytes]:
     """Return one holding and an in-memory comparison of all supplied positions.
 
@@ -119,6 +131,8 @@ async def review_positions(
     market's parent from its name. Legacy readers may omit event summaries.
     https://docs.kalshi.com/api-reference/portfolio/get-positions
     """
+    if spellings is None:
+        spellings = {}
     markets: dict[str, str] = {}
     events: dict[str, str] = {}
     coverage: set[bool] = set()
@@ -144,19 +158,21 @@ async def review_positions(
         async for page in stream:
             for row in page:
                 _remember(markets, row, "ticker")
-                market = row["ticker"]
+                market = check_market_spelling(spellings, row["ticker"])
                 if "position_fp" not in row:
                     raise ValueError("Missing fixed-point position")
                 holding_cost(row, market)
-                if market == ticker:
+                if matches_market(row, ticker):
                     selected = deepcopy(row)
     return selected, evidence_key([markets, events if True in coverage else None])
 
 
 async def review_resting(
-    client, ticker: str, *, max_pages: int = MAX_PAGES
+    client, ticker: str, *, max_pages: int = MAX_PAGES, spellings: dict[str, str] | None = None
 ) -> tuple[list[dict], bytes]:
     """Return the selected orders while comparing every visible working order."""
+    if spellings is None:
+        spellings = {}
     seen, requests, selected = {}, set(), []
     stream = iter_pages(
         client.get_orders,
@@ -170,6 +186,7 @@ async def review_resting(
         async for page in stream:
             for row in page:
                 _remember(seen, row, "order_id")
+                check_market_spelling(spellings, row.get("ticker"))
                 if row.get("client_order_id") not in (None, ""):
                     request = identifier(row["client_order_id"])
                     if request in requests:
@@ -207,7 +224,8 @@ async def available_to_sell(
     """
     against = {"yes": "no", "no": "yes"}[side.lower()]
     if with_evidence:
-        position, position_key = await review_positions(client, ticker)
+        spellings: dict[str, str] = {}
+        position, position_key = await review_positions(client, ticker, spellings=spellings)
         signed = position_size(position, ticker) if position is not None else Decimal(0)
         held = max(signed if side.lower() == "yes" else signed.copy_negate(), Decimal(0))
     else:
@@ -216,7 +234,7 @@ async def available_to_sell(
         raise ValueError("Unverified holding")
     net = fixed_count(str(held))
     if with_evidence:
-        rows, orders_key = await review_resting(client, ticker)
+        rows, orders_key = await review_resting(client, ticker, spellings=spellings)
     else:
         rows = await fetch_all_pages(
             client.get_orders, "orders", page_size=None, ticker=ticker, status="resting"

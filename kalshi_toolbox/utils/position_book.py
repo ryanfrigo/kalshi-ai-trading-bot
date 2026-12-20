@@ -36,9 +36,10 @@ def unique_ticker(row: dict, field: str, seen: set[str]) -> str:
     if not isinstance(row, dict):
         raise ValueError("Invalid position")
     ticker = checked_ticker(row.get(field))
-    if ticker in seen:
+    key = ticker.upper()
+    if key in seen:
         raise ValueError("Repeated position")
-    seen.add(ticker)
+    seen.add(key)
     return ticker
 
 

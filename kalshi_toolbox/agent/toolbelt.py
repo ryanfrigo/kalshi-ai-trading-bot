@@ -52,7 +52,8 @@ def _normalize_ticker(ticker) -> Optional[str]:
     """``ticker`` stripped and upper-cased if it is then a plain Kalshi ticker, else
     None. It is spliced into request paths, so URL syntax (/ ? # %) must never
     get through."""
-    if not isinstance(ticker, str):
+    # Some Unicode letters expand to an unrelated ASCII symbol when uppercased.
+    if not isinstance(ticker, str) or not ticker.isascii():
         return None
     t = ticker.strip().upper()
     return t if _TICKER_RE.fullmatch(t) else None
@@ -236,11 +237,12 @@ async def _entry_commitments(kalshi_client, ticker: str, price_cents: int, *,
     if snapshot:
         # Size this market only. A change anywhere else can still invalidate
         # the decision, even when cash and the account mark stay constant.
+        spellings: dict[str, str] = {}
         position, holdings = await review_positions(
-            kalshi_client, ticker, max_pages=_EXPOSURE_MAX_PAGES
+            kalshi_client, ticker, max_pages=_EXPOSURE_MAX_PAGES, spellings=spellings
         )
         resting, working = await review_resting(
-            kalshi_client, ticker, max_pages=_EXPOSURE_MAX_PAGES
+            kalshi_client, ticker, max_pages=_EXPOSURE_MAX_PAGES, spellings=spellings
         )
         evidence = (holdings, working)
     else:
