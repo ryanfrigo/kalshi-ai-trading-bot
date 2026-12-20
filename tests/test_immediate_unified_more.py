@@ -181,11 +181,11 @@ def test_allocation_refuses_a_market_that_is_not_open(db, status):
 @pytest.mark.parametrize("status", ["active", "open"])
 def test_allocation_trades_an_open_market(db, status, monkeypatch):
     enable_fixture_mode(monkeypatch)
-    with Captured() as cap:
-        result = allocate(db, FakeKalshi(v2_market(0.40, 0.41, 0.59, 0.60, status=status)), make_opp(0.40, 0.60))
+    client = FakeKalshi(v2_market(0.40, 0.41, 0.59, 0.60, status=status))
+    result = allocate(db, client, make_opp(0.40, 0.60))
     assert result["successful_executions"] == 1
     assert result["total_capital_used"] == pytest.approx(24 * 0.41)
-    assert cap.position.quantity == 24
+    assert client.orders[0]["count"] == 24
 
 
 # ------------------------------------------------- allocation path: the rest
@@ -508,7 +508,7 @@ def test_discovery_runs_the_immediate_check_only_with_a_db():
         discover([mkt()], kalshi)
         assert check.await_count == 0
         opps, _ = discover([mkt()], kalshi, db_manager="the-db", capital=123)
-    check.assert_awaited_once_with(opps[0], "the-db", kalshi, 123)
+    check.assert_awaited_once_with(opps[0], "the-db", kalshi, 123, entries=None)
 
 
 # ------------------------------------------------------ unified: initialize
@@ -569,7 +569,7 @@ class Cycle:
                 action_type=emergency, reason="low", positions_to_close=1)),
         )
         self.system = make_system(db, FakeKalshi(None))
-        self.mm = AsyncMock(return_value={"orders_placed": 2, "total_exposure": 40.0, "expected_profit": 1.0})
+        self.mm = AsyncMock(return_value={"quotes_previewed": 2, "preview_notional": 40.0})
         self.directional = AsyncMock(return_value=empty_allocation())
         self.system._execute_market_making_strategy = self.mm
         self.system._execute_directional_trading_strategy = self.directional
@@ -586,7 +586,9 @@ def test_cycle_runs_both_strategies_and_compiles(db):
     c = Cycle(db)
     results = c.run()
     assert c.mm.await_count == 1 and c.directional.await_count == 1
-    assert results.market_making_orders == 2 and results.total_positions == 1
+    assert results.market_making_previews == 2 and results.market_making_preview_notional == 40.0
+    assert results.market_making_orders == results.total_positions == results.total_capital_used == 0
+    assert results.portfolio_expected_return is results.expected_annual_return is None
     assert c.limits.enforce_position_limits.await_count == 0
 
 
@@ -661,7 +663,9 @@ def directional_system(db, allocation=None):
         return allocation
 
     s.portfolio_optimizer.optimize_portfolio = optimize
-    s._execute_portfolio_allocations = AsyncMock(return_value={"positions_created": 1, "paper_previews": 0})
+    s._execute_portfolio_allocations = AsyncMock(return_value={
+        "positions_created": 1, "paper_previews": 0, "total_capital_used": 1.23,
+    })
     return s, seen
 
 
@@ -681,6 +685,36 @@ def test_directional_optimizes_on_its_own_capital_and_restores_the_optimizer(db)
     s._execute_portfolio_allocations.assert_awaited_once_with(allocation, ["opp"])
 
 
+def test_optimizer_failure_restores_the_original_budget(db):
+    s, _ = directional_system(db)
+    s.portfolio_optimizer.optimize_portfolio = AsyncMock(side_effect=RuntimeError("failed"))
+    with patch(f"{UTS}.create_market_opportunities_from_markets", AsyncMock(return_value=["opp"])):
+        assert run(s._execute_directional_trading_strategy(["m"])) == "EMPTY"
+    assert s.portfolio_optimizer.total_capital == 999.0
+    s._execute_portfolio_allocations.assert_not_awaited()
+
+
+def test_cycle_counts_both_entry_paths_once_and_resets_on_the_next_run(db):
+    c = Cycle(db)
+    s, _ = directional_system(db, alloc())
+    s.portfolio_optimizer._empty_allocation.return_value = empty_allocation()
+    c.system._execute_directional_trading_strategy = s._execute_directional_trading_strategy
+
+    async def discover(*args, entries):
+        entries.fills += 1
+        entries.gross += 0.47
+        return ["opp"]
+
+    with patch(f"{UTS}.create_market_opportunities_from_markets", discover):
+        first = c.run()
+    assert first.directional_positions == first.total_positions == 2
+    assert first.directional_allocations == 1
+    assert first.directional_exposure == first.total_capital_used == pytest.approx(1.70)
+    with patch(f"{UTS}.create_market_opportunities_from_markets", AsyncMock(return_value=[])):
+        second = c.run()
+    assert second.directional_positions == second.total_capital_used == 0
+
+
 def test_directional_empty_allocation_executes_nothing(db):
     s, _ = directional_system(db, empty_allocation())
     with patch(f"{UTS}.create_market_opportunities_from_markets", AsyncMock(return_value=["opp"])):
@@ -696,19 +730,36 @@ def test_directional_error_is_empty(db):
 
 # ------------------------------------------------- unified: reporting
 
-def test_compile_weights_and_counts(db):
+def test_plans_and_quotes_are_neither_fills_nor_returns(db):
     s = make_system(db, FakeKalshi(None))
     s.total_capital = 100.0
     a = alloc()
     a.total_capital_used = 30.0
     a.expected_portfolio_return = 0.2
-    r = s._compile_unified_results({"orders_placed": 4, "total_exposure": 10.0, "expected_profit": 0.4}, a,
-                                   {"arbitrage_trades": 1, "arbitrage_exposure": 10.0, "arbitrage_profit": 0.0})
-    assert r.total_capital_used == 50.0
-    assert r.capital_efficiency == pytest.approx(0.5)
-    assert r.portfolio_expected_return == pytest.approx(0.2 * 0.4 + 0.6 * 0.2)
-    assert r.expected_annual_return == pytest.approx(r.portfolio_expected_return * 365 / 30)
-    assert r.total_positions == 2 + 1 + 1
+    r = s._compile_unified_results(
+        {"orders_placed": 4, "total_exposure": 10.0, "expected_profit": 0.4, "orders_for_review": 1}, a,
+        {"arbitrage_trades": 1, "arbitrage_exposure": 10.0, "arbitrage_profit": 0.0},
+    )
+    assert r.market_making_orders == 4 and r.market_making_exposure == 10.0
+    assert r.market_making_reviews == 1
+    assert r.directional_allocations == 1 and r.directional_planned_cost == 30.0
+    assert r.directional_expected_return == 0.2 and r.market_making_expected_profit == 0.4
+    assert r.total_capital_used == r.capital_efficiency == 0
+    assert r.total_positions == r.directional_positions == r.directional_exposure == 0
+    assert r.portfolio_expected_return is r.expected_annual_return is None
+    assert "4 maker quotes" in r.activity_summary() and "1 for review" in r.activity_summary()
+    assert "$" not in r.activity_summary() and "return" not in r.activity_summary().lower()
+
+
+def test_recorded_entries_still_count_after_optimization_fails(db):
+    from kalshi_toolbox.strategies.portfolio.models import DirectionalActivity
+    s = make_system(db, FakeKalshi(None))
+    s.total_capital = 100.0
+    activity = DirectionalActivity(fills=1, gross=0.73)
+    result = s._compile_unified_results({}, None, {}, entries=activity)
+    assert result.directional_positions == 1 and result.total_capital_used == 0.73
+    assert result.capital_efficiency == pytest.approx(0.0073)
+    assert not result.directional_allocations
 
 
 def test_compile_with_no_capital_has_zero_efficiency(db):

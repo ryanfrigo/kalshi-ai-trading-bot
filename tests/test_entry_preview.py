@@ -108,7 +108,11 @@ async def test_immediate_and_planned_paper_paths_share_one_preview(db):
                AsyncMock(return_value=(True, "ok"))), \
          patch("kalshi_toolbox.utils.cash_reserves.check_can_trade_with_cash_reserves",
                AsyncMock(return_value=(True, "ok"))):
-        await _evaluate_immediate_trade(opportunity, db, client, 1000)
+        from kalshi_toolbox.strategies.portfolio.models import DirectionalActivity
+
+        activity = DirectionalActivity()
+        await _evaluate_immediate_trade(opportunity, db, client, 1000, entries=activity)
+        assert activity == DirectionalActivity(previews=1)
         assert len(await entries(db)) == 1
         duplicate = await system._execute_portfolio_allocations(alloc(), [opportunity])
         assert duplicate["paper_previews"] == duplicate["positions_created"] == 0
@@ -119,3 +123,33 @@ async def test_immediate_and_planned_paper_paths_share_one_preview(db):
     assert len(await entries(db)) == 2
     assert result["paper_previews"] == 1
     assert result["positions_created"] == result["total_capital_used"] == 0
+
+
+async def test_partial_fill_cost_is_measured_at_the_receipt_price(db, monkeypatch):
+    from unittest.mock import AsyncMock, patch
+
+    from kalshi_toolbox.strategies.portfolio.immediate import _evaluate_immediate_trade
+    from kalshi_toolbox.strategies.portfolio.models import DirectionalActivity
+    from tests.entry_fakes import enable_fixture_mode, full_reply
+    from tests.test_strategies_unified_immediate import (
+        FakeKalshi, alloc, legacy_market, make_opp, make_system,
+    )
+
+    enable_fixture_mode(monkeypatch)
+    client = FakeKalshi(legacy_market(40, 60))
+    client.place_order = AsyncMock(side_effect=lambda **kw: {
+        **full_reply(**kw), "fill_count": "0.25", "average_fill_price": "0.3900",
+    })
+    system = make_system(db, client)
+    activity = DirectionalActivity()
+    with patch("kalshi_toolbox.utils.position_limits.check_can_add_position",
+               AsyncMock(return_value=(True, "ok"))), \
+         patch("kalshi_toolbox.utils.cash_reserves.check_can_trade_with_cash_reserves",
+               AsyncMock(return_value=(True, "ok"))):
+        await _evaluate_immediate_trade(make_opp(0.40, 0.60), db, client, 1000, entries=activity)
+    summary = system._compile_unified_results({}, alloc(), {}, entries=activity)
+    client.place_order.assert_awaited_once()
+    assert summary.directional_positions == 1 and summary.directional_previews == 0
+    assert summary.total_capital_used == pytest.approx(0.25 * 0.39)
+    assert summary.directional_exposure == summary.total_capital_used
+    assert summary.expected_annual_return is None

@@ -1,22 +1,9 @@
-"""
-Unified example trading system
-
-Orchestrates market making and AI directional trading under one capital
-budget. Arbitrage is a placeholder. One LLM call per decision.
-
-Pieces:
-1. Market Making Strategy (limit orders for spreads)
-2. Portfolio Optimization (Kelly-based sizing)
-3. Risk Parity Allocation (equal risk, not equal capital)
-4. Dynamic Exit Strategies (time-based, confidence-based, volatility-based)
-"""
+"""Coordinate the experimental quoting strategy and directional entry paths."""
 
 import asyncio
-import logging
-from datetime import datetime, timedelta
-from typing import Dict, List, Optional, Tuple
-from dataclasses import dataclass, asdict
-import numpy as np
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Dict, List, Optional
 
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
 from kalshi_toolbox.clients.xai_client import XAIClient
@@ -26,19 +13,17 @@ from kalshi_toolbox.config.trading_mode import entry_mode, trading_scope
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.utils.market_prices import get_market_prices
 
-from kalshi_toolbox.strategies.market_making import (
-    AdvancedMarketMaker, 
-    MarketMakingOpportunity,
-    run_market_making_strategy
-)
+from kalshi_toolbox.strategies.market_making import AdvancedMarketMaker
+from kalshi_toolbox.strategies.portfolio.models import DirectionalActivity
 from kalshi_toolbox.strategies.portfolio.immediate import holds_or_rests_opposite_side
 from kalshi_toolbox.strategies.portfolio_optimization import (
     AdvancedPortfolioOptimizer, 
     MarketOpportunity, 
     PortfolioAllocation,
-    run_portfolio_optimization,
-    create_market_opportunities_from_markets
+    create_market_opportunities_from_markets,
 )
+
+
 @dataclass
 class TradingSystemConfig:
     """Configuration for the unified trading system."""
@@ -65,7 +50,7 @@ class TradingSystemConfig:
 
 @dataclass
 class TradingSystemResults:
-    """Results from unified trading system execution."""
+    """Per-cycle observations. Portfolio risk fields describe the plan only."""
     # Market making results
     market_making_orders: int = 0
     market_making_exposure: float = 0.0
@@ -78,7 +63,7 @@ class TradingSystemResults:
     
     # Portfolio metrics
     total_capital_used: float = 0.0
-    portfolio_expected_return: float = 0.0
+    portfolio_expected_return: Optional[float] = None
     portfolio_sharpe_ratio: float = 0.0
     portfolio_volatility: float = 0.0
     
@@ -90,7 +75,25 @@ class TradingSystemResults:
     # Performance
     total_positions: int = 0
     capital_efficiency: float = 0.0  # % of capital used
-    expected_annual_return: float = 0.0
+    expected_annual_return: Optional[float] = None
+
+    directional_previews: int = 0
+    directional_allocations: int = 0
+    directional_planned_cost: float = 0.0
+    market_making_previews: int = 0
+    market_making_preview_notional: float = 0.0
+    market_making_reviews: int = 0
+
+    def activity_summary(self) -> str:
+        """Counts only. Keep amounts, tickers and model estimates out of the summary."""
+        return (
+            f"{self.directional_positions} confirmed directional entries, "
+            f"{self.directional_allocations} planned allocations, "
+            f"{self.directional_previews} entry previews, "
+            f"{self.market_making_orders} maker quotes acknowledged, "
+            f"{self.market_making_previews} quote previews, "
+            f"{self.market_making_reviews} for review on the maker side"
+        )
 
 
 class UnifiedAdvancedTradingSystem:
@@ -192,17 +195,8 @@ class UnifiedAdvancedTradingSystem:
             return await self._run_cycle()
 
     async def _run_cycle(self) -> TradingSystemResults:
-        """
-        Execute the unified trading strategy across all approaches.
-        
-        Process:
-        1. Analyze all available markets (no time restrictions!)
-        2. Identify market making opportunities
-        3. Identify directional trading opportunities  
-        4. Optimize portfolio allocation using advanced Kelly Criterion
-        5. Execute trades across all strategies
-        6. Monitor and rebalance as needed
-        """
+        """Keep receipts separate from plans even if optimization fails."""
+        entries = DirectionalActivity()
         self.logger.info("Executing unified trading strategy")
         
         try:
@@ -243,11 +237,9 @@ class UnifiedAdvancedTradingSystem:
                 if enforcement_result['action'] == 'positions_closed':
                     self.logger.info(f"✅ CLOSED {enforcement_result['positions_closed']} positions to meet limits")
             
-            # Step 1: Get ALL available markets (no time restrictions) - MORE PERMISSIVE VOLUME
             markets = await self.db_manager.get_eligible_markets(
-            volume_min=200,  # DECREASED: Much lower volume requirement (was 50,000, now 200) for more opportunities
-            max_days_to_expiry=365  # Accept any timeline with dynamic exits
-        )
+                volume_min=200, max_days_to_expiry=365,
+            )
             if not markets:
                 self.logger.warning("No markets available for trading")
                 return TradingSystemResults()
@@ -257,7 +249,7 @@ class UnifiedAdvancedTradingSystem:
             # Step 2: Parallel strategy analysis
             market_making_results, portfolio_allocation = await asyncio.gather(
                 self._execute_market_making_strategy(markets),
-                self._execute_directional_trading_strategy(markets),
+                self._execute_directional_trading_strategy(markets, entries=entries),
             )
             
             # Step 3: Execute arbitrage opportunities
@@ -265,29 +257,14 @@ class UnifiedAdvancedTradingSystem:
             
             # Step 4: Compile results
             results = self._compile_unified_results(
-                market_making_results, portfolio_allocation, arbitrage_results
+                market_making_results, portfolio_allocation, arbitrage_results, entries=entries,
             )
-            
-            # Step 4.5: Log if no positions were created (removed emergency fallback)
-            if results.total_positions == 0:
-                self.logger.warning("No positions created by main strategies - investigating why")
-            
-            # Step 5: Risk management and rebalancing
             await self._manage_risk_and_rebalance(results)
-            
-            self.logger.info(
-                f"🎯 Unified Strategy Complete: "
-                f"Capital Used: ${results.total_capital_used:.0f} ({results.capital_efficiency:.1%}), "
-                f"Expected Return: {results.expected_annual_return:.1%}, "
-                f"Sharpe Ratio: {results.portfolio_sharpe_ratio:.2f}, "
-                f"Positions: {results.total_positions}"
-            )
-            
             return results
             
-        except Exception as e:
-            self.logger.error(f"Error in unified trading strategy: {e}")
-            return TradingSystemResults()
+        except Exception:
+            self.logger.error("Cycle interrupted. Reconcile before retrying.")
+            return self._compile_unified_results({}, None, {}, entries=entries)
 
     async def _execute_market_making_strategy(self, markets: List[Market]) -> Dict:
         """
@@ -312,72 +289,41 @@ class UnifiedAdvancedTradingSystem:
                 top_opportunities, capital=self.market_making_capital
             )
             
-            self.logger.info(
-                f"✅ Market Making: {results['orders_placed']} orders, "
-                f"${results['expected_profit']:.2f} expected profit"
-            )
-            
             return results
             
         except Exception as e:
             self.logger.error(f"Error in market making strategy: {e}")
             return {'orders_placed': 0, 'expected_profit': 0.0}
 
-    async def _execute_directional_trading_strategy(self, markets: List[Market]) -> PortfolioAllocation:
-        """
-        Execute directional trading with advanced portfolio optimization.
-        """
+    async def _execute_directional_trading_strategy(
+        self, markets: List[Market], *, entries: Optional[DirectionalActivity] = None,
+    ) -> PortfolioAllocation:
+        """Return the optimizer plan independently of recorded entry activity."""
         try:
-            self.logger.info(f"🎯 Executing Directional Trading Strategy")
-            
-            # Convert markets to opportunities (with immediate trading capability)
             opportunities = await create_market_opportunities_from_markets(
-                markets, self.xai_client, self.kalshi_client, 
-                self.db_manager, self.directional_capital
+                markets, self.xai_client, self.kalshi_client,
+                self.db_manager, self.directional_capital, entries=entries,
             )
-            
             if not opportunities:
-                self.logger.warning("No directional trading opportunities found")
                 return self.portfolio_optimizer._empty_allocation()
-            
-            # Filter opportunities based on available capital
-            # Adjust portfolio optimizer capital
-            original_capital = self.portfolio_optimizer.total_capital
-            self.portfolio_optimizer.total_capital = self.directional_capital
-            
-            # Optimize portfolio
-            allocation = await self.portfolio_optimizer.optimize_portfolio(opportunities)
-            
-            # Restore original capital setting
-            self.portfolio_optimizer.total_capital = original_capital
-            
-            # DEBUG: Log allocation details before execution attempt
-            self.logger.info(f"Portfolio allocation result: {len(allocation.allocations) if allocation else 0} allocations, ${allocation.total_capital_used if allocation else 0:.0f} capital used")
-            
-            # Actually execute the trades from the allocation
-            if allocation and allocation.allocations:
-                self.logger.info(f"Attempting to execute {len(allocation.allocations)} allocations: {list(allocation.allocations.keys())}")
-                execution_results = await self._execute_portfolio_allocations(allocation, opportunities)
-                self.logger.info(
-                    "Portfolio entry results",
-                    filled=execution_results['positions_created'],
-                    previews=execution_results['paper_previews'],
-                )
-            else:
-                self.logger.warning(f"No allocations to execute. Allocation exists: {allocation is not None}, Has allocations: {bool(allocation and allocation.allocations)}")
-            
-            self.logger.info(
-                f"✅ Directional Trading: {len(allocation.allocations)} positions, "
-                f"${allocation.total_capital_used:.0f} allocated, "
-                f"Sharpe: {allocation.portfolio_sharpe:.2f}"
-            )
-            
-            return allocation
-            
-        except Exception as e:
-            self.logger.error(f"Error in directional trading strategy: {e}")
-            return self.portfolio_optimizer._empty_allocation()
 
+            original_capital = self.portfolio_optimizer.total_capital
+            try:
+                self.portfolio_optimizer.total_capital = self.directional_capital
+                allocation = await self.portfolio_optimizer.optimize_portfolio(opportunities)
+            finally:
+                self.portfolio_optimizer.total_capital = original_capital
+
+            if allocation and allocation.allocations:
+                executed = await self._execute_portfolio_allocations(allocation, opportunities)
+                if entries is not None:
+                    entries.fills += executed["positions_created"]
+                    entries.previews += executed["paper_previews"]
+                    entries.gross += executed["total_capital_used"]
+            return allocation
+        except Exception:
+            self.logger.error("Directional planning interrupted. Check earlier entries.")
+            return self.portfolio_optimizer._empty_allocation()
 
     async def _execute_portfolio_allocations(
         self, 
@@ -570,7 +516,7 @@ class UnifiedAdvancedTradingSystem:
                         continue
                     if not live_mode:
                         results['paper_previews'] += int(success)
-                    elif success:
+                    elif success is True and position.live is True:
                         results['successful_executions'] += 1
                         results['positions_created'] += 1
                         results['total_capital_used'] += position.quantity * position.entry_price
@@ -617,78 +563,46 @@ class UnifiedAdvancedTradingSystem:
             return {'arbitrage_trades': 0, 'arbitrage_profit': 0.0}
 
     def _compile_unified_results(
-        self, 
-        market_making_results: Dict, 
-        portfolio_allocation: PortfolioAllocation,
-        arbitrage_results: Dict
+        self,
+        market_making_results: Dict,
+        portfolio_allocation: Optional[PortfolioAllocation],
+        arbitrage_results: Dict,
+        *,
+        entries: Optional[DirectionalActivity] = None,
     ) -> TradingSystemResults:
+        """Count confirmed directional entries independently of quotes and plans.
+
+        Maker profit is in dollars and plan return is a ratio. There is no
+        observed portfolio return or common holding period to annualize.
+        The arbitrage placeholder provides no fill evidence.
         """
-        Compile results from all strategies into unified metrics.
-        """
-        try:
-            # Calculate total metrics
-            total_capital_used = (
-                market_making_results.get('total_exposure', 0) +
-                portfolio_allocation.total_capital_used +
-                arbitrage_results.get('arbitrage_exposure', 0)
-            )
-            
-            # Weight expected returns by capital allocation
-            mm_weight = market_making_results.get('total_exposure', 0) / (total_capital_used + 1e-8)
-            dir_weight = portfolio_allocation.total_capital_used / (total_capital_used + 1e-8)
-            arb_weight = arbitrage_results.get('arbitrage_exposure', 0) / (total_capital_used + 1e-8)
-            
-            # Portfolio expected return (weighted average)
-            portfolio_expected_return = (
-                mm_weight * market_making_results.get('expected_profit', 0) +
-                dir_weight * portfolio_allocation.expected_portfolio_return +
-                arb_weight * arbitrage_results.get('arbitrage_profit', 0)
-            )
-            
-            # Annualize expected return (assume positions held for 30 days average)
-            expected_annual_return = portfolio_expected_return * (365 / 30)
-            
-            # Capital efficiency
-            capital_efficiency = total_capital_used / self.total_capital if self.total_capital > 0 else 0.0
-            
-            # Total positions
-            total_positions = (
-                market_making_results.get('orders_placed', 0) // 2 +  # 2 orders per position
-                len(portfolio_allocation.allocations) +
-                arbitrage_results.get('arbitrage_trades', 0)
-            )
-            
-            return TradingSystemResults(
-                # Market making
-                market_making_orders=market_making_results.get('orders_placed', 0),
-                market_making_exposure=market_making_results.get('total_exposure', 0),
-                market_making_expected_profit=market_making_results.get('expected_profit', 0),
-                
-                # Directional trading
-                directional_positions=len(portfolio_allocation.allocations),
-                directional_exposure=portfolio_allocation.total_capital_used,
-                directional_expected_return=portfolio_allocation.expected_portfolio_return,
-                
-                # Portfolio metrics
-                total_capital_used=total_capital_used,
-                portfolio_expected_return=portfolio_expected_return,
-                portfolio_sharpe_ratio=portfolio_allocation.portfolio_sharpe,
-                portfolio_volatility=portfolio_allocation.portfolio_volatility,
-                
-                # Risk metrics
-                max_portfolio_drawdown=portfolio_allocation.max_portfolio_drawdown,
-                correlation_score=1.0 - portfolio_allocation.diversification_ratio,
-                diversification_ratio=portfolio_allocation.diversification_ratio,
-                
-                # Performance
-                total_positions=total_positions,
-                capital_efficiency=capital_efficiency,
-                expected_annual_return=expected_annual_return
-            )
-            
-        except Exception as e:
-            self.logger.error(f"Error compiling results: {e}")
-            return TradingSystemResults()
+        activity = entries if entries is not None else DirectionalActivity()
+        quotes = market_making_results
+        results = TradingSystemResults(
+            market_making_orders=quotes.get("orders_placed", 0),
+            market_making_exposure=quotes.get("total_exposure", 0.0),
+            market_making_expected_profit=quotes.get("expected_profit", 0.0),
+            market_making_previews=quotes.get("quotes_previewed", 0),
+            market_making_preview_notional=quotes.get("preview_notional", 0.0),
+            market_making_reviews=quotes.get("orders_for_review", 0),
+            directional_positions=activity.fills,
+            directional_exposure=activity.gross,
+            directional_previews=activity.previews,
+            total_capital_used=activity.gross,
+            total_positions=activity.fills,
+            capital_efficiency=activity.gross / self.total_capital if self.total_capital > 0 else 0.0,
+        )
+        plan = portfolio_allocation
+        if plan is not None:
+            results.directional_allocations = len(plan.allocations)
+            results.directional_planned_cost = plan.total_capital_used
+            results.directional_expected_return = plan.expected_portfolio_return
+            results.portfolio_sharpe_ratio = plan.portfolio_sharpe
+            results.portfolio_volatility = plan.portfolio_volatility
+            results.max_portfolio_drawdown = plan.max_portfolio_drawdown
+            results.correlation_score = 1.0 - plan.diversification_ratio
+            results.diversification_ratio = plan.diversification_ratio
+        return results
 
     async def _manage_risk_and_rebalance(self, results: TradingSystemResults):
         """
@@ -717,13 +631,6 @@ class UnifiedAdvancedTradingSystem:
                 self.logger.info("🔄 Portfolio rebalancing triggered")
                 # TODO: Implement rebalancing logic
                 self.last_rebalance = datetime.now()
-            
-            # Performance monitoring
-            if results.portfolio_sharpe_ratio < self.config.target_sharpe_ratio * 0.5:
-                self.logger.warning(f"⚠️  Low Sharpe ratio: {results.portfolio_sharpe_ratio:.2f}")
-            
-            if results.capital_efficiency < 0.8:
-                self.logger.warning(f"⚠️  Low capital efficiency: {results.capital_efficiency:.1%}")
             
         except Exception as e:
             self.logger.error(f"Error in risk management: {e}")
@@ -797,25 +704,9 @@ async def run_unified_trading_system(
         # Execute unified strategy
         results = await trading_system.execute_unified_trading_strategy()
         
-        # Log final summary
-        logger.info(
-            f"🎯 UNIFIED SYSTEM COMPLETE 🎯\n"
-            f"📊 PERFORMANCE SUMMARY:\n"
-            f"  • Total Positions: {results.total_positions}\n" 
-            f"  • Capital Used: ${results.total_capital_used:.0f} ({results.capital_efficiency:.1%})\n"
-            f"  • Expected Annual Return: {results.expected_annual_return:.1%}\n"
-            f"  • Portfolio Sharpe Ratio: {results.portfolio_sharpe_ratio:.2f}\n"
-            f"  • Portfolio Volatility: {results.portfolio_volatility:.1%}\n"
-            f"  • Max Drawdown: {results.max_portfolio_drawdown:.1%}\n"
-            f"  • Diversification Ratio: {results.diversification_ratio:.2f}\n"
-            f"\n"
-            f"💰 STRATEGY BREAKDOWN:\n"
-            f"  • Market Making: {results.market_making_orders} orders, ${results.market_making_expected_profit:.2f} profit\n"
-            f"  • Directional: {results.directional_positions} positions, ${results.directional_expected_return:.2f} return\n"
-        )
-        
+        logger.info(results.activity_summary())
         return results
         
     except Exception as e:
         logger.error(f"Error in unified trading system: {e}")
-        return TradingSystemResults() 
+        return TradingSystemResults()

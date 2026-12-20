@@ -1029,7 +1029,8 @@ def test_capital_efficiency_is_zero_when_total_capital_is_zero(db):
     pa = alloc(frac=0.5)
     res = s._compile_unified_results({}, pa, {})
     assert res.capital_efficiency == 0.0
-    assert res.total_capital_used == 0.5
+    assert res.total_capital_used == 0
+    assert res.directional_allocations == 1 and res.directional_planned_cost == 0.5
 
 
 # ------------------------- non-finite / out-of-range inputs: fail closed, never 5%

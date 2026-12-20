@@ -18,6 +18,22 @@ The bot checks the [Kalshi V2 order response](https://docs.kalshi.com/api-refere
 
 The estimate used in the balance check follows the general fee calculation in this repository. Rates vary by market. Verify actual fees from account records before reporting performance. This check alone cannot enforce a financial allocation.
 
+## Reading a cycle summary
+
+A cycle reports **new activity**. To learn what you still own, reconcile your account separately.
+
+| Field | Meaning |
+| --- | --- |
+| `directional_allocations`, `directional_planned_cost` | Number and estimated cost of optimizer suggestions |
+| `directional_previews` | Newly saved paper entries, including immediate decisions |
+| `directional_positions`, `total_positions` | Number of recorded directional entries from both paths. One partial fill counts as one entry. |
+| `directional_exposure`, `total_capital_used` | Gross cost of those entries at actual quantity and average price, before fees |
+| `market_making_previews`, `market_making_preview_notional` | Hypothetical bids and their cost if fully filled |
+| `market_making_orders`, `market_making_exposure` | Acknowledged resting quotes and initial bid notional |
+| `market_making_reviews` | Maker attempts requiring independent reconciliation |
+
+Risk estimates describe the optimizer plan. A forecast in dollars and a forecast in percent cannot be combined directly. `portfolio_expected_return` and `expected_annual_return` are now `None`. Consumers should display “unavailable”. A zero entry count can coexist with a request awaiting review. Check the receipt ledger before resuming.
+
 ## Combining manual and automated activity
 
 Before a directional buy, the bot asks for [positions](https://docs.kalshi.com/api-reference/portfolio/get-positions) and [resting orders](https://docs.kalshi.com/api-reference/orders/get-orders) on that ticker. Both reads must be complete and empty. Even a zero-quantity row is evidence of prior activity. The bot checks again after reading the quote and balance. Activity can still arrive after the last read.

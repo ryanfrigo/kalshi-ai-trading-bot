@@ -84,29 +84,6 @@ async def run_trading_job() -> Optional[TradingSystemResults]:
             db_manager, kalshi_client, xai_client, config
         )
         
-        # Log comprehensive results
-        if results.total_positions > 0:
-            logger.info(
-                f"✅ TRADING JOB COMPLETE:\n"
-                f"📊 PERFORMANCE:\n"
-                f"  • Total Positions: {results.total_positions}\n"
-                f"  • Capital Used: ${results.total_capital_used:.0f} ({results.capital_efficiency:.1%})\n"
-                f"  • Expected Annual Return: {results.expected_annual_return:.1%}\n"
-                f"  • Portfolio Sharpe Ratio: {results.portfolio_sharpe_ratio:.2f}\n"
-                f"  • Portfolio Volatility: {results.portfolio_volatility:.1%}\n"
-                f"\n"
-                f"💰 STRATEGIES:\n"
-                f"  • Market Making: {results.market_making_orders} orders, ${results.market_making_expected_profit:.2f} profit\n"
-                f"  • Directional: {results.directional_positions} positions, ${results.directional_expected_return:.2f} return\n"
-                f"\n"
-                f"⚡ SYSTEM STATUS: MAXIMUM CAPITAL EFFICIENCY ACHIEVED!"
-            )
-        else:
-            logger.info(
-                f"📊 Trading job complete - no new positions created this cycle\n"
-                f"   Reasons: Market conditions, risk limits, or insufficient opportunities"
-            )
-        
         return results
         
     except Exception as e:
@@ -181,4 +158,4 @@ async def run_legacy_trading():
     """Legacy entry point - redirects to enhanced system."""
     logger = get_trading_logger("legacy_redirect")
     logger.info("🔄 Legacy trading call redirected to enhanced system")
-    return await run_trading_job() 
+    return await run_trading_job()

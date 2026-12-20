@@ -19,7 +19,7 @@ from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.utils.market_prices import get_market_prices
 from kalshi_toolbox.utils.position_sizing import binary_market_payout_odds, kelly_fraction
 
-from kalshi_toolbox.strategies.portfolio.models import MarketOpportunity
+from kalshi_toolbox.strategies.portfolio.models import DirectionalActivity, MarketOpportunity
 
 
 async def holds_or_rests_opposite_side(
@@ -86,7 +86,8 @@ async def create_market_opportunities_from_markets(
     xai_client: XAIClient,
     kalshi_client: KalshiClient,
     db_manager: DatabaseManager = None,
-    total_capital: float = 10000
+    total_capital: float = 10000,
+    *, entries: Optional[DirectionalActivity] = None,
 ) -> List[MarketOpportunity]:
     """
     Convert Market objects to MarketOpportunity objects with all required metrics.
@@ -181,7 +182,9 @@ async def create_market_opportunities_from_markets(
                 
                 # IMMEDIATE TRADING: Place trade for strong opportunities
                 if db_manager:
-                    await _evaluate_immediate_trade(opportunity, db_manager, kalshi_client, total_capital)
+                    await _evaluate_immediate_trade(
+                        opportunity, db_manager, kalshi_client, total_capital, entries=entries,
+                    )
             else:
                 logger.info(f"❌ EDGE FILTERED: {market.market_id} - {edge_result.reason}")
             
@@ -196,7 +199,8 @@ async def _evaluate_immediate_trade(
     opportunity: MarketOpportunity, 
     db_manager: DatabaseManager, 
     kalshi_client: KalshiClient, 
-    total_capital: float
+    total_capital: float,
+    *, entries: Optional[DirectionalActivity] = None,
 ) -> None:
     """
     Evaluate if an opportunity should be traded immediately.
@@ -458,8 +462,13 @@ async def _evaluate_immediate_trade(
         
         live_mode = getattr(settings.trading, "live_trading_enabled", False)
         success = await process_candidate(position, live_mode, db_manager, kalshi_client)
-        if success and live_mode:
+        if success is True and live_mode and position.live is True:
+            if entries is not None:
+                entries.fills += 1
+                entries.gross += position.quantity * position.entry_price
             logger.info("Immediate entry recorded")
+        elif success is True and not live_mode and entries is not None:
+            entries.previews += 1
         elif success is False and live_mode:
             logger.error("Immediate entry unconfirmed. Review before retrying.")
 

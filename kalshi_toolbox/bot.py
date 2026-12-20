@@ -207,16 +207,11 @@ class TradingBot:
                 # Run the unified trading system
                 results = await run_trading_job()
                 
-                if results and results.total_positions > 0:
-                    self.logger.info(
-                        f"✅ Cycle #{cycle_count} Complete - "
-                        f"Positions: {results.total_positions}, "
-                        f"Capital Used: ${results.total_capital_used:.0f} ({results.capital_efficiency:.1%}), "
-                        f"Expected Return: {results.expected_annual_return:.1%}"
-                    )
+                if results is None:
+                    self.logger.warning(f"Cycle #{cycle_count} stopped without a report")
                 else:
-                    self.logger.info(f"📊 Cycle #{cycle_count} Complete - No new positions created")
-                
+                    self.logger.info(f"Cycle #{cycle_count} finished")
+
                 # Wait for next cycle (settings.trading.scan_interval_seconds)
                 await asyncio.sleep(settings.trading.scan_interval_seconds)
                 

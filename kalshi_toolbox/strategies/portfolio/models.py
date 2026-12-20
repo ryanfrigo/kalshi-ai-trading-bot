@@ -5,6 +5,14 @@ from typing import Dict
 
 
 @dataclass
+class DirectionalActivity:
+    """Recorded entries in one cycle. Gross excludes fees and open quotes."""
+    fills: int = 0
+    previews: int = 0
+    gross: float = 0.0
+
+
+@dataclass
 class MarketOpportunity:
     """Represents a trading opportunity with all required metrics for optimization."""
     market_id: str
