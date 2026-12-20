@@ -1,0 +1,232 @@
+{
+  "revision": "cef358a552dbaa494969fabc64ad8f317efbe34b",
+  "path": [
+    {
+      "date": "2032-01-01",
+      "before": 100.0,
+      "after": 100.0
+    },
+    {
+      "date": "2032-01-02",
+      "before": 102.9,
+      "after": 103.9
+    },
+    {
+      "date": "2032-01-03",
+      "before": 101.9,
+      "after": 101.9
+    },
+    {
+      "date": "2032-01-04",
+      "before": 101.22916392,
+      "after": 101.22916392
+    },
+    {
+      "date": "2032-02-02",
+      "before": 99.21665569,
+      "after": 99.21665569
+    },
+    {
+      "date": "2032-02-03",
+      "before": 97.20414747,
+      "after": 97.20414747
+    },
+    {
+      "date": "2032-03-02",
+      "before": 97.66507335,
+      "after": 97.66507335
+    },
+    {
+      "date": "2032-03-03",
+      "before": 97.90065769,
+      "after": 97.90065769
+    },
+    {
+      "date": "2032-03-04",
+      "before": 98.68935309,
+      "after": 98.68935309
+    },
+    {
+      "date": "2032-04-01",
+      "before": 98.68935309,
+      "after": 98.68935309
+    }
+  ],
+  "correction": {
+    "coverage_verified": false,
+    "inputs_changed": {
+      "ledgers": [
+        "2032-01"
+      ],
+      "receipts": []
+    },
+    "months": {
+      "2032-01": {
+        "max_observed_drawdown_pct": {
+          "after": "2.570583",
+          "before": "1.623747"
+        },
+        "net_pnl_usd": {
+          "after": "0.900000",
+          "before": "0.900000"
+        },
+        "time_weighted_return_pct": {
+          "after": "1.229164",
+          "before": "1.229164"
+        }
+      },
+      "2032-02": {
+        "max_observed_drawdown_pct": {
+          "after": "3.976143",
+          "before": "3.976143"
+        },
+        "net_pnl_usd": {
+          "after": "-6.000000",
+          "before": "-6.000000"
+        },
+        "time_weighted_return_pct": {
+          "after": "-3.976143",
+          "before": "-3.976143"
+        }
+      },
+      "2032-03": {
+        "max_observed_drawdown_pct": {
+          "after": "0.000000",
+          "before": "0.000000"
+        },
+        "net_pnl_usd": {
+          "after": "1.450000",
+          "before": "1.450000"
+        },
+        "time_weighted_return_pct": {
+          "after": "1.527924",
+          "before": "1.527924"
+        }
+      }
+    },
+    "note": "Keep both copies. Verify coverage, marks and ownership independently. Review all edits, even if the displayed figures agree.",
+    "source": "fictional",
+    "status": "changed",
+    "totals": {
+      "max_observed_drawdown_pct": {
+        "after": "6.444516",
+        "before": "5.535328"
+      },
+      "net_pnl_usd": {
+        "after": "-3.650000",
+        "before": "-3.650000"
+      },
+      "time_weighted_return_pct": {
+        "after": "-1.310647",
+        "before": "-1.310647"
+      }
+    }
+  },
+  "matched": {
+    "coverage_verified": false,
+    "months": {
+      "2032-01": {
+        "change_in_marks_usd": "6.000000",
+        "checkpoints": 32,
+        "closing_cash_usd": "144.900000",
+        "closing_equity_usd": "150.900000",
+        "closing_marks_usd": "6.000000",
+        "contract_cash_usd": "-5.000000",
+        "deposits_usd": "50.000000",
+        "fees_usd": "0.100000",
+        "fills": 1,
+        "gross_contract_pnl_usd": "1.000000",
+        "max_observed_drawdown_pct": "1.623747",
+        "net_pnl_usd": "0.900000",
+        "opening_cash_usd": "100.000000",
+        "opening_equity_usd": "100.000000",
+        "opening_marks_usd": "0.000000",
+        "other_net_usd": "0.000000",
+        "rebates_usd": "0.000000",
+        "settlements": 0,
+        "time_weighted_return_pct": "1.229164",
+        "withdrawals_usd": "0.000000"
+      },
+      "2032-02": {
+        "change_in_marks_usd": "-6.000000",
+        "checkpoints": 30,
+        "closing_cash_usd": "94.900000",
+        "closing_equity_usd": "94.900000",
+        "closing_marks_usd": "0.000000",
+        "contract_cash_usd": "0.000000",
+        "deposits_usd": "0.000000",
+        "fees_usd": "0.000000",
+        "fills": 0,
+        "gross_contract_pnl_usd": "-6.000000",
+        "max_observed_drawdown_pct": "3.976143",
+        "net_pnl_usd": "-6.000000",
+        "opening_cash_usd": "144.900000",
+        "opening_equity_usd": "150.900000",
+        "opening_marks_usd": "6.000000",
+        "other_net_usd": "0.000000",
+        "rebates_usd": "0.000000",
+        "settlements": 1,
+        "time_weighted_return_pct": "-3.976143",
+        "withdrawals_usd": "50.000000"
+      },
+      "2032-03": {
+        "change_in_marks_usd": "0.000000",
+        "checkpoints": 32,
+        "closing_cash_usd": "96.350000",
+        "closing_equity_usd": "96.350000",
+        "closing_marks_usd": "0.000000",
+        "contract_cash_usd": "1.500000",
+        "deposits_usd": "0.000000",
+        "fees_usd": "0.070000",
+        "fills": 2,
+        "gross_contract_pnl_usd": "1.500000",
+        "max_observed_drawdown_pct": "0.000000",
+        "net_pnl_usd": "1.450000",
+        "opening_cash_usd": "94.900000",
+        "opening_equity_usd": "94.900000",
+        "opening_marks_usd": "0.000000",
+        "other_net_usd": "0.000000",
+        "rebates_usd": "0.020000",
+        "settlements": 1,
+        "time_weighted_return_pct": "1.527924",
+        "withdrawals_usd": "0.000000"
+      }
+    },
+    "note": "Checks cover supplied account records only. Verify source completeness, marks and ownership independently.",
+    "receipts": "matched",
+    "source": "fictional",
+    "status": "checked",
+    "totals": {
+      "change_in_marks_usd": "0.000000",
+      "checkpoints": 92,
+      "closing_cash_usd": "96.350000",
+      "closing_equity_usd": "96.350000",
+      "closing_marks_usd": "0.000000",
+      "contract_cash_usd": "-3.500000",
+      "deposits_usd": "50.000000",
+      "fees_usd": "0.170000",
+      "fills": 3,
+      "gross_contract_pnl_usd": "-3.500000",
+      "max_observed_drawdown_pct": "5.535328",
+      "net_pnl_usd": "-3.650000",
+      "opening_cash_usd": "100.000000",
+      "opening_equity_usd": "100.000000",
+      "opening_marks_usd": "0.000000",
+      "other_net_usd": "0.000000",
+      "rebates_usd": "0.020000",
+      "settlements": 2,
+      "time_weighted_return_pct": "-1.310647",
+      "withdrawals_usd": "50.000000"
+    }
+  },
+  "missing": {
+    "note": "Supply stable, independent fill pages for each month without links.",
+    "reason": "receipt_input",
+    "status": "withheld"
+  },
+  "conflict": {
+    "note": "Check market, order and request references across every month.",
+    "reason": "receipt_identity",
+    "status": "withheld"
+  }
+}

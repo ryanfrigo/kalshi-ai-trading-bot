@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; style-src 'sha256-BoV9gdXa917KP8eO8uqftVR1rg1hJyuDnUu8ZoeShnE='; script-src 'sha256-hl9dvztAuqtscapXElrBy2PEztSniwfjcSkqHmYpI8I='">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="Move through a fictional Kalshi fill and see when it reduces, closes or flips a position. Compare buy and sell descriptions of the same book direction.">
+<title>How a buy can close a position · KalshiBot</title>
+<style>
+*{box-sizing:border-box}
+:root{
+  color-scheme:light;
+  --paper:#fcfcfa;--ink:#1a1a18;--muted:#545551;--line:#e2e2db;--action:#af3608;
+  --mint:#8de1b9;--coral:#ffad86;--mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+  font:16px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue","Segoe UI",Arial,sans-serif;
+}
+body{margin:0;background:var(--paper);color:var(--ink);font-variant-numeric:tabular-nums}
+[hidden]{display:none!important}
+.wrap{width:min(1036px,90%);margin-inline:auto}
+.mast,.brand,.stamp,.intro,#reset,.fillHead,.outHead,.total,figcaption,figcaption span,.terminal,footer,.links{display:flex;align-items:center;gap:12px}
+.mast,.intro,.fillHead,.outHead,.terminal,footer{justify-content:space-between}
+.mast{padding:20px 0;border-bottom:1px solid #e7e7e2}
+.brand{font-size:21px;font-weight:685;letter-spacing:-.051em;gap:10px}
+.mark{display:grid;place-items:center;width:29px;height:29px;color:#fb551c}
+.mark svg{width:100%;height:100%}
+.divider{height:19px;border-left:1px solid #ddddd6;margin-inline:4px}
+.eyebrow,.stamp,.axis,dt,#cases span,.cli{font:600 11px/1.4 var(--mono);letter-spacing:.1em;text-transform:uppercase}
+.eyebrow,.stamp{color:var(--muted)}
+.stamp{gap:8px}
+.stamp i{display:block;width:8px;height:8px;border-radius:50%;background:#fb551c}
+button,input,summary,label,a{cursor:pointer}
+button,input{font:inherit;color:inherit}
+button{border:none;padding:0;background:none;font-weight:557}
+button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible{outline:3px solid #1762ba;outline-offset:4px}
+button:disabled{cursor:default}
+a{color:var(--action);text-underline-offset:3px}
+.intro{margin:33px 0 24px;align-items:flex-start}
+h1,h2,p,figure,dl,dd{margin:0}
+h1,.total{font-weight:600;line-height:1.06;letter-spacing:-.047em}
+h1{font-size:clamp(39px,4.25vw,58px)}
+h1 em{font-style:normal;color:#ca410d}
+.intro p{font-size:clamp(16px,1.45vw,18px);color:var(--muted);margin-top:11px}
+#reset{margin-top:6px;min-height:40px;gap:7px;color:var(--action);font-size:14px}
+#reset:hover{text-decoration:underline}
+#cases{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:16px}
+#cases button,.jumps button{min-height:44px;border:1px solid #deded7;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;font-size:14px;padding:9px 16px;gap:10px}
+#cases button span{color:var(--muted)}
+#cases button:hover,.jumps button:hover,.legs label:hover span{background:#f2f2ee}
+#cases button[aria-pressed=true]{background:var(--ink);color:white;border-color:var(--ink)}
+#cases button[aria-pressed=true] span{color:var(--mint)}
+.spread{display:grid;grid-template-columns:minmax(0, .95fr) minmax(0,1.1fr);border-radius:16px;box-shadow:0 7px 28px #3026100b}
+.controls,.result{padding:28px clamp(23px,3vw,38px) 26px}
+.controls{border-radius:16px 0 0 16px;border:1px solid #e0e0da;border-right:0;background:#fff;display:flex;align-items:center}
+#interactive{width:100%;min-width:0}
+fieldset{padding:0;border:0;margin:0;min-width:0}
+legend,.fillHead label{font-weight:660;font-size:17px;letter-spacing:-.018em}
+legend{padding:0;margin-bottom:12px;cursor:default}
+.legs{display:grid;grid-template-columns:1fr 1fr;padding:4px;border-radius:12px;background:#f0f0ec;gap:4px}
+.legs label{position:relative}
+.legs span{display:grid;text-align:center;align-items:center;min-height:47px;font-size:15px;font-weight:560;border-radius:9px;letter-spacing:-.012em}
+.sr,.legs input{position:absolute;overflow:hidden;width:1px;height:1px;white-space:nowrap;clip-path:inset(50%)}
+.legs input:focus-visible+span{outline:3px solid #1762ba;outline-offset:2px}
+.legs input:checked+span{background:#fff;box-shadow:0 1px 4px #1818091a;color:var(--ink)}
+.book,#fillHelp,noscript p{color:var(--muted);font-size:14px;margin-top:11px}
+.book strong{color:var(--ink);white-space:nowrap}
+.rule{height:1px;background:#e7e7e2;margin:20px 0 15px}
+.fillHead>span{color:var(--muted);font-size:15px}
+#filledCount{font-size:24px;letter-spacing:-.03em;color:var(--ink)}
+#filled{margin:0;min-width:0;width:100%;height:34px;display:block;accent-color:var(--action);cursor:ew-resize}
+.stepper{display:grid;grid-template-columns:42px minmax(0,1fr) 42px;align-items:center;gap:9px;margin:6px 0 12px}
+.stepper button{color:var(--action);border-radius:10px;border:1px solid #deded7;height:42px;font:500 23px/1 var(--mono)}
+.stepper button:disabled{opacity:.45}
+.stepper button:hover:enabled{background:#f2f2ee}
+.jumps{display:grid;grid-template-columns:.77fr 1.33fr 1fr;gap:6px}
+.jumps button{padding:6px 4px;min-height:44px;color:var(--action);font-size:14px}
+#fillHelp{min-height:44px}
+.result{background:#20211f;color:#fafaf7;--accent:var(--mint);border-radius:0 16px 16px 0;display:flex;flex-direction:column;justify-content:space-between}
+.result[data-tone=no]{--accent:var(--coral)}
+.result[data-tone=flat]{--accent:#ffdf87}
+.outHead h2{color:#d2d3c9}
+#effect{font-size:14px;line-height:1.2;font-weight:670;color:var(--ink);background:var(--accent);padding:6px 11px;border-radius:7px}
+.total{margin:20px 0;font-size:clamp(36px,4.35vw,58px);gap:5%;white-space:nowrap}
+.total svg{width:10%;color:#b9bcb1;flex-shrink:0}
+.total strong{color:var(--accent);font-weight:550}
+figure{margin-top:2px;color:var(--accent)}
+.axis{display:grid;grid-template-columns:1fr 1fr 1fr;color:#ced1c6}
+.axis span:nth-child(2){text-align:center}
+.axis span:last-child{text-align:right}
+.chart{display:block;width:100%;height:78px;overflow:visible}
+figcaption{margin-top:6px;gap:16px;color:#dadcd2;font-size:12px}
+figcaption span{gap:6px}
+figcaption span:last-child{margin-left:auto}
+figcaption i{height:10px;width:15px;background:var(--accent);border-radius:2px}
+figcaption i.stripe{background:repeating-linear-gradient(135deg,transparent 0 3px,#bdc1b5 3px 4px);border:1px solid #bdc1b5}
+.numbers{display:grid;grid-template-columns:1fr 1fr .85fr;border-top:1px solid #484a42;padding-top:16px;margin-top:23px;gap:10px}
+dt{color:#c6c9be;letter-spacing:.06em}
+dd{font-weight:580;font-size:clamp(17px,1.8vw,22px);letter-spacing:-.03em;margin-top:3px}
+.reason{display:flex;align-items:flex-start;gap:14px;margin:23px 0}
+.pin{display:grid;place-items:center;font:600 22px/1 var(--mono);width:35px;height:35px;flex:none;background:#fff0e4;color:var(--action);border-radius:10px}
+.reason h2{font-weight:680;font-size:19px;letter-spacing:-.024em}
+.reason p{color:var(--muted);font-size:15px;margin-top:3px;max-width:90ch}
+#python{border-block:1px solid var(--line);padding:0}
+summary{padding:16px 1px;color:var(--action);font-weight:650}
+summary::marker{color:var(--action)}
+.cli{float:right;color:var(--muted);padding-top:5px}
+#python p{font-size:14px;color:var(--muted);max-width:80ch}
+.terminal,pre{border-radius:12px;padding:15px 17px;margin:12px 0;background:#f4f4ef;color:#1a1a18}
+code,pre{font:14px/1.5 var(--mono);overflow-wrap:anywhere;white-space:pre-wrap}
+.terminal button{margin:-4px 0;border:1px solid #c6c7be;border-radius:7px;color:var(--action);min-height:44px;padding:0 11px;font-size:14px}
+#notice:empty{display:none}
+#json summary{padding:4px 1px 14px;font-size:14px}
+footer{font-size:13px;color:var(--muted);padding:22px 0 32px;gap:24px}
+footer p:first-child{max-width:78ch}
+.links{gap:18px;flex-wrap:wrap;font-weight:640;flex-shrink:0}
+@media(max-width:900px){
+  .wrap{width:93%}.controls,.result{padding:24px 21px}.legs span{font-size:14px}
+  footer{flex-direction:column;align-items:start;gap:13px} .total{font-size:4.45vw}
+}
+@media(max-width:730px){
+  .wrap{width:min(91%,540px)}
+  .mast{padding:15px 0}.brand{font-size:17px;gap:7px}.brand .divider,.brand .eyebrow{display:none}
+  .stamp{font-size:10px;letter-spacing:.06em}.intro{position:relative;margin:24px 0 18px}
+  h1{font-size:clamp(35px,8.55vw,47px);max-width:15ch}
+  .intro p{margin-top:10px;font-size:15px}
+  #reset{position:absolute;right:0;top:-5px;margin:0;font-size:13px}
+  #cases{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:12px}
+  #cases button{padding:7px 4px;font-size:14px;gap:8px}
+  .spread{display:flex;flex-direction:column}.controls{border-radius:17px 17px 0 0;border-right:1px solid #e0e0da;border-bottom:0}
+  .controls,.result{padding:20px}.result{border-radius:0 0 17px 17px}
+  .fillHead label,legend{font-size:16px}.rule{margin:14px 0 10px}
+  #fillHelp,.book{font-size:13px;min-height:0}.total{font-size:clamp(35px,9vw,48px);gap:4%;margin:16px 0}
+  dd{font-size:18px}.numbers{margin-top:18px}
+  .reason{gap:10px}.reason h2{font-size:18px}
+  .terminal{flex-wrap:wrap}.terminal code{font-size:13px}.cli{display:none}
+}
+@media(max-width:445px){
+  .intro{display:block} #reset{margin:0;min-height:31px;position:absolute;top:0;right:0}
+  h1{max-width:calc(100% - 62px);font-size:34px}
+  .numbers{gap:4px}dd{font-size:clamp(14px,4.1vw,18px)}.total{font-size:8vw}
+  figcaption{gap:10px;font-size:11px}.controls,.result{padding:18px 16px}.axis,dt,.eyebrow{font-size:10px}
+  #effect{font-size:12px;padding:6px 8px}.legs span,.jumps button{font-size:13px}
+  #filledCount{font-size:21px}.stamp i{display:none}.pin{display:none}
+}
+@media(max-width:350px){
+  .stamp{font-size:9px}.mark{width:30px;height:30px}.legs span{font-size:12px}
+  figcaption{gap:7px;font-size:10px}.jumps button{font-size:12px}
+  .numbers{grid-template-columns:1fr 1fr .8fr}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+@media(forced-colors:active){
+  .legs input:checked+span,#cases button[aria-pressed=true]{outline:2px solid SelectedItem}
+  .result,.controls{border:1px solid CanvasText}.result{--accent:CanvasText!important}
+  #startBar{stroke:CanvasText}
+}
+@media print{
+  @page{margin:14mm}*{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+  body{background:white}.wrap{width:100%;max-width:none}
+  .mast{padding:6px 0 12px}.intro{margin:18px 0}
+  h1{font-size:32pt;max-width:none}.intro p{font-size:12pt}
+  #cases,#reset,.jumps,.stepper,#filled,#fillHelp,#copy,#notice,#json,.links,.pin{display:none!important}
+  .spread{display:block;box-shadow:none}.controls,.result{padding:15px 22px;border:1px solid #55574e;border-radius:15px;break-inside:avoid}
+  .result{margin-top:12px}.total{font-size:32pt;margin:10px 0}.chart{height:54px}
+  .rule{display:none}.fillHead{margin-top:6px}.numbers{margin-top:10px;padding-top:9px}
+  .reason{margin:14px 0}.reason h2{font-size:14pt}.reason p{font-size:10pt}
+  footer{font-size:9pt;padding:10px 0 0}
+  #python:not([open]){display:none}#python[open]{break-inside:avoid}
+}
+</style>
+</head>
+<body>
+<header class="mast wrap">
+  <div class="brand"><span class="mark" aria-hidden="true"><svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M2 3.5h7.8v25H2zM11.6 15.9 21.8 3.5h9.4L20.5 15.9l10.9 12.6h-9.9z"/></svg></span> KalshiBot <span class="divider"></span><span class="eyebrow">Order lab</span></div>
+  <span class="stamp"><i aria-hidden="true"></i> Fictional · Offline</span>
+</header>
+<main class="wrap">
+  <div class="intro">
+    <div>
+      <h1>How can a buy <em>close</em> a position?</h1>
+      <p id="question">Start with 6 YES. What happens as an order to buy 9 NO fills?</p>
+    </div>
+    <button id="reset" type="button" hidden><svg aria-hidden="true" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8a7 7 0 1 1 .8 6M3 3v5h5"/></svg> Reset</button>
+  </div>
+  <nav id="cases" aria-label="Choose an example" hidden>
+    <button type="button" data-case="flip" aria-pressed="true"><span>01</span> Flip sides</button>
+    <button type="button" data-case="trim" aria-pressed="false"><span>02</span> Reduce</button>
+    <button type="button" data-case="add" aria-pressed="false"><span>03</span> Add more</button>
+    <button type="button" data-case="open" aria-pressed="false"><span>04</span> Start flat</button>
+  </nav>
+  <div class="spread">
+    <section class="controls" aria-label="Order example">
+      <noscript>
+        <p class="eyebrow">Worked example</p>
+        <h2>8 of 9 contracts fill</h2>
+        <p>Buying NO at 37¢ and selling YES at 63¢ describe the same direction. Both appear as an ask on YES at 63¢.</p>
+        <p>At zero fills you still have 6 YES. At six fills you have none. At eight fills you have 2 NO.</p>
+        <p>Enable JavaScript to change the fill or try a different example.</p>
+      </noscript>
+      <div id="interactive" hidden>
+        <fieldset>
+          <legend>One order, two descriptions</legend>
+          <div class="legs">
+            <label><input id="buy" name="wording" type="radio" value="buy" checked><span id="buyText">Buy NO · 37¢</span></label>
+            <label><input id="sell" name="wording" type="radio" value="sell"><span id="sellText">Sell YES · 63¢</span></label>
+          </div>
+        </fieldset>
+        <p class="book">Both appear on the YES book as <strong id="book">an ask at 63¢</strong>.</p>
+        <div class="rule"></div>
+        <div class="fillHead">
+          <label for="filled">Contracts filled</label>
+          <span><strong id="filledCount">8</strong> of <span id="size">9</span></span>
+        </div>
+        <div class="stepper">
+          <button type="button" id="less" aria-label="Decrease fill by 0.01">−</button>
+          <input id="filled" type="range" min="0" max="9" step="0.01" value="8" aria-describedby="fillHelp">
+          <button type="button" id="more" aria-label="Increase fill by 0.01">+</button>
+        </div>
+        <div class="jumps">
+          <button id="zero" type="button">None</button>
+          <button id="middle" type="button">6 · Flat</button>
+          <button id="full" type="button">9 · Full</button>
+        </div>
+        <p id="fillHelp">Try 6 fills, then move one step further. Arrow keys change the fill by 0.01.</p>
+      </div>
+    </section>
+    <section class="result" id="result" data-tone="no" aria-labelledby="resultTitle">
+      <div class="outHead"><h2 id="resultTitle" class="eyebrow">Position after the fill</h2><span id="effect">Flipped</span></div>
+      <div class="total" aria-hidden="true"><span id="before">6 YES</span>
+        <svg viewBox="0 0 52 20" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M1 10h49m-9-9 9 9-9 9"/></svg>
+        <strong id="after">2 NO</strong>
+      </div>
+      <figure aria-label="Position relative to flat">
+        <div class="axis"><span>NO</span><span>Flat</span><span>YES</span></div>
+        <svg viewBox="0 0 500 80" preserveAspectRatio="none" aria-hidden="true" class="chart">
+          <defs>
+            <pattern id="grid" width="25" height="80" patternUnits="userSpaceOnUse"><path d="M0.5 7v66" stroke="#416060" stroke-width="1"/></pattern>
+            <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse"><path d="M0 7 7 0M-1 1 1-1M6 8 8 6" stroke="#b4cbc6" stroke-width="1.3"/></pattern>
+          </defs>
+          <rect width="500" height="80" fill="url(#grid)"/>
+          <path d="M0 24H500M0 56H500" stroke="#416060"/>
+          <rect id="startBar" rx="3" x="250" y="14" width="150" height="20" fill="url(#hatch)" stroke="#b4cbc6"/>
+          <rect id="endBar" rx="3" x="200" y="46" width="50" height="20" fill="currentColor"/>
+          <path d="M250 0V80" stroke="#e0ece4" stroke-width="1.5"/>
+          <circle id="smallEnd" cx="250" cy="56" r="3.7" fill="currentColor" visibility="hidden"/>
+          <circle id="startZero" cx="250" cy="24" r="5" fill="#d3e1de" visibility="hidden"/>
+          <circle id="endZero" cx="250" cy="56" r="5" fill="currentColor" visibility="hidden"/>
+        </svg>
+        <figcaption><span><i class="stripe"></i> Before</span><span><i></i> After</span><span>1 tick = 1 contract</span></figcaption>
+      </figure>
+      <dl class="numbers">
+        <div><dt>Closed</dt><dd id="closed">6 YES</dd></div>
+        <div><dt>Opened</dt><dd id="opened">2 NO</dd></div>
+        <div><dt>Unfilled</dt><dd id="unfilled">1</dd></div>
+      </dl>
+      <p class="sr" id="spoken" aria-live="polite" aria-atomic="true">Before, 6 YES. After, 2 NO. Closed 6 YES, opened 2 NO. One unfilled.</p>
+    </section>
+  </div>
+  <section class="reason" aria-labelledby="why">
+    <span class="pin" aria-hidden="true">↳</span>
+    <div>
+      <h2 id="why">6 YES closed. The extra 2 opened NO.</h2>
+      <p id="lesson">A buy on the opposite side can sell what you already hold. The guarded entry tool would stop this request before submission.</p>
+    </div>
+  </section>
+  <details id="python">
+    <summary>Reproduce in Python <span class="cli">No API key</span></summary>
+    <p>From the <a href="https://github.com/ryanfrigo/kalshi-ai-trading-bot/tree/review/verified-toolkit" target="_blank" rel="noreferrer noopener">review branch</a>, run this example with Python 3.12 or 3.13. The <a href="https://github.com/ryanfrigo/kalshi-ai-trading-bot/blob/41cd95e9939b42acbd7b44add50872da57d1586d/kalshi_toolbox/order_effect.py" target="_blank" rel="noreferrer noopener">Python code</a> uses the standard library. Positive positions mean YES, negative positions mean NO and zero is flat.</p>
+    <div class="terminal"><code id="command">python -m kalshi_toolbox.order_effect --case flip --filled 8.00 --json</code>
+      <button id="copy" type="button" hidden>Copy</button></div>
+    <p id="notice" role="status"></p>
+    <details id="json" hidden><summary>See the expected JSON</summary><pre id="payload"></pre></details>
+  </details>
+  <footer>
+    <p>One fictional market and no other working orders. The examples assume an unrestricted fill and ignore costs. A reduce-only sale has different constraints. No ownership check, profit estimate or order submission.</p>
+    <p class="links"><a href="https://docs.kalshi.com/getting_started/order_direction" rel="noreferrer noopener" target="_blank">Order direction ↗</a><a href="https://help.kalshi.com/en/articles/13823818-flip-selling" rel="noreferrer noopener" target="_blank">Flip selling ↗</a></p>
+  </footer>
+</main>
+<script>
+"use strict";
+
+const EXAMPLES = {
+  flip: { start: 600, side: "no", size: 900, fill: 800, cents: 37 },
+  trim: { start: -750, side: "yes", size: 400, fill: 350, cents: 42 },
+  add: { start: 300, side: "yes", size: 500, fill: 400, cents: 52 },
+  open: { start: 0, side: "no", size: 500, fill: 250, cents: 41 },
+};
+
+const units = (n) => (n / 100).toFixed(2);
+const count = (n) => units(n).replace(/0+$/, "").replace(/\.$/, "");
+const contracts = (s) => Math.round(Number(s) * 100);
+const leg = (name) => name === "yes" ? "no" : "yes";
+
+// Signed quantities are integer hundredths. A request alone changes nothing.
+function projectFill(name, fill, asSell = false) {
+  if (typeof name !== "string" || !Object.hasOwn(EXAMPLES, name) || typeof asSell !== "boolean") {
+    throw new RangeError("Unknown example");
+  }
+  const x = EXAMPLES[name];
+  if (fill === undefined) fill = x.fill;
+  if (!Number.isSafeInteger(fill) || fill < 0 || fill > x.size) throw new RangeError("Invalid fill");
+  const sign = x.side === "yes" ? 1 : -1;
+  const after = x.start + sign * fill;
+  const maxClose = Math.min(x.size, Math.max(0, -sign * x.start));
+  const closed = Math.min(fill, maxClose);
+  const effect = !fill ? "unfilled" : !x.start ? "opened" : !maxClose ? "added"
+    : !after ? "closed" : fill > closed ? "flipped" : "reduced";
+  return {
+    source: "fictional", case: name, action: asSell ? "sell" : "buy",
+    side: asSell ? leg(x.side) : x.side, price_cents: asSell ? 100 - x.cents : x.cents,
+    requested: units(x.size), filled: units(fill), position_before: units(x.start),
+    position_after: units(after), closed: units(closed), opened: units(fill - closed),
+    effect, opposes_position: maxClose > 0, max_close: units(maxClose),
+    book_side: sign > 0 ? "bid" : "ask", yes_price_cents: sign > 0 ? x.cents : 100 - x.cents,
+    equivalent: {
+      action: asSell ? "buy" : "sell", side: asSell ? x.side : leg(x.side),
+      price_cents: asSell ? x.cents : 100 - x.cents,
+    },
+  };
+}
+
+function startLab() {
+  const byId = (id) => document.getElementById(id);
+  const set = (id, value) => { byId(id).textContent = value; };
+  const holding = (n) => !n ? "Flat" : count(Math.abs(n)) + (n > 0 ? " YES" : " NO");
+  const named = (amount, side) => amount ? count(amount) + " " + side : "0";
+  const buttons = document.querySelectorAll("#cases button");
+  const slider = byId("filled");
+  let active = "flip";
+  let displayed;
+  let generation = 0;
+
+  function bar(prefix, value) {
+    const width = Math.abs(value) / 4; // 25 SVG units per contract
+    const rect = byId(prefix + "Bar");
+    rect.setAttribute("x", String(250 - (value < 0 ? width : 0)));
+    rect.setAttribute("width", String(width));
+    byId(prefix + "Zero").setAttribute("visibility", value ? "hidden" : "visible");
+  }
+
+  function render() {
+    generation++;
+    const sample = EXAMPLES[active];
+    const asSell = byId("sell").checked;
+    const filled = contracts(slider.value);
+    const result = projectFill(active, filled, asSell);
+    const { side, start, size, cents } = sample;
+    const after = contracts(result.position_after);
+    const closed = contracts(result.closed);
+    const opened = contracts(result.opened);
+    const heldSide = start < 0 ? "NO" : "YES";
+    const buySide = side.toUpperCase();
+    const sellSide = leg(side).toUpperCase();
+    const flatPoint = result.opposes_position && size >= Math.abs(start);
+    const middle = flatPoint ? Math.abs(start) : size / 2;
+    const effect = result.effect[0].toUpperCase() + result.effect.slice(1);
+    const wording = (asSell ? "sell " : "buy ") + count(size) + " " + result.side.toUpperCase();
+    set("question", (start ? "Start with " + holding(start) : "Start flat") +
+      ". What happens as an order to " + wording + " fills?");
+    set("buyText", "Buy " + buySide + " · " + cents + "¢");
+    set("sellText", "Sell " + sellSide + " · " + (100 - cents) + "¢");
+    set("book", (result.book_side === "ask" ? "an ask" : "a bid") + " at " + result.yes_price_cents + "¢");
+    set("filledCount", count(filled));
+    set("size", count(size));
+    byId("less").disabled = !filled;
+    byId("more").disabled = filled === size;
+    slider.setAttribute("aria-valuetext", count(filled) + " of " + count(size) + " contracts filled");
+    set("middle", count(middle) + (flatPoint ? " · Flat" : " · Half"));
+    set("full", count(size) + " · Full");
+    set("fillHelp", flatPoint ? "Choose " + count(middle) + " fills, then tap + to go 0.01 past flat." :
+      "Use + or − to move by 0.01, or compare half and full fills.");
+    set("before", holding(start));
+    set("after", holding(after));
+    set("effect", effect);
+    byId("result").dataset.tone = after < 0 ? "no" : after ? "yes" : "flat";
+    bar("start", start);
+    bar("end", after);
+    byId("smallEnd").setAttribute("cx", String(250 + after / 4));
+    byId("smallEnd").setAttribute("visibility", after && Math.abs(after) < 20 ? "visible" : "hidden");
+    set("closed", named(closed, heldSide));
+    set("opened", named(opened, buySide));
+    set("unfilled", count(size - filled));
+    const title = {
+      unfilled: "With no fill, the position stays the same.",
+      flipped: named(closed, heldSide) + " closed. The extra " + count(opened) + " opened " + buySide + ".",
+      closed: "The position is flat. A further fill would open " + buySide + ".",
+      reduced: "The fill reduced " + heldSide + ". You still hold " + holding(after) + ".",
+      added: "The fill added " + count(opened) + " to the existing " + buySide + " position.",
+      opened: "The first fill opened a " + buySide + " position.",
+    }[result.effect];
+    let lesson;
+    if (result.opposes_position) {
+      lesson = asSell
+        ? "A sale can go past flat. With no other orders, at most " + count(contracts(result.max_close)) + " of this request could reduce the holding. Check ownership before any exit."
+        : "A buy on the opposite side can sell what you already hold. The guarded entry tool would stop this request before submission.";
+    } else {
+      lesson = asSell
+        ? "There are no " + sellSide + " contracts to sell. An unrestricted sale can create " + buySide + " exposure. A reduce-only sale could not do that."
+        : "There is no opposite holding here. Size limits, working orders and ownership still need independent checks.";
+    }
+    set("why", title);
+    set("lesson", lesson);
+    set("spoken", effect + ". Before, " + holding(start) + ". After, " + holding(after) +
+      ". Closed " + named(closed, heldSide) + ", opened " + named(opened, buySide) + ". " +
+      count(size - filled) + " unfilled. " + lesson);
+    displayed = "python -m kalshi_toolbox.order_effect --case " + active + " --filled " +
+      units(filled) + (asSell ? " --as-sell" : "") + " --json";
+    set("command", displayed);
+    set("payload", JSON.stringify(result, null, 2));
+    set("notice", "");
+    set("copy", "Copy");
+  }
+
+  function select(name) {
+    active = name;
+    const item = EXAMPLES[active];
+    buttons.forEach((el) => el.setAttribute("aria-pressed", String(el.dataset.case === name)));
+    byId("buy").checked = true;
+    slider.max = units(item.size);
+    slider.value = units(item.fill);
+    render();
+  }
+
+  buttons.forEach((el) => el.addEventListener("click", () => select(el.dataset.case)));
+  byId("reset").addEventListener("click", () => select("flip"));
+  for (const id of ["buy", "sell"]) byId(id).addEventListener("change", render);
+  slider.addEventListener("input", render);
+  for (const id of ["less", "more"]) {
+    byId(id).addEventListener("click", () => {
+      const next = contracts(slider.value) + (id === "more" ? 1 : -1);
+      slider.value = units(next);
+      render();
+      if (byId(id).disabled) slider.focus({preventScroll: true});
+    });
+  }
+  for (const id of ["zero", "middle", "full"]) {
+    byId(id).addEventListener("click", () => {
+      const x = EXAMPLES[active];
+      const middle = active === "flip" ? Math.abs(x.start) : x.size / 2;
+      slider.value = units(id === "zero" ? 0 : id === "full" ? x.size : middle);
+      render();
+    });
+  }
+  byId("copy").addEventListener("click", async () => {
+    const before = generation;
+    try {
+      await navigator.clipboard.writeText(displayed);
+      if (generation === before) set("notice", "Copied the command for this fill.");
+    } catch {
+      if (generation !== before) return;
+      const range = document.createRange();
+      range.selectNodeContents(byId("command"));
+      const selection = window.getSelection();
+      if (selection) {
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      set("notice", "Select the command and copy it with your device.");
+    }
+  });
+  select("flip");
+  for (const id of ["interactive", "cases", "reset", "json", "copy"]) byId(id).hidden = false;
+}
+if (typeof document !== "undefined") startLab();
+</script>
+</body>
+</html>

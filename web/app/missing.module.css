@@ -1,0 +1,16 @@
+.page { background:url("/terrain.svg") center / 100% 100% no-repeat; padding:clamp(65px,8vw,118px) var(--gutter); text-align:center; }
+.page p { color:var(--body); font-size:17px; text-wrap:balance; }
+.page p:first-child { font:525 17px var(--mono); color:var(--accent-ink); }
+.page h1 { font-weight:570; font-size:clamp(37px,6vw,76px); letter-spacing:-.05em; line-height:1.04; margin:20px auto; }
+.page h1 span { color:var(--poppy); }
+.home { display:inline-flex; align-items:center; justify-content:center; gap:8px; font-size:15px; font-weight:550; min-height:49px; padding-inline:19px; margin:29px auto 47px; color:white; background:#d73a06; border-radius:9px; }
+.home:hover { background:#c43805; }
+.page nav { display:flex; align-items:center; justify-content:center; gap:2px 24px; flex-wrap:wrap; max-width:530px; margin:auto; }
+.page nav a { display:flex; align-items:center; min-height:44px; font-size:14px; font-weight:510; }
+.page nav a:hover { color:var(--accent-ink); }
+@media(max-width:520px) {
+  .page { background-size:100% 65%; background-position:center top; }
+  .page nav { display:grid; grid-template-columns:1fr 1fr; gap:5px 12px; }
+  .page nav a { justify-content:center; }
+  .page nav a:last-child { grid-column:1/-1; }
+}

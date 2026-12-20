@@ -1,0 +1,96 @@
+import bundle from "./workbench-source.json" with { type: "json" };
+
+const bounds = { limit: [1,99], size: [1,20], min_edge: [1,20], cost: [0,100], move: [0,10], sample: [1,6] } as const;
+export type Rule = Record<keyof typeof bounds, number> & { method: "yes" | "no" | "forecast" };
+export const defaultRule: Rule = { method: "yes", limit: 60, size: 5, min_edge: 2, cost: 0, move: 0, sample: 1 };
+export const sourceRevision = bundle.revision;
+
+function check(rule: Rule) {
+  if (!["yes", "no", "forecast"].includes(rule.method)) throw new TypeError("Unknown method");
+  for (const key of Object.keys(bounds) as (keyof typeof bounds)[]) {
+    const value = rule[key];
+    const [min, max] = bounds[key];
+    if (!Number.isInteger(value) || value < min || value > max) throw new RangeError(key);
+  }
+}
+
+export function preset(rule: Rule) {
+  check(rule);
+  return 'RULE = Rule("' + rule.method + '", limit=' + rule.limit + ', size=' + rule.size +
+    ', min_edge=' + rule.min_edge + ', cost=' + rule.cost + ', move=' + rule.move + ')\nSAMPLE = ' + rule.sample;
+}
+
+export function python(rule: Rule) {
+  return bundle.source.replace(preset(defaultRule), preset(rule));
+}
+
+export type Row = {
+  market: number; forecast: number | null; side: "yes" | "no"; ask: number; depth: number; price: number;
+  filled: number; fee: number; cost: number; reason: "limit" | "edge" | "empty" | "partial" | "filled";
+  yes: boolean; net: number; total: number; drawdown: number;
+};
+
+// Keep this small integer model in sync with the standalone Python file.
+// The test suite executes the downloaded file and compares every CSV column.
+const feeCents = (size: number, price: number) => Math.ceil(7 * size * price * (100 - price) / 10000);
+
+export function orderCap(rule: Rule) {
+  check(rule);
+  return rule.size * rule.limit + feeCents(rule.size, rule.limit);
+}
+
+export function run(rule: Rule): Row[] {
+  check(rule);
+  let state = rule.sample;
+  function draw(n: number) {
+    state = state * 48271 % 2147483647;
+    return state % n;
+  }
+  let total = 0, peak = 0;
+  const rows: Row[] = [];
+  for (let market = 1; market <= 48; market++) {
+    const mid = 15 + draw(71), half = 1 + draw(3);
+    const yesDepth = draw(11), noDepth = draw(11);
+    const prediction = mid + draw(29) - 14;
+    const forecast = rule.method === "forecast" ? prediction : null;
+    const side = rule.method === "forecast" ? (prediction >= mid ? "yes" : "no") : rule.method;
+    const ask = (side === "yes" ? mid : 100 - mid) + half;
+    const depth = side === "yes" ? yesDepth : noDepth;
+    const win = side === "yes" ? prediction : 100 - prediction;
+    const price = ask + rule.move, size = Math.min(rule.size, depth);
+    const charge = feeCents(size, price);
+    const reason = price > rule.limit ? "limit" : !size ? "empty" :
+      forecast !== null && (win - price - rule.min_edge) * size < charge ? "edge" :
+      size < rule.size ? "partial" : "filled";
+    const filled = reason === "filled" || reason === "partial" ? size : 0;
+    const fee = filled ? charge : 0, cost = forecast === null ? 0 : rule.cost;
+    const yes = draw(100) < mid;
+    const payout = (side === "yes") === yes ? 100 : 0;
+    const net = (payout - price) * filled - fee - cost || 0;
+    total += net;
+    peak = Math.max(peak, total);
+    rows.push({ market, forecast, side, ask, depth, price, filled, fee, cost, reason, yes, net, total, drawdown: peak - total });
+  }
+  return rows;
+}
+
+export function totals(rows: Row[]) {
+  let fills = 0, partial = 0, fees = 0, cost = 0, net = 0, drawdown = 0;
+  for (const row of rows) {
+    if (row.filled > 0) fills++;
+    if (row.reason === "partial") partial++;
+    fees += row.fee;
+    cost += row.cost;
+    net += row.net;
+    drawdown = Math.max(drawdown, row.drawdown);
+  }
+  return { fills, partial, fees, cost, net, drawdown, gross: net + fees + cost };
+}
+
+export function ledger(rows: Row[]) {
+  const header = "market,forecast,side,ask,depth,price,filled,fee,cost,reason,yes,net,total,drawdown";
+  return [header, ...rows.map(r => [
+    r.market, r.forecast, r.side, r.ask, r.depth, r.price, r.filled, r.fee, r.cost, r.reason,
+    r.yes ? "True" : "False", r.net, r.total, r.drawdown,
+  ].join(","))].join("\n") + "\n";
+}

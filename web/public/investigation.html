@@ -1,0 +1,641 @@
+<!doctype html>
+<!-- kalshi-toolbox:fictional-investigation-v1 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'sha256-Yx1x1/Ug+OT/gU2tyzZrhXpMO6Ubmm47+yagNC8Rfrc='">
+<title>Whose profit is it? · Kalshi AI trading bot</title>
+<style>
+:root {
+  color-scheme:light;
+  --ink:#132e28; --moss:#52645e; --line:#d6dcd1; --green:#006849;
+  --red:#b03f26; --night:#103b32; --lime:#c1f994;
+  --mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+  --serif:"Iowan Old Style","Palatino Linotype",Georgia,serif;
+}
+* {box-sizing:border-box}
+[hidden] {display:none!important}
+body {margin:0;color:var(--ink);background:#f6f6ef;font:16px/1.48 "Avenir Next","Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
+main,header,footer {max-width:1200px;width:92%;margin:auto}
+h1,h2,h3,p {margin:0}
+button,input,summary {cursor:pointer}
+button {font:inherit;color:inherit;background:none;border:0;padding:0}
+button:disabled {cursor:default}
+input {font:inherit}
+summary {list-style:none}
+summary::-webkit-details-marker {display:none}
+:focus-visible {outline:3px solid #ae4300;outline-offset:4px}
+#case :focus-visible {outline-color:#ffd275}
+:focus:not(:focus-visible),h2:focus,#case:focus {outline:none}
+button,summary {-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+button:focus-visible,summary:focus-visible {isolation:isolate}
+.skip {position:fixed;left:1rem;top:-8rem;padding:1rem;background:white;color:var(--ink);z-index:10}
+.skip:not(:focus) {clip-path:inset(50%);width:1px;height:1px;padding:0;overflow:hidden}
+.skip:focus {top:1rem}
+header,.brand,.tools,.tools button,.opening,.eyebrow,.ledgerHead,.footnote,.privacy,footer,nav,nav button,.primary,.choices button {
+  display:flex;align-items:center;justify-content:space-between;gap:12px
+}
+header {border-bottom:1px solid #b7c5b9;padding:15px 0}
+.brand {gap:10px;font-weight:700;letter-spacing:-.6px;font-size:18px}
+.tools {gap:17px}
+.tools button {min-height:42px;gap:7px;font-size:14px;font-weight:650}
+.tools button svg,.privacy svg {width:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round;flex-shrink:0}
+.tools button:hover,#how summary:hover {color:var(--green);text-decoration:underline;text-underline-offset:4px}
+.opening {margin:34px 0 30px;align-items:flex-end;gap:30px}
+.eyebrow,.micro,footer {font:600 11px/1.45 var(--mono);letter-spacing:1.1px;text-transform:uppercase}
+.eyebrow {justify-content:flex-start;color:var(--green)}
+.tag {padding:3px 8px;background:#dcefd6;border-radius:4px}
+h1 {font:500 clamp(51px,5.65vw,78px)/1.06 var(--serif);letter-spacing:-.052em;margin-top:10px}
+h1 i {color:var(--green);font-weight:400}
+.opening p {max-width:400px;color:var(--moss);font-size:17px;line-height:1.5;text-wrap:pretty;padding-bottom:5px}
+.book {
+  display:grid;grid-template-columns:1.12fr 1fr;grid-template-rows:auto 1fr;
+  background:#fffffb;box-shadow:0 10px 34px #12392f0a,0 2px 5px #12392f06;
+  border-radius:22px;border:1px solid #d0dace
+}
+.totals,.ledger {grid-column:1;min-width:0}
+.totals {grid-row:1;display:grid;grid-template-columns:1fr 1fr;padding:35px 0 29px;margin:0 6%;border-bottom:1px solid var(--line)}
+.totals>div {display:flex;flex-direction:column;align-items:flex-start;min-width:0}
+.totals>div+div {border-left:1px solid var(--line);padding-left:13%}
+.totals h2,.ledger h2 {font-weight:650;font-size:16px;letter-spacing:-.25px}
+.totals strong {display:block;line-height:1.18;font-weight:600;letter-spacing:-.055em;font-size:clamp(33px,3.6vw,50px);margin:7px 0 5px}
+.totals span,.market small,.footnote,.privacy {color:var(--moss);font-size:13px}
+.positive {color:var(--green)}
+.negative {color:var(--red)}
+.ledger {grid-row:2;padding:27px 6% 29px;display:flex;flex-direction:column}
+.ledgerHead {margin-bottom:6px}
+.ledgerHead h2 {font-size:19px;letter-spacing:-.55px}
+.ledgerHead .micro {color:var(--moss);font-weight:500}
+.market {border-bottom:1px solid var(--line)}
+.market summary {
+  display:grid;align-items:center;grid-template-columns:minmax(51px,14%) 1fr auto minmax(71px,17%) 14px;
+  gap:14px;min-height:88px;padding:14px 0
+}
+.market summary svg {border-radius:8px;width:100%;height:auto}
+.market summary:hover .name {color:var(--green)}
+.name {font-weight:650;letter-spacing:-.25px;line-height:1.25}
+.name small {display:block;margin-top:5px;font-size:12px;letter-spacing:.05px;font-weight:500}
+.pill {font-size:12px;font-weight:600;line-height:1.4;padding:4px 9px;background:#efeadd;color:#6c5424;border-radius:40px;text-align:center}
+.pill[data-state=Linked] {color:#116247;background:#def1e5}
+.pill[data-state=Unassigned] {color:#74451d;background:#ffead3}
+.market summary strong {text-align:right;letter-spacing:-.5px;font-size:18px;font-weight:650}
+.expand {width:13px;height:13px;position:relative;color:#597168}
+.expand:before,.expand:after {content:"";position:absolute;left:0;top:6px;width:13px;height:1.5px;background:currentColor}
+.expand:after {transform:rotate(90deg)}
+[open]>summary .expand:after {display:none}
+.breakdown {display:grid;grid-template-columns:repeat(3,1fr);background:#f2f5ed;padding:14px 18px;margin:0 0 15px;border-radius:10px;font-size:14px}
+.breakdown span {color:var(--moss);display:block;font-size:12px}
+.breakdown b {font-weight:650}
+.breakdown p {grid-column:1/-1;margin-top:10px;color:#3f564e}
+.footnote {margin-top:17px;align-items:flex-start;font-size:12px;flex-wrap:wrap;gap:4px}
+.privacy {justify-content:center;gap:7px;margin:20px 0;text-align:center}
+#case {
+  grid-area:1/2/3/3;min-width:0;padding:28px 7% 34px;background:var(--night);
+  border-radius:0 22px 22px 0;margin:-1px;color:#f8fbf3;
+  --quiet:#c4dacf;--hair:#43675d;
+}
+nav {justify-content:flex-start;gap:0;border-bottom:1px solid var(--hair);margin-bottom:23px}
+nav button {min-height:44px;flex:1;font-weight:600;font-size:13px;gap:7px;color:#cee6d9;justify-content:center;position:relative;padding:4px 0 15px}
+nav b {font:500 11px var(--mono);border:1px solid #86a79b;border-radius:50%;height:21px;width:21px;display:grid;place-items:center}
+nav button:disabled {color:#a5c0b5}
+nav [aria-current] {color:var(--lime)}
+nav [aria-current] b {background:var(--lime);border-color:var(--lime);color:var(--night);font-weight:800}
+nav [aria-current]:after {content:"";height:2px;position:absolute;bottom:-1px;left:0;width:100%;background:var(--lime)}
+.scene {font-size:15px;line-height:1.45}
+.scene h2 {font:500 clamp(30px,2.85vw,40px)/1.13 var(--serif);letter-spacing:-.034em;scroll-margin-top:90px;text-wrap:balance}
+.scene p {color:var(--quiet);margin-top:10px;text-wrap:pretty}
+.scene p strong {font-weight:600;color:#fff}
+.scene h3 {font-size:15px;font-weight:600;line-height:1.35;margin-bottom:12px}
+.strip {margin:19px 0 23px;border-radius:11px;background:#214e43;padding:17px 19px;color:#fff}
+.receipts,.ticket>div,.reconciliation>div,.stress {display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:8px}
+.receipts>div+div {text-align:right}
+.receipts .micro {color:#c9e5d8;font-weight:500;letter-spacing:.7px;display:block}
+.receipts b {font-weight:600;color:#e0eee1}
+.receipts strong {font-size:16px;font-weight:600}
+.strip small {display:block;font-size:12px;color:#d2e6da;margin-top:10px}
+.segments {display:flex;gap:3px;height:14px;margin-top:10px}
+.segments i {background:#a0c1bb;flex:1;border-radius:2px}
+.segments .recorded {background:var(--lime)}
+.receipts>div:first-child strong,.verdictFlag {color:var(--lime)}
+.choices {display:grid;gap:8px}
+.choices button,.primary {
+  width:100%;padding:11px 15px;text-align:left;line-height:1.35;font-weight:550;min-height:46px;
+  font-size:15px;border:1px solid #64887a;border-radius:9px
+}
+.choices button {justify-content:flex-start;gap:12px}
+.choices button:before {content:"";width:15px;height:15px;flex:none;display:grid;place-items:center;border:1px solid #9bb9ae;border-radius:50%}
+.choices button:hover:not(:disabled) {background:#28564b;border-color:var(--lime)}
+.choices button[data-answer=wrong] {border-color:#ffcd92;background:#364f3e}
+.choices button[data-answer=wrong]:before {content:"×";color:#ffd09b;border-color:currentColor;line-height:.8}
+.choices button[data-answer=right] {background:#274f39;border-color:var(--lime);color:var(--lime)}
+.choices button[data-answer=right]:before {content:"✓";color:#103b32;background:var(--lime);border-color:var(--lime);font-size:12px;font-weight:700}
+.response:not(:empty) {font-size:14px;color:#ffdaac;margin-top:15px}
+.response.solved {color:#e6f9da}
+.primary {margin-top:17px;background:var(--lime);color:#152f22;font-weight:700;border-color:var(--lime);min-height:49px}
+.primary span {font-size:23px;line-height:1}
+.primary:hover {background:#dcffbf}
+.ticket>div,.reconciliation>div,.stress {grid-template-columns:1fr auto;gap:7px 12px}
+.ticket>div+div,.reconciliation>div+div {margin-top:8px}
+.ticket strong,.reconciliation b {font:600 13px/1.5 var(--mono);text-align:right}
+.ticket strong {color:var(--lime)}
+.verdictFlag {margin-bottom:8px}
+.reconciliation>div:last-child {border-top:1px dashed #85a79b;padding-top:10px;color:var(--lime)}
+.stress {margin-top:19px;border-top:1px solid var(--hair);padding-top:15px;font-size:14px;font-weight:600}
+.stress input {grid-column:1/-1;width:100%;margin:0;accent-color:var(--lime);height:28px;cursor:ew-resize}
+.stress output {font-family:var(--mono);color:var(--lime);text-align:right;font-weight:700}
+#stressNote {color:var(--quiet);font-weight:500}
+#how {margin:22px 0 38px}
+#how summary {font-size:15px;font-weight:650;display:flex;justify-content:space-between;align-items:center;border-top:1px solid #c9d3c7;padding:19px 0}
+#how summary:after {content:"+";font-size:22px;font-weight:400}
+#how [open] summary:after {content:"−"}
+#how details div {display:grid;grid-template-columns:repeat(3,1fr);gap:30px;font-size:14px;color:var(--moss)}
+#how strong {color:var(--ink)}
+footer {padding:22px 0;color:var(--moss);border-top:1px solid #d7ddd3;font-size:10px}
+@media(min-width:901px) and (max-width:1100px) {
+  .opening p {max-width:315px;font-size:16px}
+  .market summary {gap:9px;grid-template-columns:56px 1fr auto 70px 13px}
+  .market summary strong {font-size:16px}
+  .name {font-size:14px}
+  .pill {font-size:11px;padding:4px 6px}
+  .totals>div+div {padding-left:10%}
+  .totals h2 {font-size:15px}
+  .ledger,.totals {padding-block:24px}
+  #case {padding:22px 6% 26px}
+}
+@media(max-width:900px) {
+  main,header,footer {width:90%;max-width:680px}
+  .book {display:flex;flex-direction:column}
+  .totals {order:0;padding:25px 0;border:0;margin:0 5%}
+  .totals strong {font-size:40px}
+  .totals>div+div {padding-left:10%}
+  .ledger {order:2;padding:26px 5% 22px}
+  #case {order:1;border-radius:0;margin:0 -1px;padding:21px 6% 29px}
+  .scene h2 {font-size:37px}
+  .opening {display:block;margin:27px 0 23px}
+  .opening h1 {font-size:clamp(43px,8.8vw,62px);margin-top:8px}
+  .opening p {max-width:53ch;margin-top:12px;padding:0;font-size:16px}
+  #how details div {grid-template-columns:1fr;gap:15px}
+}
+@media(max-width:550px) {
+  main,header,footer {width:92%}
+  header {padding:9px 0;gap:5px}
+  .brand {font-size:16px;gap:7px}
+  .brand svg {width:28px;height:28px}
+  .tools {gap:0}
+  .tools button {width:41px;justify-content:center}
+  .tools button span,.srOnly {position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden}
+  .opening {margin:22px 0 21px}
+  .opening h1 {font-size:clamp(34px,10.1vw,53px)}
+  .opening p {font-size:15px;line-height:1.4;margin-top:10px}
+  .totals {padding:19px 0 17px}
+  .totals h2 {font-size:14px}
+  .totals strong {font-size:clamp(27px,7.9vw,37px);margin:5px 0}
+  .totals span {font-size:11px}
+  #case {padding:15px 5% 24px}
+  nav {margin-bottom:19px}
+  nav button {font-size:12px;gap:5px}
+  nav b {height:18px;width:18px;font-size:10px}
+  .scene,.scene h3,.choices button,.primary {font-size:14px}
+  .scene h2 {font-size:clamp(26px,7.6vw,34px)}
+  .strip {padding:15px;margin:17px 0}
+  .receipts strong {font-size:14px}
+  .receipts .micro {font-size:10px;letter-spacing:.25px}
+  .ticket>div {font-size:13px;gap:3px}
+  .ticket strong {font-size:12px}
+  .choices button {padding:12px;gap:9px}
+  .ledgerHead h2 {font-size:17px}
+  .ledgerHead .micro {font-size:10px}
+  .market summary {grid-template-columns:52px 1fr auto 12px;gap:3px 11px;min-height:78px}
+  .market summary svg {grid-row:1/3;grid-column:1}
+  .market summary strong {grid-column:3;grid-row:1;font-size:16px}
+  .market summary .expand {grid-column:4;grid-row:1/3}
+  .market .name {grid-column:2;grid-row:1/3;font-size:15px}
+  .market .pill {grid-column:3;grid-row:2;font-size:10px;justify-self:end;padding:2px 6px}
+  .privacy {font-size:12px;text-align:left}
+  footer {font-size:9px;letter-spacing:.3px}
+  footer span:last-child {text-align:right}
+}
+@media(max-width:365px) {
+  .brand {font-size:14px}
+  .totals h2 {font-size:13px}
+  .totals span {font-size:10px}
+  .totals>div+div {padding-left:6%}
+  nav button {font-size:11px}
+  .market summary {grid-template-columns:1fr auto 12px}
+  .market summary svg {display:none}
+  .market .name {grid-column:1}
+  .market summary strong,.market .pill {grid-column:2}
+  .market summary .expand {grid-column:3}
+  .ticket>div {grid-template-columns:1fr;gap:1px}
+  .ticket strong {text-align:left}
+  .receipts .micro {font-size:9px}
+  .strip {padding:12px}
+  .choices button {font-size:13px}
+}
+@media(prefers-reduced-motion:no-preference) {
+  .scene:not([hidden]) {animation:enter .24s ease-out}
+  @keyframes enter {from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+}
+@media print {
+  @page {size:auto;margin:13mm}
+  body {background:white;color:black;font:10pt/1.3 Arial,sans-serif}
+  header,main,footer {width:100%;max-width:none}
+  .tools,nav,.choices,.primary,.privacy,#how,.scene h3,.footnote span+span,input,.expand,.skip {display:none!important}
+  .book,.ledger {display:block;border:0;box-shadow:none}
+  header,.opening,.totals,.ledger,#case,.strip {margin:0;padding:10px 0}
+  .opening h1 {font-size:25pt}
+  .opening p {font-size:11pt;margin-top:5px}
+  .totals h2,.scene,.scene p,.scene .micro,.scene strong,#case,.strip,.response,.stress output,#stressNote,.reconciliation>div,.scene small {color:black!important;font-size:10pt!important}
+  .scene h2 {font-size:19pt}
+  .scene .strip,#case {background:white}
+  .strip,.market,.stress,#case {break-inside:avoid}
+  .market summary {grid-template-columns:1fr auto 6em;min-height:0;padding:7px 0}
+  .market summary svg {display:none}
+  .market summary .name,.market summary strong,.market summary .pill {grid-area:auto;font-size:10pt}
+  .market small {display:inline;margin-left:10px}
+  .breakdown {padding:4px 0;margin:0;display:flex;gap:12px;font-size:9pt}
+  .breakdown p {display:none}
+  .breakdown span {display:inline;margin-right:6px}
+  .totals strong {font-size:20pt}
+  .segments {display:none}
+  .verdictFlag {color:black}
+  footer {margin-top:8px}
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#case">Skip to the investigation</a>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 36 36" width="33" height="33" aria-hidden="true">
+      <rect width="36" height="36" rx="10" fill="#173d34"/>
+      <path d="M9 26v-7m9 7V13m9 13V8" stroke="#b9fca6" stroke-width="4.8" stroke-linecap="round"/>
+    </svg>
+    Kalshi AI trading bot
+  </div>
+  <div class="tools">
+    <button type="button" id="reset" title="Start over">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8.5 8.5 0 1 1 2 7M4 5v6h6"/></svg>
+      <span>Start over</span>
+    </button>
+    <button type="button" id="print" title="Print this review">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8V3h12v5M6 17H3V8h18v9h-3M6 13h12v8H6zM17 10.5h1"/></svg>
+      <span>Print</span>
+    </button>
+  </div>
+</header>
+<main>
+  <div class="opening">
+    <div>
+      <div class="eyebrow"><span class="tag">Fictional case</span><span>5 min</span></div>
+      <h1>Whose <i>profit</i> is it?</h1>
+    </div>
+    <p>A trader and an AI bot share an account. Find out how much of its profit can be traced to the trading journal.</p>
+  </div>
+  <noscript>This offline case needs JavaScript to compare the fictional receipts. The account earned $10.28. Two matched settlements together lost $2.40. One mixed settlement still needs review.</noscript>
+  <div class="book">
+    <section class="totals" aria-label="Comparison after fees">
+      <div><h2>Whole account</h2><strong id="whole"></strong><span id="wholeNote"></span></div>
+      <div><h2>Journal-linked</h2><strong id="linked"></strong><span id="linkedNote"></span></div>
+    </section>
+    <section class="ledger" aria-labelledby="ledgerTitle">
+      <div class="ledgerHead">
+        <h2 id="ledgerTitle">Settlement ledger</h2>
+        <span class="micro">Net of fees</span>
+      </div>
+      <details class="market" id="market0">
+        <summary>
+          <svg viewBox="0 0 84 56" width="82" height="55" aria-hidden="true">
+            <rect width="84" height="56" fill="#b9e8dc"/>
+            <circle cx="65" cy="13" r="8" fill="#ffed9c"/>
+            <path fill="#5fa89b" d="M0 30 18 11l17 19 9-7 9 7 31-5v22H0z"/>
+            <path fill="#3a8f91" d="M0 32h84v24H0z"/>
+            <path fill="#f5f3e7" d="M11 32h59l-8 10H23z"/>
+            <path fill="#143e42" d="M7 33h68L62 44H24zM22 25h41v7H22zM39 12h5v8h-5z"/>
+            <path fill="#fcf9ef" d="M19 30v-7h12v-5h20v5h13v7z"/>
+            <path d="M24 27h36m-25-6h13" stroke="#215257" stroke-width="3" stroke-dasharray="5 2"/>
+            <path d="M12 46h24m7 2h25M0 50h19m43-13h22" stroke="#a8e9dd" stroke-width="2"/>
+            <path d="M40 12h5" stroke="#e76342" stroke-width="3"/>
+          </svg>
+          <span class="name">Harbor ferry<small id="qty0"></small></span>
+          <span class="pill" id="status0"></span>
+          <strong id="net0"></strong>
+          <span class="expand" aria-hidden="true"></span>
+        </summary>
+        <div class="breakdown">
+          <div><span>Payout</span><b id="payout0"></b></div>
+          <div><span>Cost</span><b id="cost0"></b></div>
+          <div><span>Fees</span><b id="fee0"></b></div>
+          <p id="reason0"></p>
+        </div>
+      </details>
+      <details class="market" id="market1">
+        <summary>
+          <svg viewBox="0 0 84 56" width="82" height="55" aria-hidden="true">
+            <rect width="84" height="56" fill="#253c61"/>
+            <circle cx="67" cy="14" r="8" fill="#ffdd8d"/>
+            <path d="M0 22h8V8h8v18h6V15h11v11h7v-6h9v5h35v31H0z" fill="#596b92"/>
+            <path d="M4 11h3m31 0h1m15-5h1m-29 1h1" stroke="#fffafb" stroke-width="1.8"/>
+            <path d="M0 42h84v14H0z" fill="#161f32"/>
+            <path d="M0 43h84M0 49h84" stroke="#bdc0cc" stroke-width="1.4"/>
+            <path d="M-3 20h44c14 0 21 7 34 15 6 4 5 6-1 6H-3z" fill="#f6f2df"/>
+            <path d="M-1 35h75" stroke="#ec714d" stroke-width="4"/>
+            <path d="M44 22c8 0 16 6 22 10H49zM-1 25h41v6H-1z" fill="#143449"/>
+            <path d="M3 28h36" stroke="#ffd88e" stroke-width="4" stroke-dasharray="6 3"/>
+            <path d="M71 37h4" stroke="#ffe99e" stroke-width="2"/>
+          </svg>
+          <span class="name">Night train<small id="qty1"></small></span>
+          <span class="pill" id="status1"></span>
+          <strong id="net1"></strong>
+          <span class="expand" aria-hidden="true"></span>
+        </summary>
+        <div class="breakdown">
+          <div><span>Payout</span><b id="payout1"></b></div>
+          <div><span>Cost</span><b id="cost1"></b></div>
+          <div><span>Fees</span><b id="fee1"></b></div>
+          <p id="reason1"></p>
+        </div>
+      </details>
+      <details class="market" id="market2">
+        <summary>
+          <svg viewBox="0 0 84 56" width="82" height="55" aria-hidden="true">
+            <rect width="84" height="56" fill="#ffd7b3"/>
+            <circle cx="21" cy="19" r="13" fill="#fff2bb"/>
+            <path d="M0 28h84v28H0z" fill="#d88262"/>
+            <path d="M0 34h30M8 38h19M24 31h23M0 47h13" stroke="#ffd7a8" stroke-width="2"/>
+            <path d="M12 56 33 42l18 1 9-11 24 8v16z" fill="#19534c"/>
+            <path d="m42 43 4-25h10l4 25z" fill="#fff9dc"/>
+            <path d="M45 25h12l1 7H44zM43 16h16v4H43zM51 5l9 6H42z" fill="#ac472e"/>
+            <path d="M46 16v-5h10v5M52 36v7M51 5V2" stroke="#25423c" stroke-width="2.5" fill="none"/>
+            <path d="M32 12q4-4 7 0 4-4 6 0M64 21q3-3 5 0 3-3 5 0" stroke="#283f36" stroke-width="1.2" fill="none"/>
+          </svg>
+          <span class="name">East beacon<small id="qty2"></small></span>
+          <span class="pill" id="status2"></span>
+          <strong id="net2"></strong>
+          <span class="expand" aria-hidden="true"></span>
+        </summary>
+        <div class="breakdown">
+          <div><span>Payout</span><b id="payout2"></b></div>
+          <div><span>Cost</span><b id="cost2"></b></div>
+          <div><span>Fees</span><b id="fee2"></b></div>
+          <p id="reason2"></p>
+        </div>
+      </details>
+      <div class="footnote">
+        <span id="feeNote"></span>
+        <span>Open a row for the math.</span>
+      </div>
+    </section>
+    <section id="case" aria-label="Investigation" tabindex="-1">
+      <nav aria-label="Investigation steps">
+        <button id="step0" aria-current="step"><b>1</b> Ownership</button>
+        <button id="step1" disabled><b>2</b> Receipt</button>
+        <button id="step2" disabled><b>3</b> Verdict</button>
+      </nav>
+      <section class="scene" id="scene0" aria-labelledby="h0">
+        <h2 tabindex="-1" id="h0">Who gets the ferry win?</h2>
+        <p>Both orders bought YES. The exchange returned one settlement for all <strong id="ferryUnits"></strong> contracts.</p>
+        <div class="strip" aria-label="Two orders in one settlement">
+          <div class="receipts">
+            <div><span class="micro">Journal <b id="journalId"></b></span><strong id="journalUnits"></strong></div>
+            <div><span class="micro">Manual <b id="manualId"></b></span><strong id="manualUnits"></strong></div>
+          </div>
+          <div class="segments" aria-hidden="true" id="units"></div>
+          <small>The owner confirmed the manual order ID.</small>
+        </div>
+        <h3>How should the journal count this win?</h3>
+        <div class="choices">
+          <button data-pick="all"><span>Credit the entire win</span></button>
+          <button data-pick="split"><span>Split the payout by order size</span></button>
+          <button data-pick="hold"><span>Leave the shared settlement out</span></button>
+        </div>
+        <div class="response" role="status" id="feedback0"></div>
+        <button class="primary" id="next" aria-describedby="feedback0" hidden>Find the missing loss <span aria-hidden="true">→</span></button>
+      </section>
+      <section class="scene" id="scene1" aria-labelledby="h1" hidden>
+        <h2 tabindex="-1" id="h1">Find the missing loss.</h2>
+        <p>The night train missed its deadline. The journal lost the order acknowledgment. Match the request to its final receipt.</p>
+        <div class="strip ticket">
+          <div><span>Journal request</span><strong id="request"></strong></div>
+          <div><span>Exchange receipt</span><strong id="receipt"></strong></div>
+          <div><span>Fills</span><strong id="lots"></strong></div>
+        </div>
+        <h3>Which journal correction fits the evidence?</h3>
+        <div class="choices">
+          <button data-pick="requested"><span>Record all 10 requested contracts</span></button>
+          <button data-pick="recover"><span>Link the 6 filled contracts</span></button>
+          <button data-pick="manual"><span>Mark the order as manual</span></button>
+        </div>
+        <div class="response" role="status" id="feedback1"></div>
+        <button class="primary" id="finish" aria-describedby="feedback1" hidden>See the verdict <span aria-hidden="true">→</span></button>
+      </section>
+      <section class="scene" id="scene2" aria-labelledby="h2" hidden>
+        <div class="eyebrow verdictFlag">Review required</div>
+        <h2 tabindex="-1" id="h2">A profit hid a loss.</h2>
+        <p id="explain"></p>
+        <div class="strip reconciliation">
+          <div><span>Matched settlements</span><b id="matched"></b></div>
+          <div><span>Shared ferry settlement</span><b id="excluded"></b></div>
+          <div><strong>Whole account</strong><b id="total"></b></div>
+        </div>
+        <p>Keep the ferry under owner review. Two matched outcomes cannot establish a strategy’s performance or who placed each order.</p>
+        <div class="stress">
+          <label for="cost">Extra cost per matched contract</label>
+          <output id="extra" for="cost">0¢</output>
+          <input id="cost" min="0" max="5" value="0" type="range" step="1">
+          <span id="stressNote"></span>
+          <output id="stressed" for="cost"></output>
+        </div>
+        <button class="primary" id="restart">Run the case again <span aria-hidden="true">↺</span></button>
+      </section>
+    </section>
+  </div>
+  <div class="privacy">
+    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3M12 14v3"/></svg>
+    <span>Fictional data only. This file works offline and makes no account changes.</span>
+  </div>
+  <aside id="how">
+    <details>
+      <summary>What counts as evidence?</summary>
+      <div>
+        <p><strong>Order identity.</strong> Match the request ID to an exchange order and the order to its fills. A label, device or time alone cannot prove who placed it.</p>
+        <p><strong>Settlement coverage.</strong> Match the full position’s side, quantity and cost. Keep shared or unclear activity in account totals and out of strategy claims.</p>
+        <p><strong>Performance.</strong> Net settlement equals payout less purchase cost and fees. A portfolio review also needs cash flows, open positions and the full history of exits.</p>
+      </div>
+    </details>
+  </aside>
+</main>
+<footer><span>Kalshi AI trading bot</span><span>Shared account study · 01</span></footer>
+<script>
+"use strict";
+const example = {"account_cents":1028,"after":{"excluded_cents":1268,"linked":["TRAIN","BEACON"],"linked_cents":-240,"linked_units":11,"sources":{"issues":["mixed"],"journal_routes":{"cli":3},"observed":["journal_linked","manual_confirmed"],"orders":{"journal_linked":3,"manual_confirmed":1},"review_required":true},"unassigned_settlements":1,"verdict":"ATTRIBUTION REVIEW REQUIRED. Verify unassigned buys and older outcomes. The metrics describe only the scored journal sample."},"before":{"excluded_cents":886,"linked":["BEACON"],"linked_cents":142,"linked_units":5,"sources":{"issues":["journal_gap","mixed","unassigned"],"journal_routes":{"cli":2},"observed":["journal_linked","manual_confirmed","unassigned"],"orders":{"journal_linked":2,"manual_confirmed":1,"unassigned":1},"review_required":true},"unassigned_settlements":2,"verdict":"ATTRIBUTION REVIEW REQUIRED. Verify unassigned buys and older outcomes. The metrics describe only the scored journal sample."},"fees_cents":50,"markets":[{"cost_cents":700,"fee_cents":32,"id":"FERRY","net_cents":1268,"result":"yes","revenue_cents":2000,"side":"yes","units":20},{"cost_cents":372,"fee_cents":10,"id":"TRAIN","net_cents":-382,"result":"no","revenue_cents":0,"side":"yes","units":6},{"cost_cents":350,"fee_cents":8,"id":"BEACON","net_cents":142,"result":"no","revenue_cents":500,"side":"no","units":5}],"recovery":{"filled":6,"lots":[4,2],"order":"T-42","request":"REQ-42","requested":10},"shared":{"journal":"F-17","journal_units":4,"manual":"F-23","manual_units":16}};
+const el = id => document.getElementById(id);
+const text = (id, value) => { el(id).textContent = value; };
+const usd = value => "$" + (Math.abs(value) / 100).toFixed(2);
+const signed = value => (value < 0 ? "−" : value > 0 ? "+" : "") + usd(value);
+const color = (id, value) => {
+  text(id, signed(value));
+  el(id).className = value < 0 ? "negative" : "positive";
+};
+const { markets, recovery, shared, account_cents, before, after } = example;
+const explanations = {
+  all: "That would give the journal credit for 16 contracts the owner bought manually. Try another choice.",
+  split: "A proportional split would estimate each order’s result. The exchange settled the combined position. Look for the choice that avoids an estimate.",
+  hold: "Correct. Keep the full win in the account. The journal’s four contracts cannot explain the entire settlement.",
+  requested: "Only six contracts filled. The other four were canceled. Use the final receipt to correct the journal.",
+  manual: "The owner confirmed a different order. This receipt has an exact request ID match in the journal.",
+  recover: "Matched. The loss now appears in the journal subset. It moved from " + signed(before.linked_cents) + " to " + signed(after.linked_cents) + ". The account total stayed the same."
+};
+const answers = ["hold", "recover"];
+const choices = Array.from(document.querySelectorAll("[data-pick]"));
+const steps = [0, 1, 2];
+const disclosures = Array.from(document.querySelectorAll("details"));
+let completed = 0;
+
+function displayEvidence() {
+  color("whole", account_cents);
+  const units = markets.reduce((sum, m) => sum + m.units, 0);
+  text("wholeNote", markets.length + " settlements · " + units + " contracts");
+  text("feeNote", usd(example.fees_cents) + " in fees included.");
+  markets.forEach((m, i) => {
+    text("qty" + i, m.units + " " + m.side.toUpperCase() + " · " + (m.result === m.side ? "Won" : "Lost"));
+    color("net" + i, m.net_cents);
+    text("payout" + i, usd(m.revenue_cents));
+    text("cost" + i, "−" + usd(m.cost_cents));
+    text("fee" + i, "−" + usd(m.fee_cents));
+  });
+  text("ferryUnits", markets[0].units);
+  text("journalId", shared.journal);
+  text("manualId", shared.manual);
+  text("journalUnits", shared.journal_units + " contracts");
+  text("manualUnits", shared.manual_units + " contracts");
+  for (let i = 0; i < markets[0].units; i++) {
+    const marker = document.createElement("i");
+    if (i < shared.journal_units) marker.classList.add("recorded");
+    el("units").appendChild(marker);
+  }
+  text("request", recovery.request + " · " + recovery.requested + " YES");
+  text("receipt", recovery.request + " → " + recovery.order);
+  text("lots", recovery.lots.join(" + ") + " · " + (recovery.requested - recovery.filled) + " canceled");
+  text("matched", signed(after.linked_cents));
+  text("excluded", signed(after.excluded_cents));
+  text("total", signed(account_cents));
+  text("explain", "Recovering the train receipt changed the journal result from " +
+    signed(before.linked_cents) + " to " + signed(after.linked_cents) + ". The account still earned " +
+    usd(account_cents) + ".");
+}
+
+function refreshTotals() {
+  const matched = completed === 2;
+  const sample = matched ? after : before;
+  color("linked", sample.linked_cents);
+  text("linkedNote", sample.linked.length + " of " + markets.length + " settlements matched");
+  markets.forEach((m, i) => {
+    const state = sample.linked.includes(m.id) ? "Linked" : i === 0 ? "Mixed" : "Unassigned";
+    text("status" + i, state);
+    el("status" + i).dataset.state = state;
+  });
+  text("reason0", "One payout covers two orders. The journal accounts for four of the twenty contracts. The rest are owner-confirmed manual activity.");
+  text("reason1", matched
+    ? "The request and order IDs match. Two fills explain all six contracts and the purchase cost. The remaining four contracts were canceled."
+    : "The exchange recorded a loss. The journal still needs a matching order receipt. Leave this order unassigned until then.");
+  text("reason2", "One journal entry explains the entire settlement. Its order ID, side, total cost and five filled contracts match.");
+}
+
+function stress() {
+  const cents = Number(el("cost").value);
+  const impact = cents * after.linked_units;
+  text("extra", cents + "¢");
+  el("cost").setAttribute("aria-valuetext", cents + " extra cents per contract");
+  text("stressNote", "Adjusted net · " + after.linked_units + " contracts");
+  text("stressed", signed(after.linked_cents - impact));
+}
+
+function show(index, focus) {
+  if (index > completed) return;
+  steps.forEach(i => {
+    const node = el("step" + i);
+    node.disabled = i > completed;
+    if (i === index) node.setAttribute("aria-current", "step");
+    else node.removeAttribute("aria-current");
+    el("scene" + i).hidden = i !== index;
+  });
+  if (focus) {
+    const heading = el("h" + index);
+    heading.focus({ preventScroll: true });
+    const bounds = heading.getBoundingClientRect();
+    if (bounds.top < 64 || bounds.bottom > innerHeight - 150) {
+      heading.scrollIntoView({ block: "start" });
+    }
+  }
+}
+
+function choose(button, keyboard) {
+  const scene = button.closest(".scene");
+  const index = Number(scene.id.slice(-1));
+  if (index !== completed) return;
+  const pick = button.dataset.pick;
+  const correct = answers[index] === pick;
+  const feedback = el("feedback" + index);
+  scene.querySelectorAll("[data-pick]").forEach(choice => {
+    delete choice.dataset.answer;
+    choice.setAttribute("aria-pressed", choice === button ? "true" : "false");
+    if (correct && choice !== button) choice.hidden = true;
+  });
+  button.dataset.answer = correct ? "right" : "wrong";
+  feedback.textContent = explanations[pick];
+  if (!correct) return;
+  feedback.classList.add("solved");
+  button.setAttribute("aria-disabled", "true");
+  completed += 1;
+  el("step" + completed).disabled = false;
+  const next = el(index ? "finish" : "next");
+  next.hidden = false;
+  refreshTotals();
+  if (keyboard) next.focus({ preventScroll: true });
+  if (next.getBoundingClientRect().bottom > innerHeight - 12) next.scrollIntoView({ block: "nearest" });
+}
+
+function reset(focus) {
+  completed = 0;
+  disclosures.forEach(d => d.open = false);
+  choices.forEach(button => {
+    button.hidden = false;
+    button.removeAttribute("aria-disabled");
+    button.setAttribute("aria-pressed", "false");
+    delete button.dataset.answer;
+  });
+  ["feedback0", "feedback1"].forEach(id => {
+    el(id).classList.remove("solved");
+    text(id, "");
+  });
+  el("next").hidden = true;
+  el("finish").hidden = true;
+  el("cost").value = "0";
+  refreshTotals();
+  stress();
+  show(0, focus);
+}
+
+let openBeforePrint = [];
+window.addEventListener("beforeprint", () => {
+  openBeforePrint = disclosures.map(d => d.open);
+  disclosures.forEach(d => d.open = true);
+});
+window.addEventListener("afterprint", () => {
+  disclosures.forEach((d, i) => d.open = openBeforePrint[i]);
+});
+choices.forEach(button => button.addEventListener("click", event => choose(button, event.detail === 0)));
+steps.forEach(i => el("step" + i).addEventListener("click", () => show(i, true)));
+el("next").addEventListener("click", () => show(1, true));
+el("finish").addEventListener("click", () => show(2, true));
+el("cost").addEventListener("input", stress);
+el("reset").addEventListener("click", () => reset(true));
+el("restart").addEventListener("click", () => reset(true));
+el("print").addEventListener("click", () => window.print());
+displayEvidence();
+reset(false);
+</script>
+</body>
+</html>

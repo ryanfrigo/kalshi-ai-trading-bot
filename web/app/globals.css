@@ -1,0 +1,55 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/geist-latin.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/fonts/geist-mono-latin.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+:root {
+  color-scheme: light;
+  --sans: "Geist", "Helvetica Neue", sans-serif;
+  --mono: "Geist Mono", ui-monospace, monospace;
+  --paper: #fcfcfa;
+  --ink: #1a1a18;
+  --body: #545551;
+  --faint: #686a64;
+  --rule: #e7e7e2;
+  --accent-ink: #af3608;
+  --poppy: #fb551c;
+  --width: 1160px;
+  --gutter: clamp(21px, 5vw, 72px);
+  --header: 73px;
+}
+html { scroll-padding-top: calc(var(--header) + 20px); }
+/* Animate deliberate jumps only. A pending fragment animation can scroll
+   the restored link off screen on Back. The file viewer owns its scrolling. */
+@media (prefers-reduced-motion: no-preference) {
+  html:where(:has(a:focus, a:active, button:focus, button:active)) { scroll-behavior: smooth; }
+}
+/* When Back expands a receipt, Firefox can otherwise add its height
+   to the offset that the replay has already restored. */
+html:has(#replay-bill-link:focus, #replay-starter-link:focus) { overflow-anchor: none; }
+body { margin: 0; color: var(--ink); background: var(--paper); font: 400 16px/1.5 var(--sans); letter-spacing: -.012em; -webkit-font-smoothing: antialiased; }
+code, pre, kbd { font-family: var(--mono); }
+::selection { color: #24170c; background: #ffd7b5; }
+:focus-visible { outline: 3px solid #3273d2; outline-offset: 4px; }
+button, select, summary, input[type="range"] { cursor: pointer; }
+button:disabled { cursor: default; }
+a, button, summary, input, select { -webkit-tap-highlight-color: transparent; }
+svg { flex-shrink: 0; }
+.skip-link { position: fixed; left: 12px; top: 10px; z-index: 100; padding: 10px; border-radius: 6px; background: white; color: var(--ink); transform: translateY(-150%); }
+.skip-link:focus { transform: none; }
+@media print { .skip-link { display: none; } }
+@media(max-width: 760px) { :root { --header: 63px; } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

@@ -1,0 +1,111 @@
+{
+  "lab": {
+    "command": "kalshi-lab-mcp",
+    "label": "Lab",
+    "headline": "Practice on fictional markets.",
+    "advice": "Start here. All four examples run locally with invented data. No keys or account required.",
+    "tools": [
+      {
+        "name": "book_demo",
+        "access": "example",
+        "note": "See how much of a sample order would fill at each price."
+      },
+      {
+        "name": "ownership_demo",
+        "access": "example",
+        "note": "Separate manual and automated activity in a fictional account."
+      },
+      {
+        "name": "statement_demo",
+        "access": "example",
+        "note": "Find a missing receipt or mismatched fee."
+      },
+      {
+        "name": "payoff_demo",
+        "access": "example",
+        "note": "Estimate costs and break-even on a hypothetical contract."
+      }
+    ]
+  },
+  "review": {
+    "command": "kalshi-review-mcp",
+    "label": "Review",
+    "headline": "Check an account without order tools.",
+    "advice": "Checkup reads your configured account and local records. Your AI gets a review flag and issue codes. A clean check grants no trading permission.",
+    "tools": [
+      {
+        "name": "quote",
+        "access": "offline",
+        "note": "Estimate fees and payoff offline from the numbers you supply."
+      },
+      {
+        "name": "checkup",
+        "access": "check",
+        "note": "Read account data and local evidence. Return a review flag and issue codes."
+      }
+    ]
+  },
+  "trading": {
+    "command": "kalshi-mcp",
+    "label": "Trading",
+    "headline": "This server can place live orders.",
+    "advice": "A model can supply confirm=true. The preview default cannot enforce human approval. Keep this server disconnected for review-only work.",
+    "tools": [
+      {
+        "name": "trade",
+        "access": "order",
+        "note": "Preview a purchase or submit a live order with confirmation."
+      },
+      {
+        "name": "close",
+        "access": "order",
+        "note": "Preview a sale or submit a live order that can reduce a position."
+      },
+      {
+        "name": "settle",
+        "access": "append",
+        "note": "Read account settlements and append new entries to a local log."
+      },
+      {
+        "name": "learnings",
+        "access": "update",
+        "note": "Preview by default. With dry=false, update the local journal and save new learnings."
+      },
+      {
+        "name": "brief",
+        "access": "private",
+        "note": "Show balances, positions, resting orders and a risk preview."
+      },
+      {
+        "name": "status",
+        "access": "private",
+        "note": "Show private account values and a summary of positions."
+      },
+      {
+        "name": "history",
+        "access": "records",
+        "note": "Read up to 500 recent entries and totals from an inactive local database."
+      },
+      {
+        "name": "scores",
+        "access": "records",
+        "note": "Read saved category scores and blocks from an inactive local database."
+      },
+      {
+        "name": "edge",
+        "access": "private",
+        "note": "Compare recorded forecasts with outcomes using private records."
+      },
+      {
+        "name": "policy",
+        "access": "private",
+        "note": "Summarize rules inferred from the account’s settled records."
+      },
+      {
+        "name": "hunt",
+        "access": "market",
+        "note": "Read market data using the configured client. Limit each list to 50 rows."
+      }
+    ]
+  }
+}

@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The Kalshi Bot Operator’s Playbook</title>
+  <meta name="description" content="Start a keyless demo, check setup, review a paper trial and troubleshoot a quiet Kalshi bot.">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-EknP5LjWsEXkXsM6mtpFi4ltbADXfATRvQJnjnjOnEw='">
+  <style>
+    * { box-sizing:border-box }
+    :root { color-scheme:light; font:17px/1.65 -apple-system,BlinkMacSystemFont,"Helvetica Neue","Segoe UI",Arial,sans-serif; color:#51524e; background:#fcfcfa }
+    body { margin:0; overflow-wrap:anywhere; letter-spacing:-.012em }
+    nav,footer,.brand,header a { display:flex; align-items:center; gap:9px }
+    nav,footer { justify-content:space-between; flex-wrap:wrap; margin:auto; padding:16px 0; width:min(1036px,90%); font-size:14px }
+    nav { border-bottom:1px solid #e7e7e2 }
+    .brand { color:#1a1a18; font-size:21px; font-weight:680; letter-spacing:-.05em }
+    .brand svg { width:29px; height:29px; color:#fb551c }
+    nav a,footer a { min-height:44px; display:flex; align-items:center; text-decoration:none }
+    nav a:hover,footer a:hover { text-decoration:underline }
+    a { color:#aa3309; font-weight:532; text-underline-offset:4px }
+    a:hover { color:#1a1a18 }
+    :focus-visible { outline:3px solid #3273d2; outline-offset:4px }
+    main { width:min(730px,90%); margin:60px auto }
+    header { border-bottom:1px solid #e7e7e2; padding:0 0 24px }
+    header span { font-size:14px; color:#a8370b; font-weight:575 }
+    h1,h2 { font-weight:595; line-height:1.11; letter-spacing:-.045em; color:#191a17 }
+    h1 { margin:17px 0 21px; font-size:clamp(42px,5.5vw,66px); text-wrap:balance }
+    h1 b { color:#fb551c }
+    header p { font-size:clamp(18px,2vw,20px); line-height:1.54; letter-spacing:-.021em }
+    h2 { display:flex; gap:16px; margin:46px 0 18px; font-size:clamp(24px,3vw,31px); line-height:1.25; text-wrap:pretty }
+    h2 span { font:540 .57em/1 ui-monospace,monospace; padding-top:.55em; color:#b4380c; letter-spacing:0 }
+    p,li { margin:.85em 0; text-wrap:pretty }
+    ul,ol { padding-left:1.2em }
+    li::marker { color:#b4380c }
+    code { font: .89em/1.65 "SFMono-Regular",Consolas,monospace; color:#242421 }
+    pre,.note { border-radius:13px; padding:21px 24px; margin:24px 0 }
+    pre { background:#20211f; white-space:pre-wrap; font-size:16px }
+    pre code { color:#f5f5ed }
+    .note { background:#fff0e3; color:#573c2a; font-size:16px }
+    footer { border-top:1px solid #e7e7e2; margin-bottom:27px }
+    @media(max-width:560px) {
+      main { margin:35px auto; width:calc(100% - 40px) }
+      body { font-size:16px }
+      nav { font-size:13px; padding:10px 0 }
+      .brand { font-size:18px; gap:5px }
+      .brand svg { width:24px }
+      h2 { margin-top:34px; gap:11px }
+      pre,.note { padding:16px; font-size:15px }
+      header { padding-bottom:14px }
+    }
+    @media print {
+      body { color:#181818; font-size:11pt }
+      main { margin:0; width:auto }
+      nav,footer { display:none }
+      h1 { font-size:26pt }
+      h2 { font-size:16pt; margin-top:18pt; break-after:avoid }
+      pre,.note { color:black; background:white; border:1px solid #aaa; break-inside:avoid; font-size:10pt }
+      pre code { color:black }
+      a { color:inherit }
+    }
+  </style>
+</head>
+<body>
+  <nav><a class="brand" href="/"><svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M2 3.5h7.8v25H2zM11.6 15.9 21.8 3.5h9.4L20.5 15.9l10.9 12.6h-9.9z"/></svg>KalshiBot</a><a href="/guide/sample">Free chapter →</a></nav>
+  <main>
+    <header>
+      <span>Free field guide</span>
+      <h1>The Operator’s Playbook<b>.</b></h1>
+      <p>Get the Python toolkit running, find out why a scan was quiet and check the record before trusting a result. Start offline.</p>
+    </header>
+
+    <h2><span>01</span>Run a demo without credentials</h2>
+    <p>Try the <a href="start.html">fictional tour</a> without installing anything. For a missing command, a failed self-test or the preview branch, use the <a href="setup.html">offline setup guide</a>. It accepts only preset choices.</p>
+    <p>To recreate the replay example on macOS or Linux, start in an empty folder with Python 3.12. Review the <a href="https://github.com/ryanfrigo/kalshi-ai-trading-bot/tree/cef358a552dbaa494969fabc64ad8f317efbe34b">pinned Python source</a> first. Installation needs internet access. Both demos run offline.</p>
+    <pre><code>python3.12 -m venv .venv
+.venv/bin/python -m pip install "https://github.com/ryanfrigo/kalshi-ai-trading-bot/archive/cef358a552dbaa494969fabc64ad8f317efbe34b.zip"
+.venv/bin/kalshi-bot demo --quiet --seed 6 --html
+.venv/bin/kalshi-bot demo --quiet --seed 2</code></pre>
+    <p>Open <code>data/reports/demo.html</code> for the first run. Windows users can copy the equivalent commands in <a href="/replay#how-it-works">Quickstart</a>.</p>
+    <p>Compare the reported fees, drawdown and closed profit. Both runs use generated data. The second seed shows how much the result can depend on the sample.</p>
+    <p class="note">Try the <a href="/tools/kalshi-fee-calculator">fee calculator</a> with ten contracts at 40¢. Move the extra cost from zero to one cent. The estimated break-even probability rises from 41.70% to 42.70% under the taker assumption.</p>
+
+    <h2><span>02</span>Check authentication locally</h2>
+    <p>Only connect an account if you need authenticated features. Read the README for your revision. If you installed the preview above, use <code>.venv/bin/kalshi-bot setup --help</code> to review its options. Setup can write a local key file and configuration. Use a private directory with restricted permissions, separate from synchronized folders. Use read-only permissions where available for review.</p>
+    <ul>
+      <li>Keep the key ID paired with the correct signing key and environment. Check the file path and clock before retrying a 401.</li>
+      <li>Read the <a href="https://docs.kalshi.com/getting_started/quick_start_authenticated_requests">official authentication guide</a> before using authenticated diagnostics. Treat diagnostics as sensitive.</li>
+      <li>Never paste keys, full responses, positions or logs into an issue or a chatbot. Reproduce problems with fictional values.</li>
+    </ul>
+
+    <h2><span>03</span>Investigate a quiet scan</h2>
+    <p>Use <code>.venv/bin/kalshi-bot run --help</code> to confirm the modes in your version. The AI paper route can call a paid model. Review <a href="/guide/sample">model budgets</a> before running it.</p>
+    <ol>
+      <li>Check the latest successful data timestamp, API errors, pagination and whether the expected markets have both a price and size. Use the <a href="/reference/kalshi-fields">field map</a> to check units.</li>
+      <li>Check whether the scan found no eligible markets, rejected a signal, lost the model connection or stopped at a risk limit. Keep counts for each stage. Missing prices and quantities require investigation.</li>
+      <li>Check the governor, saved policy and local runtime directory. Preserve the original records. Leave loss limits in place while you diagnose the problem.</li>
+    </ol>
+
+    <h2><span>04</span>Keep a paper record you can reproduce</h2>
+    <p>Pick a fixed window and log forecasts before each outcome. Include skipped opportunities, entry depth, expected fees, stale data and missing settlements. Group markets tied to the same event. Compare the model with the entry price on the same outcomes and stress costs using the <a href="/tools/kalshi-edge-calculator">edge calculator</a>.</p>
+    <p>For longer runs, separate paper and account state, monitor free space and record the last successful cycle. Rehearse a restart on a copy. Check for an existing process and pending work first. Stopping a program leaves exchange orders and holdings in place.</p>
+    <p class="note">Check fills, cash movements, fees, open orders and positions directly against the exchange. If a submission times out, reconcile its original identifier before any retry. Keep all trading decisions under human review.</p>
+
+    <h2><span>05</span>Decide what the evidence supports</h2>
+    <p>Check whether the same conclusion holds after fees, delayed fills and removal of the largest event. Keep simulations, paper estimates and verified account results separate. If records are incomplete, record the gap. Trading can lose money.</p>
+  </main>
+  <footer><a href="/guide">Guide contents</a><a href="/#tools">All free tools</a></footer>
+</body>
+</html>

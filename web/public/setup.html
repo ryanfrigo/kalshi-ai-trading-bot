@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-ODCj/gHXqrbFsIUE/ZWuN/oxGa9OdoFf8x3EWLOYciU='; script-src 'sha256-iEBEOZgqJJyMrT0FLmLGKHFH0QHQ0oNhIYv3RaPyrF4='">
+<meta name="referrer" content="no-referrer">
+<title>Offline setup guide · KalshiBot</title>
+<style>
+* {box-sizing:border-box}
+:root {
+  color-scheme:light;
+  --ink:#1a1a18; --muted:#545551; --action:#ae370b;
+  --line:#e2e2db; --accent:#ff9768; --paper:#fcfcfa;
+  --mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+  font:16px/1.48 -apple-system,BlinkMacSystemFont,"Helvetica Neue","Segoe UI",Arial,sans-serif;
+}
+body {margin:0;color:var(--ink);background:var(--paper);min-height:100vh}
+[hidden]{display:none!important}
+.mast,main {width:min(1036px,90%);margin:auto}
+.mast,.brand,.hero,.tag,.overline,.toolbar,.foot,.smallActions {display:flex;align-items:center;justify-content:space-between;gap:16px}
+.mast {padding:16px 0;border-bottom:1px solid #e7e7e2}
+.brand {gap:10px;font-weight:685;letter-spacing:-.051em;font-size:19px}
+.mark{display:grid;place-items:center;width:29px;height:29px;color:#fb551c}
+.mark svg{width:100%;height:100%}
+.divider {height:19px;margin:0 4px;border-left:1px solid #ddddd6}
+.kicker,.overline,#terminal {font:600 11px/1.4 var(--mono);text-transform:uppercase;letter-spacing:.1em}
+.kicker {color:var(--muted)}
+a,button,summary {color:var(--action);font:inherit;cursor:pointer;font-weight:550;text-underline-offset:.2em}
+button {border:0;padding:0;background:transparent}
+a:hover,button:hover,summary:hover {text-decoration:underline}
+:focus-visible, .options input:focus-visible + span {outline:3px solid #2767d6;outline-offset:4px}
+.open {font-size:14px;min-height:44px;display:flex;align-items:center;gap:8px;padding:7px 16px;border:1px solid #d9dad4;border-radius:8px;text-decoration:none;color:var(--ink);background:white}
+.open:hover {background:#f4f4ef;text-decoration:none}
+.open span {font-size:1.15em;line-height:1}
+.hero {padding:clamp(28px,5vw,59px) 0 32px;align-items:flex-end}
+h1,h2,p,pre {margin:0}
+h1 {font-weight:600;font-size:clamp(39px,5vw,66px);line-height:1.06;letter-spacing:-.049em;text-wrap:balance}
+h1 span {color:#fb551c}
+.headline p {margin-top:14px;color:var(--muted);font-size:17px;line-height:1.55}
+.tag {font-size:13px;gap:9px;font-weight:600;color:var(--action);flex-shrink:0;padding-bottom:4px}
+.tag span,.overline i {width:8px;height:8px;border-radius:50%;display:inline-block;background:#d84912;box-shadow:0 0 0 4px #ffe8dc}
+.panel {display:grid;grid-template-columns:44% minmax(0,1fr);border:1px solid #e0e0da;background:#fff;border-radius:16px;box-shadow:0 8px 28px #352b1409}
+.panel > section {min-width:0;padding:clamp(24px,3vw,35px)}
+#controls {display:flex;flex-direction:column;gap:27px}
+#answer {background:#20211f;color:#fbfbf7;border-radius:0 15px 15px 0}
+#answer:focus-visible {outline-color:#3970c4}
+fieldset {border:0;padding:0;margin:0;min-width:0}
+legend,.caption {font-size:15px;font-weight:650;display:block;letter-spacing:-.01em;margin-bottom:10px;padding:0}
+.options {display:flex;gap:3px;background:#f0f0eb;padding:4px;border-radius:12px}
+.options label {position:relative;display:flex;flex:1 1 auto;cursor:pointer}
+.options span {display:flex;align-items:center;justify-content:center;width:100%;text-align:center;font-size:14px;font-weight:550;line-height:1.3;padding:8px;min-height:41px;color:var(--muted);border-radius:9px}
+.options label:hover span {background:#fafaf8}
+.options input,.sr {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.options input:checked+span {color:var(--ink);background:white;box-shadow:0 1px 4px #1a1a1719}
+select {box-sizing:border-box;display:block;width:100%;height:48px;border-radius:10px;border:1px solid #d9dad4;background-color:#fff;color:var(--ink);padding:0 11px;font:inherit;font-weight:550;cursor:pointer}
+.hint {font-size:13px;line-height:1.6;color:var(--muted);margin-top:10px}
+code,pre {font-family:var(--mono);overflow-wrap:anywhere}
+.hint code {font-size:12px}
+#safety {border-top:1px solid var(--line);padding-top:4px}
+#safety legend {padding-right:12px}
+.checks {display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.checks label {cursor:pointer;font-size:14px;padding:10px 9px;border-radius:9px;border:1px solid var(--line);display:flex;align-items:center;gap:8px}
+.checks label:has(input:checked){background:#fff4de;border-color:#ae7229;color:#6a3a00}
+.checks input {width:17px;height:17px;margin:0;accent-color:#7c480b}
+.smallActions {margin-top:auto;font-size:13px}
+.smallActions a {display:none}
+.smallActions button,.foot button {min-height:44px}
+.overline {color:#ffae89;gap:12px}
+.overline i {background:var(--accent);box-shadow:none;margin-right:5px}
+#nextStep {font-weight:450;font-size:10px;letter-spacing:.07em}
+h2 {font-size:clamp(26px,2.6vw,34px);line-height:1.15;letter-spacing:-.04em;margin:22px 0 12px;text-wrap:balance}
+#intro {color:#d7d8d0;line-height:1.55;font-size:16px}
+#commandBox {background:#121310;border:1px solid #494a44;border-radius:13px;padding:11px 17px 17px;margin-top:22px}
+#terminal {color:#c9cbc3;font-size:10px}
+#commandCopy {padding:6px 12px;min-height:44px;background:var(--accent);border-radius:8px;font-size:13px;color:#30200e}
+#commandCopy:focus-visible {outline-color:white}
+pre {white-space:pre-wrap;line-height:1.6;font-size:14px}
+#commandBox pre {margin-top:10px;color:#fff4ea}
+.feedback {font-size:13px}
+.feedback:not(:empty) {display:inline-block;margin:8px 0 0}
+#commandFeedback {color:#ffb891}
+ol {list-style:none;counter-reset:step;margin:24px 0 0;padding:0;display:grid;gap:16px}
+ol li {position:relative;counter-increment:step;padding-left:36px;font-size:15px;line-height:1.57;color:#e5e6df;overflow-wrap:anywhere}
+ol li::before {content:counter(step);position:absolute;left:0;top:0;width:23px;height:23px;display:grid;place-items:center;border-radius:50%;background:#483225;font:600 12px var(--mono);color:#ffc4a6}
+.foot {font-size:13px;color:var(--muted);margin:15px 0 32px}
+.foot button {flex-shrink:0}
+details {margin-top:18px;border:1px solid #e0e0da;border-radius:15px;background:white}
+summary {padding:16px 22px}
+details>div {padding:0 22px 21px;font-size:14px;color:var(--muted)}
+#summary {padding:14px;background:#f5f5f1;font-size:13px;margin:12px 0;border-radius:8px;color:var(--ink)}
+#summaryCopy {margin-right:14px;text-decoration:underline;min-height:44px}
+noscript {display:block;padding:24px;background:#fff;border:1px solid var(--line);border-radius:14px}
+noscript p {margin-bottom:1em}
+@media(max-width:920px) {
+  .mast,main {width:94%}
+  .panel {grid-template-columns:45% minmax(0,1fr)}
+  .panel > section {padding:24px}
+  .options span {font-size:13px;padding:7px}
+  .checks label {font-size:13px;padding:8px 6px;gap:5px}
+}
+@media(max-width:760px) {
+  .mast,main {width:min(92%,600px)}
+  .mast {padding:15px 0}
+  .hero {display:block;padding:26px 0}
+  .tag {display:none}
+  .headline p {font-size:15px;margin-top:10px}
+  h1 {font-size:clamp(36px,8vw,48px)}
+  .panel {display:block;border-radius:18px}
+  #controls {gap:20px}
+  .smallActions a {display:block;padding:6px 0}
+  #answer {border-radius:0 0 17px 17px}
+  .options span {font-size:14px;min-height:44px}
+  .checks label {font-size:14px;padding:10px 9px}
+  .foot {align-items:baseline;gap:20px}
+  .foot p {max-width:34ch}
+}
+@media(max-width:470px) {
+  .brand {font-size:17px;gap:7px}
+  .kicker,.divider {display:none}
+  .open {font-size:13px;padding:6px 12px}
+  .panel>section {padding:21px 17px}
+  .options span {font-size:13px;padding:6px}
+  .checks label {font-size:13px;padding:9px 6px;gap:6px}
+  .overline {font-size:10px}
+  #nextStep {font-size:9px}
+  .foot {font-size:12px}
+  .hint {font-size:12.5px}
+  #commandBox {padding:9px 12px 14px}
+  #commandBox pre {font-size:13px}
+}
+@media(max-width:360px) {
+  .checks {grid-template-columns:1fr}
+  #nextStep {display:none}
+}
+@media(forced-colors:active) {
+  .options input:checked+span {outline:3px solid SelectedItem}
+}
+@media print {
+  @page {margin:15mm}
+  body {background:white;font-size:11pt}
+  .mast,main {width:100%}
+  .mast {padding:4pt 0}
+  .mark,button,.tag,.open,details,.hint,.smallActions,.options label:not(:has(input:checked)),.checks label:not(:has(input:checked)) {display:none!important}
+  .hero {padding:14pt 0}
+  h1 {font-size:26pt}
+  .headline p {font-size:10pt}
+  .panel {display:block;border:0;box-shadow:none}
+  #controls {display:flex;flex-direction:row;flex-wrap:wrap;gap:14pt;align-items:flex-start;padding:0 0 14pt}
+  .panel * {box-shadow:none!important;background:white!important;color:#1a1a18!important}
+  #controls>*,#answer,#commandBox,select {border:0;padding:0}
+  .options,.checks {display:flex;flex-wrap:wrap;gap:8pt;padding:0}
+  .checks input {display:none}
+  .options span,.checks label,select {font-size:10pt;padding:0;min-height:0;height:auto;border:0}
+  legend,.caption {font-size:10pt;margin-bottom:3pt}
+  select {appearance:none}
+  #answer {border-top:1px solid #e0e0da;padding:14pt 0}
+  h2 {font-size:19pt;margin:10pt 0}
+  #commandBox {border:1px solid #e0e0da;padding:10pt;margin-top:10pt}
+  #commandBox pre {margin-top:3pt}
+  #commandFeedback {display:none}
+  #intro,ol li {font-size:11pt}
+  ol {gap:8pt;margin-top:12pt}
+  ol li {padding-left:22pt;break-inside:avoid}
+  ol li::before {border:1px solid #bfbfb9;color:#1a1a18;background:white;width:17px;height:17px}
+  .foot {font-size:9pt;margin-top:16pt}
+}
+</style>
+</head>
+<body>
+<header class="mast">
+  <div class="brand"><span class="mark" aria-hidden="true"><svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M2 3.5h7.8v25H2zM11.6 15.9 21.8 3.5h9.4L20.5 15.9l10.9 12.6h-9.9z"/></svg></span> KalshiBot <span class="divider"></span> <span class="kicker">Setup guide</span></div>
+  <a href="start.html" target="_blank" rel="noopener noreferrer" class="open">Open tour <span aria-hidden="true">↗</span></a>
+</header>
+<main>
+  <section class="hero">
+    <div class="headline">
+      <h1>Get the demo running<span>.</span></h1>
+      <p>Choose what you see. Keep credentials and terminal output private.</p>
+    </div>
+    <span class="tag"><span aria-hidden="true"></span> No account needed</span>
+  </section>
+  <noscript>
+    <h2>Use the offline tour</h2>
+    <p>The setup controls need JavaScript. Open the <a href="start.html">local tour</a> in a browser with JavaScript enabled to try the fictional examples.</p>
+    <p>From a fresh preview checkout, use Python 3.12 or later. For macOS or Linux with Python 3.12, run <code>python3.12 -B -S cli.py tour</code>. For Windows use <code>py -3.12 -B -S cli.py tour</code>. Open <code>data/reports/tour.html</code>.</p>
+    <p>If the tool is installed, run <code>kalshi-bot self-test</code>. Review failed checks privately before sharing a description of the problem.</p>
+  </noscript>
+  <div id="interactive" hidden>
+    <div class="panel">
+      <section id="controls" aria-label="Setup choices">
+        <fieldset class="modes">
+          <legend>Where are you stuck?</legend>
+          <div class="options">
+            <label><input type="radio" name="scenario" value="first" checked id="first"><span>First run</span></label>
+            <label><input type="radio" name="scenario" value="missing"><span>Command missing</span></label>
+            <label><input type="radio" name="scenario" value="failed"><span>Check failed</span></label>
+          </div>
+        </fieldset>
+        <div class="group">
+          <label class="caption" for="edition">Which version do you have?</label>
+          <select id="edition">
+            <option value="source">Preview checkout</option>
+            <option value="installed">Installed preview</option>
+            <option value="other">Main or unsure</option>
+          </select>
+          <p class="hint">The preview branch is <code>review/verified-toolkit</code>. Choose <b>Main or unsure</b> for the default installer.</p>
+        </div>
+        <fieldset>
+          <legend>Operating system</legend>
+          <div class="options">
+            <label><input type="radio" name="system" value="unix" checked><span>macOS or Linux</span></label>
+            <label><input type="radio" name="system" value="windows"><span>Windows</span></label>
+          </div>
+        </fieldset>
+        <fieldset id="safety" hidden>
+          <legend>Which checks say FAIL?</legend>
+          <div class="checks">
+            <label><input type="checkbox" value="python">Python</label>
+            <label><input type="checkbox" value="dependencies">Dependencies</label>
+            <label><input type="checkbox" value="reports">Templates</label>
+            <label><input type="checkbox" value="quote">Fee estimate</label>
+            <label><input type="checkbox" value="receipt">Receipt</label>
+            <label><input type="checkbox" value="sqlite">SQLite</label>
+          </div>
+        </fieldset>
+        <div class="smallActions"><button type="button" id="reset">Reset choices</button><a href="#answer">Go to steps ↓</a></div>
+      </section>
+      <div id="notice" role="status" class="sr"></div>
+      <section id="answer" aria-labelledby="resultTitle" tabindex="-1">
+        <div class="overline"><span><i></i> Your next step</span><span id="nextStep"></span></div>
+        <h2 id="resultTitle"></h2>
+        <p id="intro"></p>
+        <div id="commandBox">
+          <div class="toolbar"><span id="terminal"></span><button id="commandCopy" type="button" aria-label="Copy command">Copy</button></div>
+          <pre><code id="command"></code></pre>
+          <div id="commandFeedback" class="feedback" role="status"></div>
+        </div>
+        <ol id="list"></ol>
+      </section>
+    </div>
+    <details id="draft" hidden>
+      <summary>Prepare a support summary</summary>
+      <div>
+        <p>Review this draft and add a fictional example if you decide to ask for help. Keep keys, account details, logs and screenshots private. Nothing is sent.</p>
+        <pre id="summary"></pre>
+        <button id="summaryCopy" type="button">Copy summary</button>
+        <span class="feedback" id="summaryFeedback" role="status"></span>
+      </div>
+    </details>
+    <div class="foot">
+      <p>Local choices only. These checks cannot verify live trading readiness.</p>
+      <button type="button" id="print">Print steps</button>
+    </div>
+  </div>
+</main>
+<script>
+function setupPlan(source, system, scenario, checks) {
+  const sources = new Map([
+    ["source", "Preview checkout"],
+    ["installed", "Installed preview"],
+    ["other", "Main or unsure"],
+  ]);
+  const systems = new Map([
+    ["unix", "macOS or Linux"],
+    ["windows", "Windows"],
+  ]);
+  const situations = new Map([
+    ["first", "First run"],
+    ["missing", "Command unavailable"],
+    ["failed", "Self-test"],
+  ]);
+  const names = ["python", "dependencies", "reports", "quote", "receipt", "sqlite"];
+  if (
+    !sources.has(source) ||
+    !systems.has(system) ||
+    !situations.has(scenario) ||
+    !Array.isArray(checks) ||
+    checks.some((key) => !names.includes(key))
+  ) {
+    throw new TypeError("Unknown setup option");
+  }
+  const selected = names.filter((key) => scenario === "failed" && checks.includes(key));
+  const has = (key) => selected.includes(key);
+  const launcher = system === "windows" ? "py -3.12" : "python3.12";
+  const tour = launcher + " -B -S cli.py tour";
+  const packageTool = source === "installed";
+  const check = packageTool ? "kalshi-bot self-test" : "python cli.py self-test";
+  const clone =
+    "git clone --single-branch --branch review/verified-toolkit https://github.com/ryanfrigo/kalshi-ai-trading-bot.git kalshi-toolbox-preview";
+  const summary = [
+    "KalshiBot setup",
+    systems.get(system) + " / " + sources.get(source),
+    "Step — " + situations.get(scenario),
+    scenario === "failed"
+      ? "Marked failures — " + (selected.join(", ") || "none selected") + ". Other checks unreported."
+      : "Test results unreported.",
+    "Additional context needed — expected behavior and the smallest fictional example.",
+  ].join("\n");
+  const result = (title, description, command, steps) => ({
+    title,
+    description,
+    command,
+    steps,
+    summary,
+  });
+  if (scenario === "failed") {
+    if (!selected.length) {
+      return result(
+        "Select a failed check",
+        "Choose only the lines marked FAIL in the offline self-test.",
+        "",
+        [
+          "The six check names correspond to the preview’s self-test output.",
+          "If the command never ran, choose Command missing instead.",
+        ],
+      );
+    }
+    const steps = [];
+    if (has("quote") || has("receipt")) {
+      steps.push(
+        "Keep trading paused. A fictional " +
+          (has("quote") && has("receipt") ? "fee and receipt" : has("quote") ? "fee" : "receipt") +
+          " check failed. Repeat in a fresh, isolated installation.",
+      );
+    }
+    if (has("python"))
+      steps.push(
+        "Use a fresh environment with Python 3.12 or newer. Check the selected interpreter in this terminal.",
+      );
+    if (has("sqlite"))
+      steps.push(
+        "Use a Python build with SQLite support. This check runs in memory. Leave your existing databases alone.",
+      );
+    if (has("dependencies"))
+      steps.push(
+        "If you used -S, remove it for self-test. Otherwise, activate the intended environment and run python -m pip check or uv pip check.",
+      );
+    if (has("reports"))
+      steps.push(
+        "Get a clean copy of the same preview in a separate folder. Reinstall the complete package so all five templates ship together.",
+      );
+    if (source === "other")
+      steps.push("Confirm which revision you used. The preview commands can differ from main.");
+    steps.push("Repeat the same self-test. A clean result only checks the offline installation.");
+    let command = source === "other" ? "" : check;
+    if (has("python")) command = launcher + " --version";
+    const hardStop = has("quote") || has("receipt");
+    return result(
+      hardStop ? "Pause and verify the installation" : "Repair the installation",
+      selected.length === 1
+        ? "One reported failure. Follow these steps in order."
+        : selected.length + " reported failures. Start with the first step.",
+      command,
+      steps,
+    );
+  }
+  if (source === "other") {
+    return result(
+      "Start in a separate folder",
+      "The default installer follows main. This command downloads the preview from GitHub and needs a network connection.",
+      clone,
+      [
+        "Use Git in a trusted directory. If kalshi-toolbox-preview already exists, choose a new location first.",
+        "Only after a successful clone, run the next command from the same directory to use the exact preview shown on this site.",
+        "git -C kalshi-toolbox-preview switch --detach cef358a552dbaa494969fabc64ad8f317efbe34b",
+        "If either command fails, stop. Otherwise open the new folder and review the code. Leave older installations untouched.",
+        "Select Preview checkout and First run here to see the next command.",
+      ],
+    );
+  }
+  if (scenario === "missing") {
+    if (packageTool)
+      return result(
+        "Check the launcher",
+        "Run this in the environment where you installed the preview.",
+        "kalshi-bot --help",
+        [
+          "If the command is missing, activate that environment and try again.",
+          "Look for tour and self-test in the help text. If they are missing, select Main or unsure here.",
+          "When both appear, run kalshi-bot self-test. For any FAIL lines, choose Check failed.",
+        ],
+      );
+    return result(
+      "Check your interpreter",
+      "Use a terminal in the trusted preview checkout that contains cli.py.",
+      launcher + " --version",
+      [
+        "The preview requires Python 3.12 or newer. A newer minor version can use its own launcher.",
+        "Confirm you have the preview from review/verified-toolkit or its pinned revision cef358a5. If unsure, choose Main or unsure here.",
+        "For the tour, select First run. For self-test, activate your installed environment and run python cli.py self-test.",
+      ],
+    );
+  }
+  return result(
+    "Open the offline tour",
+    packageTool
+      ? "In the environment where you installed the preview, run this from a fresh, writable folder."
+      : "Run this inside a trusted preview checkout with Python 3.12. Use the matching launcher for a newer version.",
+    packageTool ? "kalshi-bot tour" : tour,
+    [
+      "Open data/reports/tour.html in a browser. All three examples use fictional data.",
+      "Choose how many contracts can fill at the limit. If you get stuck, use Show the math.",
+      "To verify the installed preview, run " + check + " in its environment.",
+    ],
+  );
+}
+
+function startGuide() {
+  const byId = (id) => document.getElementById(id);
+  const selected = (name) => document.querySelector('input[name="' + name + '"]:checked').value;
+  const choices = Array.from(document.querySelectorAll('input[type="checkbox"]'));
+  let revision = 0;
+  function render() {
+    revision += 1;
+    const mode = selected("scenario");
+    const marked = choices.filter((item) => item.checked).map((item) => item.value);
+    const plan = setupPlan(byId("edition").value, selected("system"), mode, marked);
+    byId("safety").hidden = mode !== "failed";
+    byId("draft").hidden = mode === "first";
+    byId("resultTitle").textContent = plan.title;
+    byId("intro").textContent = plan.description;
+    byId("commandBox").hidden = !plan.command;
+    byId("command").textContent = plan.command;
+    byId("summary").textContent = plan.summary;
+    byId("terminal").textContent = plan.command.startsWith("git clone")
+      ? "Git · Network required"
+      : mode === "failed" && plan.command.endsWith("self-test")
+        ? "After repairs"
+        : "Terminal";
+    byId("list").replaceChildren(
+      ...plan.steps.map((text) => {
+        const element = document.createElement("li");
+        element.textContent = text;
+        return element;
+      }),
+    );
+    byId("nextStep").textContent =
+      mode === "first"
+        ? "First run"
+        : mode === "missing"
+          ? "Command missing"
+          : marked.length + (marked.length === 1 ? " check marked" : " checks marked");
+    for (const target of ["command", "summary"]) {
+      byId(target + "Feedback").textContent = "";
+    }
+    byId("notice").textContent = plan.title + ". " + plan.description;
+  }
+  function chooseText(node) {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+  for (const target of ["command", "summary"]) {
+    byId(target + "Copy").addEventListener("click", async () => {
+      const saved = revision;
+      const node = byId(target);
+      const text = node.textContent;
+      if (!text) return;
+      const feedback = byId(target + "Feedback");
+      try {
+        await navigator.clipboard.writeText(text);
+        if (saved === revision) feedback.textContent = "Copied";
+      } catch {
+        if (saved !== revision) return;
+        chooseText(node);
+        feedback.textContent = "Selected. Use your copy shortcut.";
+      }
+    });
+  }
+  byId("controls").addEventListener("change", render);
+  byId("reset").addEventListener("click", () => {
+    byId("edition").selectedIndex = 0;
+    for (const input of document.querySelectorAll("input")) input.checked = input.defaultChecked;
+    byId("draft").open = false;
+    render();
+    byId("first").focus();
+  });
+  byId("print").addEventListener("click", () => window.print());
+  window.addEventListener("pageshow", render);
+  render();
+  byId("interactive").hidden = false;
+}
+if (typeof document !== "undefined") startGuide();
+</script>
+</body>
+</html>

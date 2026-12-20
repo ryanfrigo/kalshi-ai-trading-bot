@@ -1,0 +1,99 @@
+.panel {
+  background:white;
+  margin:27px 0;
+  border:1px solid #deded9;
+  border-radius:16px;
+  box-shadow:0 2px 5px #52391005,0 8px 26px #422d1608;
+  font-size:15px;
+  font-variant-numeric:tabular-nums;
+  line-height:1.56;
+  --pad:clamp(20px,3vw,31px);
+}
+.header,.header h3,.figure,.figure span,.actions,.actions button,.setup>summary {
+  display:flex;
+  align-items:center;
+  gap:9px;
+}
+.header {
+  justify-content:space-between;
+  padding:18px var(--pad);
+  border-bottom:1px solid var(--rule);
+}
+.header h3 { font-size:18px; font-weight:570; line-height:1.25; letter-spacing:-.033em; }
+.header svg,.setup>summary svg:first-child { color:var(--accent-ink); }
+.header span { font:440 12px var(--mono); white-space:nowrap; color:var(--faint); }
+.body { padding:23px var(--pad) 24px; }
+.figure {
+  justify-content:space-between;
+  flex-wrap:wrap;
+  font-size:14px;
+  color:var(--body);
+  margin-bottom:20px;
+}
+.figure strong {
+  display:block; color:var(--ink); font-size:clamp(36px,5vw,48px);
+  font-weight:543; letter-spacing:-.056em; line-height:1.15; margin-top:3px;
+}
+.figure span { font-size:14px; font-weight:544; background:#fff2e8; color:#a2390c; padding:5px 9px; border-radius:6px; gap:4px; }
+.figure span[data-complete=true] { color:#106041; background:#e6f7ee; }
+.panel table { width:100%; text-align:left; border-collapse:collapse; margin-bottom:19px; }
+.panel th,.panel td { font-size:14px; font-weight:454; line-height:1.35; padding:11px 0; }
+.panel th:first-child { font-weight:511; }
+.panel th:not(:first-child),.panel td { text-align:right; }
+.panel td:last-child { width:26%; font-family:var(--mono); letter-spacing:-.03em; }
+.panel table thead th { font-size:13px; font-weight:438; color:var(--faint); }
+.panel tr { border-bottom:1px solid var(--rule); }
+.panel thead tr,.panel tbody tr:last-child { border-bottom:1px dashed #c9c9c2; }
+.panel th span { font:448 13px var(--sans); color:var(--body); margin-left:11px; }
+.panel tr[data-issue=true] th,.panel tr[data-issue=true] span { color:var(--accent-ink); font-weight:551; }
+.panel tr[data-issue=true] th code { box-shadow:inset 0 -2px #ffc29e; }
+.body p,.setup>p { text-wrap:pretty; color:var(--body); }
+.body p strong { color:var(--ink); font-weight:572; }
+.body .window { font-size:14px; margin-bottom:6px; }
+.actions { justify-content:flex-end; margin-top:20px; }
+.actions button { min-height:46px; border-radius:9px; font-size:14px; font-weight:540; justify-content:center; padding:6px 17px; }
+.back { border:1px solid #dbdbd6; background:white; }
+.back:hover { background:#f4f4f1; }
+.next { background:#d33a05; color:white; }
+.next:hover { background:#bc3307; }
+.setup { border-top:1px solid var(--rule); padding:0 var(--pad); }
+.setup>summary { min-height:60px; font-size:14px; font-weight:530; list-style:none; padding:9px 0; }
+.setup>summary:hover { color:var(--accent-ink); }
+.setup>summary::-webkit-details-marker { display:none; }
+.setup>summary svg:last-child { margin-left:auto; }
+.setup[open]>summary svg:last-child { transform:rotate(180deg); }
+.setup[open] { padding-bottom:var(--pad); }
+.setup>p { margin-bottom:16px; font-size:14px; }
+.fallback { display:none; }
+@media(max-width:560px) {
+  .panel { --pad:16px; font-size:14px; }
+  .header { padding-block:15px; }
+  .header h3 { font-size:16px; gap:6px; }
+  .header span { font-size:11px; }
+  .body { padding-block:17px 20px; }
+  .figure { margin-bottom:14px; align-items:flex-end; }
+  .figure span { font-size:12px; padding:4px 7px; margin-bottom:3px; }
+  .panel td,.panel th { padding-block:10px; font-size:13px; }
+  .panel th span { font-size:12px; margin-left:7px; }
+  .panel table thead th { font-size:12px; }
+  .actions button { padding-inline:12px; }
+  .actions .next { flex-grow:1; }
+  .setup>summary { font-size:13px; }
+  .setup>div { margin-inline:-9px; }
+}
+@media(max-width:375px) {
+  .panel { --pad:12px; }
+  .header h3 svg,.setup>summary svg:first-child { display:none; }
+  .panel th span { display:block; margin:2px 0 0; }
+  .panel td,.panel th { font-size:12px; }
+  .actions button { font-size:13px; padding-inline:9px; }
+  .figure { gap:5px; }
+}
+@media(scripting:none), print {
+  .actions,.header span { display:none; }
+  .fallback { display:block; margin-top:16px; }
+}
+@media print {
+  .panel { box-shadow:none; break-inside:avoid; }
+  .setup { display:none; }
+}

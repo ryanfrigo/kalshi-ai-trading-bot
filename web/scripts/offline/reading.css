@@ -1,0 +1,20 @@
+/* An animation started on one hash route must not finish on the next. */
+html:root { scroll-behavior:auto; }
+.reading { width:min(620px,90%); margin:0 auto 4rem; }
+.reading header { display:flex; align-items:center; gap:8px; padding:1.25rem 0; border-bottom:1px solid var(--rule); font-size:21px; font-weight:650; letter-spacing:-.045em; }
+.reading header span { color:var(--body); margin-left:auto; font-size:14px; font-weight:450; letter-spacing:-.01em; }
+.reading p { margin:1em 0; color:var(--body); font-size:clamp(17px,3vw,19px); line-height:1.58; }
+.reading>p:first-of-type { color:var(--accent-ink); font-weight:560; margin-top:clamp(38px,8vh,80px); font-size:14px; }
+.reading h1 { font-size:clamp(32px,7.7vw,55px); letter-spacing:-.057em; font-weight:600; line-height:1.07; text-wrap:balance; }
+.reading h1 span { color:var(--poppy); }
+.reading details { margin:28px 0 22px; background:white; border:1px solid #dadbd5; border-radius:14px; }
+.reading summary { padding:17px 19px; font-weight:590; }
+.reading dl { padding:0 19px; }
+.reading dl div { display:flex; gap:12px; align-items:baseline; justify-content:space-between; padding:12px 0; border-top:1px solid var(--rule); }
+.reading dd { font:550 1.06em var(--mono); }
+.reading dl div:last-child { font-weight:580; }
+.reading dl div:last-child dd { color:#a32a15; }
+.reading>p:last-child { font-size:15px; color:var(--body); }
+.reading details p { margin:2px 19px 20px; font-weight:400; color:var(--body); font-size:16px; }
+.reading a { color:var(--accent-ink); text-decoration:underline; text-underline-offset:4px; }
+.reading>a { display:inline-flex; align-items:center; min-height:44px; gap:8px; font-weight:580; }

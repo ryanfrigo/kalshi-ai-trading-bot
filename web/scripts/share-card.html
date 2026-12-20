@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>KalshiBot · Link preview</title>
+<style>
+@font-face { font-family:Geist; font-style:normal; font-weight:100 900; src:url("../public/fonts/geist-latin.woff2") format("woff2"); }
+* { box-sizing:border-box; margin:0; }
+body { width:1200px; height:630px; overflow:hidden; color:#1a1a18; background:#fcfcfa; font-family:Geist,sans-serif; }
+main { display:grid; position:relative; isolation:isolate; justify-items:center; align-content:center; width:100%; height:100%; padding-bottom:13px; }
+main::before { content:""; position:absolute; z-index:-1; inset:28px 0 -24px; background:url("../public/terrain.svg") center / 100% 104% no-repeat; }
+header { display:flex; gap:11px; align-items:center; font-size:37px; letter-spacing:-.064em; font-weight:670; }
+h1 { font-size:109px; line-height:.995; letter-spacing:-.048em; font-weight:583; text-align:center; margin:47px 0 40px; }
+span { color:#fb551c; }
+p { font-size:33px; font-weight:447; line-height:1.37; color:#545551; letter-spacing:-.028em; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <svg aria-hidden="true" width="48" height="48" viewBox="0 0 32 32">
+      <path fill="#fb551c" d="M2 3.5h7.8v25H2zM11.6 15.9 21.8 3.5h9.4L20.5 15.9l10.9 12.6h-9.9z"/>
+    </svg>
+    KalshiBot
+  </header>
+  <h1>Build your own<br>Kalshi bot<span>.</span></h1>
+  <p>Open-source Python tools for paper trading.</p>
+</main>
+</body>
+</html>

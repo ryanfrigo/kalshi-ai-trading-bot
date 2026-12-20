@@ -1,0 +1,532 @@
+{
+  "book_demo": [
+    {
+      "request": {
+        "name": "book_demo",
+        "arguments": {
+          "side": "yes",
+          "contracts": 10,
+          "limit_cents": 40
+        }
+      },
+      "response": {
+        "fictional": true,
+        "result": {
+          "schema": 1,
+          "side": "yes",
+          "contracts": "10.00",
+          "limit_dollars": "0.4000",
+          "multiplier": "1",
+          "filled": "0.00",
+          "remaining": "10.00",
+          "stop": "limit",
+          "best_ask_dollars": "0.4015",
+          "average_dollars": null,
+          "notional_dollars": "0.000000",
+          "price_impact_dollars": "0.000000",
+          "precision": {
+            "direct": {
+              "trade_fee_dollars": "0.000000",
+              "rounding_dollars": "0.000000",
+              "rebate_dollars": "0.000000",
+              "carry_dollars": "0.000000",
+              "fee_dollars": "0.000000",
+              "cash_dollars": "0.000000",
+              "win_dollars": "0.000000",
+              "loss_dollars": "0.000000",
+              "break_even_pct": null
+            },
+            "non_direct": {
+              "trade_fee_dollars": "0.000000",
+              "rounding_dollars": "0.000000",
+              "rebate_dollars": "0.000000",
+              "carry_dollars": "0.000000",
+              "fee_dollars": "0.000000",
+              "cash_dollars": "0.000000",
+              "win_dollars": "0.000000",
+              "loss_dollars": "0.000000",
+              "break_even_pct": null
+            }
+          },
+          "levels": [
+            {
+              "ask_dollars": "0.4015",
+              "visible": "1.25",
+              "taken": "0.00",
+              "above_limit": true
+            },
+            {
+              "ask_dollars": "0.4175",
+              "visible": "2.00",
+              "taken": "0.00",
+              "above_limit": true
+            },
+            {
+              "ask_dollars": "0.4290",
+              "visible": "3.25",
+              "taken": "0.00",
+              "above_limit": true
+            },
+            {
+              "ask_dollars": "0.4500",
+              "visible": "5.00",
+              "taken": "0.00",
+              "above_limit": true
+            },
+            {
+              "ask_dollars": "0.4875",
+              "visible": "9.50",
+              "taken": "0.00",
+              "above_limit": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "name": "book_demo",
+        "arguments": {
+          "side": "yes",
+          "contracts": 10,
+          "limit_cents": 43
+        }
+      },
+      "response": {
+        "fictional": true,
+        "result": {
+          "schema": 1,
+          "side": "yes",
+          "contracts": "10.00",
+          "limit_dollars": "0.4300",
+          "multiplier": "1",
+          "filled": "6.50",
+          "remaining": "3.50",
+          "stop": "limit",
+          "best_ask_dollars": "0.4015",
+          "average_dollars": "0.420173",
+          "notional_dollars": "2.731125",
+          "price_impact_dollars": "0.121375",
+          "precision": {
+            "direct": {
+              "trade_fee_dollars": "0.110804",
+              "rounding_dollars": "0.000171",
+              "rebate_dollars": "0.000100",
+              "carry_dollars": "0.000071",
+              "fee_dollars": "0.110875",
+              "cash_dollars": "2.842000",
+              "win_dollars": "3.658000",
+              "loss_dollars": "-2.842000",
+              "break_even_pct": "43.73"
+            },
+            "non_direct": {
+              "trade_fee_dollars": "0.110804",
+              "rounding_dollars": "0.008071",
+              "rebate_dollars": "0.000000",
+              "carry_dollars": "0.008071",
+              "fee_dollars": "0.118875",
+              "cash_dollars": "2.850000",
+              "win_dollars": "3.650000",
+              "loss_dollars": "-2.850000",
+              "break_even_pct": "43.85"
+            }
+          },
+          "levels": [
+            {
+              "ask_dollars": "0.4015",
+              "visible": "1.25",
+              "taken": "1.25",
+              "above_limit": false
+            },
+            {
+              "ask_dollars": "0.4175",
+              "visible": "2.00",
+              "taken": "2.00",
+              "above_limit": false
+            },
+            {
+              "ask_dollars": "0.4290",
+              "visible": "3.25",
+              "taken": "3.25",
+              "above_limit": false
+            },
+            {
+              "ask_dollars": "0.4500",
+              "visible": "5.00",
+              "taken": "0.00",
+              "above_limit": true
+            },
+            {
+              "ask_dollars": "0.4875",
+              "visible": "9.50",
+              "taken": "0.00",
+              "above_limit": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "name": "book_demo",
+        "arguments": {
+          "side": "yes",
+          "contracts": 10,
+          "limit_cents": 45
+        }
+      },
+      "response": {
+        "fictional": true,
+        "result": {
+          "schema": 1,
+          "side": "yes",
+          "contracts": "10.00",
+          "limit_dollars": "0.4500",
+          "multiplier": "1",
+          "filled": "10.00",
+          "remaining": "0.00",
+          "stop": "complete",
+          "best_ask_dollars": "0.4015",
+          "average_dollars": "0.430612",
+          "notional_dollars": "4.306125",
+          "price_impact_dollars": "0.291125",
+          "precision": {
+            "direct": {
+              "trade_fee_dollars": "0.171442",
+              "rounding_dollars": "0.000233",
+              "rebate_dollars": "0.000200",
+              "carry_dollars": "0.000033",
+              "fee_dollars": "0.171475",
+              "cash_dollars": "4.477600",
+              "win_dollars": "5.522400",
+              "loss_dollars": "-4.477600",
+              "break_even_pct": "44.78"
+            },
+            "non_direct": {
+              "trade_fee_dollars": "0.171442",
+              "rounding_dollars": "0.012433",
+              "rebate_dollars": "0.010000",
+              "carry_dollars": "0.002433",
+              "fee_dollars": "0.173875",
+              "cash_dollars": "4.480000",
+              "win_dollars": "5.520000",
+              "loss_dollars": "-4.480000",
+              "break_even_pct": "44.80"
+            }
+          },
+          "levels": [
+            {
+              "ask_dollars": "0.4015",
+              "visible": "1.25",
+              "taken": "1.25",
+              "above_limit": false
+            },
+            {
+              "ask_dollars": "0.4175",
+              "visible": "2.00",
+              "taken": "2.00",
+              "above_limit": false
+            },
+            {
+              "ask_dollars": "0.4290",
+              "visible": "3.25",
+              "taken": "3.25",
+              "above_limit": false
+            },
+            {
+              "ask_dollars": "0.4500",
+              "visible": "5.00",
+              "taken": "3.50",
+              "above_limit": false
+            },
+            {
+              "ask_dollars": "0.4875",
+              "visible": "9.50",
+              "taken": "0.00",
+              "above_limit": true
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "ownership_demo": [
+    {
+      "request": {
+        "name": "ownership_demo",
+        "arguments": {
+          "receipt": "missing",
+          "extra_cents": 0
+        }
+      },
+      "response": {
+        "fictional": true,
+        "result": {
+          "receipt": "missing",
+          "account_cents": 1028,
+          "linked": [
+            "BEACON"
+          ],
+          "journal_cents": 142,
+          "excluded_cents": 886,
+          "linked_contracts": 5,
+          "extra_cents_per_contract": 0,
+          "stressed_journal_cents": 142,
+          "issues": [
+            "journal_gap",
+            "mixed",
+            "unassigned"
+          ],
+          "review_required": true
+        }
+      }
+    },
+    {
+      "request": {
+        "name": "ownership_demo",
+        "arguments": {
+          "receipt": "matched",
+          "extra_cents": 0
+        }
+      },
+      "response": {
+        "fictional": true,
+        "result": {
+          "receipt": "matched",
+          "account_cents": 1028,
+          "linked": [
+            "TRAIN",
+            "BEACON"
+          ],
+          "journal_cents": -240,
+          "excluded_cents": 1268,
+          "linked_contracts": 11,
+          "extra_cents_per_contract": 0,
+          "stressed_journal_cents": -240,
+          "issues": [
+            "mixed"
+          ],
+          "review_required": true
+        }
+      }
+    },
+    {
+      "request": {
+        "name": "ownership_demo",
+        "arguments": {
+          "receipt": "matched",
+          "extra_cents": 2
+        }
+      },
+      "response": {
+        "fictional": true,
+        "result": {
+          "receipt": "matched",
+          "account_cents": 1028,
+          "linked": [
+            "TRAIN",
+            "BEACON"
+          ],
+          "journal_cents": -240,
+          "excluded_cents": 1268,
+          "linked_contracts": 11,
+          "extra_cents_per_contract": 2,
+          "stressed_journal_cents": -262,
+          "issues": [
+            "mixed"
+          ],
+          "review_required": true
+        }
+      }
+    }
+  ],
+  "statement_demo": [
+    {
+      "request": {
+        "name": "statement_demo",
+        "arguments": {
+          "mismatch": "none"
+        }
+      },
+      "response": {
+        "fictional": true,
+        "result": {
+          "status": "balanced",
+          "opening_usd": "20.00",
+          "closing_usd": "24.915",
+          "net_transfers_usd": "5",
+          "metrics": {
+            "checkpoints": 4,
+            "gross_contract_pnl_usd": "-0.025000",
+            "fees_usd": "0.045000",
+            "rebates_usd": "0.005000",
+            "other_net_usd": "-0.020000",
+            "net_pnl_usd": "-0.085000",
+            "time_weighted_return_pct": "-0.167268",
+            "max_observed_drawdown_pct": "0.515464",
+            "fills": 4,
+            "settlements": 2
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "name": "statement_demo",
+        "arguments": {
+          "mismatch": "cash"
+        }
+      },
+      "response": {
+        "fictional": true,
+        "result": {
+          "status": "withheld",
+          "issue": "cash",
+          "row": 5
+        }
+      }
+    },
+    {
+      "request": {
+        "name": "statement_demo",
+        "arguments": {
+          "mismatch": "inventory"
+        }
+      },
+      "response": {
+        "fictional": true,
+        "result": {
+          "status": "withheld",
+          "issue": "inventory",
+          "row": 5
+        }
+      }
+    },
+    {
+      "request": {
+        "name": "statement_demo",
+        "arguments": {
+          "mismatch": "swapped_fees"
+        }
+      },
+      "response": {
+        "fictional": true,
+        "result": {
+          "status": "withheld",
+          "issue": "fee",
+          "checkpoints": "balanced",
+          "evidence": "fills"
+        }
+      }
+    },
+    {
+      "request": {
+        "name": "statement_demo",
+        "arguments": {
+          "mismatch": "missing_page"
+        }
+      },
+      "response": {
+        "fictional": true,
+        "result": {
+          "status": "withheld",
+          "issue": "cursor",
+          "checkpoints": "balanced",
+          "evidence": "fills"
+        }
+      }
+    }
+  ],
+  "payoff_demo": [
+    {
+      "request": {
+        "name": "payoff_demo",
+        "arguments": {
+          "price_cents": 40,
+          "contracts": 10,
+          "extra_cents": 0
+        }
+      },
+      "response": {
+        "fictional": true,
+        "result": {
+          "price_cents": 40,
+          "contracts": 10,
+          "estimated_fee_cents": 17,
+          "base": {
+            "extra_cents_per_contract": 0,
+            "break_even_pct": 41.7,
+            "win_pnl_cents": 583,
+            "loss_pnl_cents": -417
+          },
+          "stressed": {
+            "extra_cents_per_contract": 0,
+            "break_even_pct": 41.7,
+            "win_pnl_cents": 583,
+            "loss_pnl_cents": -417
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "name": "payoff_demo",
+        "arguments": {
+          "price_cents": 40,
+          "contracts": 10,
+          "extra_cents": 1
+        }
+      },
+      "response": {
+        "fictional": true,
+        "result": {
+          "price_cents": 40,
+          "contracts": 10,
+          "estimated_fee_cents": 17,
+          "base": {
+            "extra_cents_per_contract": 0,
+            "break_even_pct": 41.7,
+            "win_pnl_cents": 583,
+            "loss_pnl_cents": -417
+          },
+          "stressed": {
+            "extra_cents_per_contract": 1,
+            "break_even_pct": 42.7,
+            "win_pnl_cents": 573,
+            "loss_pnl_cents": -427
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "name": "payoff_demo",
+        "arguments": {
+          "price_cents": 40,
+          "contracts": 10,
+          "extra_cents": 5
+        }
+      },
+      "response": {
+        "fictional": true,
+        "result": {
+          "price_cents": 40,
+          "contracts": 10,
+          "estimated_fee_cents": 17,
+          "base": {
+            "extra_cents_per_contract": 0,
+            "break_even_pct": 41.7,
+            "win_pnl_cents": 583,
+            "loss_pnl_cents": -417
+          },
+          "stressed": {
+            "extra_cents_per_contract": 5,
+            "break_even_pct": 46.7,
+            "win_pnl_cents": 533,
+            "loss_pnl_cents": -467
+          }
+        }
+      }
+    }
+  ]
+}

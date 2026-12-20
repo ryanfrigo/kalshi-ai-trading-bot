@@ -1,0 +1,155 @@
+{
+  "revision": "cef358a552dbaa494969fabc64ad8f317efbe34b",
+  "examples": {
+    "rollback": {
+      "report": {
+        "scope": "fictional_example",
+        "example": "rollback",
+        "code": "restore_short",
+        "message": "The restored records stop early. Preserve both copies and check missing requests.",
+        "review_required": true
+      },
+      "checks": [
+        "matched",
+        "matched"
+      ],
+      "left": [
+        {
+          "request": 1,
+          "order": 1,
+          "market": 1
+        },
+        {
+          "request": 2,
+          "order": 2,
+          "market": 1
+        }
+      ],
+      "right": [
+        {
+          "request": 1,
+          "order": 1,
+          "market": 1
+        }
+      ]
+    },
+    "restored": {
+      "report": {
+        "scope": "fictional_example",
+        "example": "restored",
+        "code": "restore_matched",
+        "message": "The local records match. Verify the snapshot date and exchange activity independently.",
+        "review_required": false
+      },
+      "checks": [
+        "matched",
+        "matched"
+      ],
+      "left": [
+        {
+          "request": 1,
+          "order": 1,
+          "market": 1
+        },
+        {
+          "request": 2,
+          "order": 2,
+          "market": 1
+        }
+      ],
+      "right": [
+        {
+          "request": 1,
+          "order": 1,
+          "market": 1
+        },
+        {
+          "request": 2,
+          "order": 2,
+          "market": 1
+        }
+      ]
+    },
+    "duplicate": {
+      "report": {
+        "scope": "fictional_example",
+        "example": "duplicate",
+        "code": "shared_ids",
+        "message": "An order or request ID is in both journals. Reconcile privately before combining records.",
+        "review_required": true
+      },
+      "checks": [
+        "matched",
+        "matched"
+      ],
+      "left": [
+        {
+          "request": 1,
+          "order": 1,
+          "market": 1
+        }
+      ],
+      "right": [
+        {
+          "request": 1,
+          "order": 1,
+          "market": 1
+        }
+      ]
+    },
+    "shared": {
+      "report": {
+        "scope": "fictional_example",
+        "example": "shared",
+        "code": "shared_market",
+        "message": "Both journals name the same market. Check fills and ownership separately.",
+        "review_required": true
+      },
+      "checks": [
+        "matched",
+        "matched"
+      ],
+      "left": [
+        {
+          "request": 1,
+          "order": 1,
+          "market": 1
+        }
+      ],
+      "right": [
+        {
+          "request": 2,
+          "order": 2,
+          "market": 1
+        }
+      ]
+    },
+    "separate": {
+      "report": {
+        "scope": "fictional_example",
+        "example": "separate",
+        "code": "no_overlap",
+        "message": "No common IDs or markets found in these copies. Other activity and ownership are unverified.",
+        "review_required": false
+      },
+      "checks": [
+        "matched",
+        "matched"
+      ],
+      "left": [
+        {
+          "request": 1,
+          "order": 1,
+          "market": 1
+        }
+      ],
+      "right": [
+        {
+          "request": 2,
+          "order": 2,
+          "market": 2
+        }
+      ]
+    }
+  }
+}

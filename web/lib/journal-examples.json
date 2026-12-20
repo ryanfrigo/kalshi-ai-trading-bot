@@ -1,0 +1,81 @@
+{
+  "revision": "cef358a552dbaa494969fabc64ad8f317efbe34b",
+  "examples": {
+    "timeout": {
+      "report": {
+        "scope": "fictional_example",
+        "example": "timeout",
+        "code": "pending",
+        "message": "A request has an unknown outcome. Do not retry. Check the exchange privately.",
+        "review_required": true
+      },
+      "facts": {
+        "journal": true,
+        "index": true,
+        "acknowledged": false,
+        "requested": 5,
+        "limitCents": 60,
+        "filled": null,
+        "fillCents": null,
+        "remainderCanceled": false
+      }
+    },
+    "accepted": {
+      "report": {
+        "scope": "fictional_example",
+        "example": "accepted",
+        "code": "no_receipt",
+        "message": "An acknowledgement lacks a final receipt. Check open orders and fills privately.",
+        "review_required": true
+      },
+      "facts": {
+        "journal": true,
+        "index": true,
+        "acknowledged": true,
+        "requested": 5,
+        "limitCents": 60,
+        "filled": null,
+        "fillCents": null,
+        "remainderCanceled": false
+      }
+    },
+    "partial": {
+      "report": {
+        "scope": "fictional_example",
+        "example": "partial",
+        "code": "matched",
+        "message": "Local request records agree. Verify actual activity and ownership separately.",
+        "review_required": false
+      },
+      "facts": {
+        "journal": true,
+        "index": true,
+        "acknowledged": true,
+        "requested": 5,
+        "limitCents": 60,
+        "filled": 1.25,
+        "fillCents": 50,
+        "remainderCanceled": true
+      }
+    },
+    "lost": {
+      "report": {
+        "scope": "fictional_example",
+        "example": "lost",
+        "code": "conflict",
+        "message": "Records are incomplete or inconsistent. Preserve both files and reconcile privately.",
+        "review_required": true
+      },
+      "facts": {
+        "journal": false,
+        "index": true,
+        "acknowledged": false,
+        "requested": null,
+        "limitCents": null,
+        "filled": null,
+        "fillCents": null,
+        "remainderCanceled": false
+      }
+    }
+  }
+}

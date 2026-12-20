@@ -1,0 +1,22 @@
+{
+  "revision": "cef358a552dbaa494969fabc64ad8f317efbe34b",
+  "report": {
+    "source": "fictional",
+    "status": "different",
+    "records": {
+      "database": "current",
+      "gateway": "current",
+      "wrapper": "current"
+    },
+    "invoice_verified": false,
+    "amounts": {
+      "database": 2.1,
+      "gateway": 2.142,
+      "wrapper": 2.1
+    },
+    "requests": {
+      "gateway": 306,
+      "wrapper": 300
+    }
+  }
+}

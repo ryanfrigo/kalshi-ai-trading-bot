@@ -1,0 +1,45 @@
+{
+  "revision": "cef358a552dbaa494969fabc64ad8f317efbe34b",
+  "checked": [
+    "buy",
+    "sell"
+  ],
+  "steps": [
+    {
+      "point": "intent",
+      "indexed": false,
+      "received": false,
+      "acknowledged": false
+    },
+    {
+      "point": "index",
+      "indexed": true,
+      "received": false,
+      "acknowledged": false
+    },
+    {
+      "point": "before_attempt",
+      "indexed": true,
+      "received": false,
+      "acknowledged": false
+    },
+    {
+      "point": "after_attempt",
+      "indexed": true,
+      "received": true,
+      "acknowledged": false
+    },
+    {
+      "point": "before_replace",
+      "indexed": true,
+      "received": true,
+      "acknowledged": false
+    },
+    {
+      "point": "after_replace",
+      "indexed": true,
+      "received": true,
+      "acknowledged": true
+    }
+  ]
+}
