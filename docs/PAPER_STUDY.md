@@ -50,10 +50,47 @@ Lower Brier scores indicate smaller squared probability errors. B missed a loss.
 
 For a rule-based model, human estimates or AI, keep one timestamped file per source. Use `--compare-forecasts` to reuse A's forecast rule with B's estimates. Optionally add `--compare` with another forecast rule to change B's cost or entry settings.
 
-- Trading replays use every quote independently, including missing or late responses. A missed opportunity still incurs the configured evaluation cost on an eligible book.
+- Trading replays use every quote independently, including missing or late responses. With simple forecast files, a missed opportunity still incurs the configured evaluation cost on an eligible book.
 - **Matched** counts the first two-sided snapshot for each market with fresh answers from both sources, before cash, size or entry filters. It uses the latest available answer from each source at that instant. Both Brier scores and the midpoint use that same snapshot. Only settled matches enter the scores. Check the event count for correlated markets.
 - **A only** and **B only** count markets with a usable answer from just one source. **Different times** means both supplied an eligible answer but never on a common quote. **Neither** includes markets without a usable two-sided book. Small or selective overlap limits what this comparison can establish.
 - Try `--holdout-from 2031-03-03T00:59:00Z`. The last two markets have one shared forecast. With `--holdout-pct 50` the cutoff lands on the third quote, one second **after** that market's two forecasts. Neither estimate enters the holdout. The last market has just one timely answer, so the paired scores are withheld. Extra price moves affect trades while the shared accuracy scores stay fixed.
+
+## Pay once per forecast request
+
+A model can have the same accuracy and a different trading result. This [fictional timing exercise](../examples/forecast_pair) has four markets, two books per market, one 70% answer and one 1¢ charge per market. Both sources start at the same time. A replies at the first snapshot. B replies one millisecond later and must wait for the second snapshot.
+
+```sh
+python3 -SB -m kalshi_toolbox.paper \
+  --books examples/forecast_pair/two_quotes.jsonl --outcomes examples/forecast_pair/outcomes.jsonl \
+  --rule examples/forecast.json --requests examples/forecast_pair/early.jsonl \
+  --compare-requests examples/forecast_pair/late.jsonl
+```
+
+| What changed | A | B |
+| --- | ---: | ---: |
+| Matched Brier score | 0.19 | 0.19 |
+| Trades | 4 | 4 |
+| Contracts per trade | 5 at 40¢ | 1 at 59¢ |
+| Total request charges | 4¢ | 4¢ |
+| Exchange fee estimate | 36¢ | 8¢ |
+| Simulated net | $6.60 | $0.52 |
+
+The gap comes from the two available books. It tells you nothing about the value of a millisecond in real markets. Add `--holdout-from 2031-03-03T00:59:00Z` to compare only the last two events. A leads by $1.04 there. Remove its most favorable event relative to B and A trails by $1.48.
+
+### Record an attempt
+
+Use `--requests` in place of `--forecasts` when you have a bill or an explicit cost per attempt. For B, choose either `--compare-requests` or `--compare-forecasts`. Keep each source in its own private JSONL file. The first line below records a failed call and the next one a retry.
+
+```jsonl
+{"ticker":"SIM-X","request_id":"TRY-1","requested_at":"2031-03-01T00:59:00Z","available_at":null,"yes_pct":null,"cost_microusd":1800}
+{"ticker":"SIM-X","request_id":"TRY-2","requested_at":"2031-03-01T00:59:40Z","available_at":"2031-03-01T00:59:59Z","yes_pct":70,"cost_microusd":6200}
+```
+
+- Give each attempt a unique local ID of 1 to 128 letters, digits, underscores or hyphens. Keep provider IDs, prompts and credentials out of this file. Duplicate IDs and two answers for the same ticker and instant are rejected.
+- Record the actual times with UTC offsets. An answer can first be used on a book at or after `available_at`. Age is measured from availability. An earlier request never moves into the holdout, even if its response arrives later. Each split includes only calls started within its window for its own markets.
+- Set both response fields to null for an unanswered request. Enter an integer cost in millionths of a dollar. One cent is 10,000. Use zero for an unbilled attempt. Omitting failed attempts or other expenses biases results. The runner cannot verify completeness or reconcile a provider invoice.
+- Itemized charges **replace** the rule's per-quote cost for that source. A recorded call consumes cash at its start time even if the response is missing, unused or late. Reusing an answer is free. At a shared timestamp the ledger settles positions, reserves request charges, then considers orders. An unaffordable recorded bill stops the study.
+- The ledger reserves cumulative charges rounded up to whole cents. `--json` retains exact `forecast_cost_microusd` and, once settled, `net_microusd`. In `--decisions`, each row's cost is the change in the whole account's reserve since the preceding snapshot. Later charges appear in `cost_after_last_quote_cents`. Request IDs never enter either output.
 
 ## Test later events and worse prices
 

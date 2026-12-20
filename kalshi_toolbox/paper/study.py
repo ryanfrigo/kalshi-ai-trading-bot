@@ -8,25 +8,22 @@ event exposure until the corresponding settlement becomes observable.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from itertools import groupby
-import re
+from itertools import chain, groupby
 from typing import Iterable
 
 from kalshi_toolbox.paper.books import Top
+from kalshi_toolbox.paper.forecasts import Forecast, Request, RequestLog, collect, identity
+from kalshi_toolbox.paper.forecasts import validate_ticker as validate_ticker
 from kalshi_toolbox.workbench import Decision, Rule, decide, demo
 
 
-def validate_ticker(ticker: str) -> None:
-    if not isinstance(ticker, str) or not re.fullmatch(r"[A-Z0-9][A-Z0-9._-]{0,127}", ticker):
-        raise ValueError("Invalid ticker")
+MICROS_PER_CENT = 10_000
 
 
-def _identity(ticker: str, at: datetime) -> None:
-    validate_ticker(ticker)
-    if not isinstance(at, datetime) or at.utcoffset() is None:
-        raise ValueError("Expected a timezone-aware timestamp")
+def _round_up(micros: int) -> int:
+    return (micros + MICROS_PER_CENT - 1) // MICROS_PER_CENT
 
 
 @dataclass(frozen=True)
@@ -38,24 +35,12 @@ class Snapshot:
     book: Top | None
 
     def __post_init__(self):
-        _identity(self.ticker, self.at)
-        _identity(self.event, self.close)
+        identity(self.ticker, self.at)
+        identity(self.event, self.close)
         if self.close <= self.at:
             raise ValueError("Market already closed")
         if self.book is not None and not isinstance(self.book, Top):
             raise ValueError("Expected a checked order book")
-
-
-@dataclass(frozen=True)
-class Forecast:
-    ticker: str
-    at: datetime
-    yes_pct: int
-
-    def __post_init__(self):
-        _identity(self.ticker, self.at)
-        if type(self.yes_pct) is not int or not 0 <= self.yes_pct <= 100:
-            raise ValueError("Expected a whole YES percentage between 0 and 100")
 
 
 @dataclass(frozen=True)
@@ -65,7 +50,7 @@ class Outcome:
     yes: bool
 
     def __post_init__(self):
-        _identity(self.ticker, self.at)
+        identity(self.ticker, self.at)
         if type(self.yes) is not bool:
             raise ValueError("Expected a binary settlement")
 
@@ -91,8 +76,31 @@ class Limits:
 class Report:
     summary: dict
     rows: list[dict]
-    # Internal contributions for matched comparisons. Never include IDs in the summary.
+    # Event contributions in millionths of a dollar, excluded from public summaries.
     _by_event: dict[str, int] = field(default_factory=dict, repr=False)
+
+
+def differences(left: Report, right: Report, *, stress: bool = False) -> dict:
+    """Compare published cents and, when available, exact sub-cent charges."""
+    a, b = left.summary["net_cents"], right.summary["net_cents"]
+    settled = a is not None and b is not None
+    delta = a - b if settled else None
+    result = {"net_difference_cents": delta}
+    first, second = left._by_event, right._by_event
+    x, y = sum(first.values()), sum(second.values())
+    if "billing" in left.summary or "billing" in right.summary:
+        result["net_difference_microusd"] = x - y if settled else None
+    if stress:
+        # Drop the same event on both sides and round each remaining ledger
+        # independently. Removing a sub-cent charge may free a whole cent.
+        adjusted = delta
+        if settled:
+            for key in first.keys() | second.keys():
+                new_a = (x - first.get(key, 0)) // MICROS_PER_CENT
+                new_b = (y - second.get(key, 0)) // MICROS_PER_CENT
+                adjusted = min(adjusted, new_a - new_b)
+        result["difference_without_best_event_cents"] = adjusted
+    return result
 
 
 @dataclass(frozen=True)
@@ -102,7 +110,7 @@ class _Position:
     basis: int
 
 
-def _validate(books: list[Snapshot], forecasts: list[Forecast], outcomes: list[Outcome]):
+def _validate(books: list[Snapshot], forecasts: list[Forecast] | RequestLog, outcomes: list[Outcome]):
     if not books:
         raise ValueError("No snapshots")
     last: dict[str, Snapshot] = {}
@@ -115,11 +123,19 @@ def _validate(books: list[Snapshot], forecasts: list[Forecast], outcomes: list[O
             raise ValueError("Duplicate snapshot or inconsistent event")
         previous = item.at
         last[item.ticker] = item
-    if len({(p.ticker, p.at) for p in forecasts}) != len(forecasts):
-        raise ValueError("Duplicate forecast")
+    seen = set()
+    for p in forecasts:
+        if not isinstance(p, Forecast):
+            raise ValueError("Expected a forecast or a request log")
+        key = p.ticker, p.at
+        if key in seen:
+            raise ValueError("Duplicate forecast")
+        seen.add(key)
     if len({p.ticker for p in outcomes}) != len(outcomes):
         raise ValueError("Duplicate outcome")
-    if any(p.ticker not in last for p in forecasts + outcomes):
+    if isinstance(forecasts, RequestLog) and any(r.ticker not in last for r in forecasts.attempts):
+        raise ValueError("Unmatched request")
+    if any(p.ticker not in last for p in chain(forecasts, outcomes)):
         raise ValueError("Unmatched forecast or outcome")
     if any(p.at <= last[p.ticker].at for p in outcomes):
         raise ValueError("A snapshot is at or after settlement")
@@ -129,22 +145,43 @@ class _Ledger:
     def __init__(self, limits: Limits):
         self.limits = limits
         self.cash = self.minimum = limits.cash
-        self.realized = self.high = self.drawdown = self.fees = self.cost = 0
+        self.realized = self.high = self.drawdown = self.fees = self.cost_microusd = 0
         self.positions: dict[str, _Position] = {}
         self.reserved: Counter[str] = Counter()
         self.by_event: Counter[str] = Counter()
         self.events: set[str] = set()
 
+    @property
+    def cost(self) -> int:
+        return _round_up(self.cost_microusd)
+
+    @property
+    def net_microusd(self) -> int:
+        return self.realized * MICROS_PER_CENT - self.cost_microusd
+
+    def _charge(self, event: str, micros: int):
+        # Reserve whole cents on cumulative spend, not on every sub-cent call.
+        previous = self.cost
+        self.cost_microusd += micros
+        self.cash -= self.cost - previous
+        if self.cash < 0:
+            raise ValueError("Recorded request charges exceed available paper cash")
+        self.by_event[event] -= micros
+
     def _record(self):
         self.minimum = min(self.minimum, self.cash)
-        current = self.realized - self.cost
+        current = self.net_microusd
         self.high = max(self.high, current)
         self.drawdown = max(self.drawdown, self.high - current)
 
-    def settle(self, group: Iterable[Outcome]):
-        # One timestamp is one observation. File order must not change drawdown.
-        for outcome in group:
-            self._credit(outcome)
+    def update(self, group: Iterable[Outcome | Request], events: dict[str, str]):
+        # Settlements precede requests at the same instant, then the book.
+        # Drawdown sees one change per group regardless of file order.
+        for item in group:
+            if isinstance(item, Outcome):
+                self._credit(item)
+            else:
+                self._charge(events[item.ticker], item.cost_microusd)
         self._record()
 
     def _credit(self, outcome: Outcome):
@@ -157,13 +194,11 @@ class _Ledger:
         self.cash += proceeds
         self.reserved[position.event] -= position.basis
         self.realized += proceeds - position.basis
-        self.by_event[position.event] += proceeds - position.basis
+        self.by_event[position.event] += (proceeds - position.basis) * MICROS_PER_CENT
 
     def execute(self, item: Snapshot, order: Decision) -> str:
         """Reserve all-in cost once. Refuse an oversized fill instead of resizing it."""
-        self.cash -= order.cost
-        self.cost += order.cost
-        self.by_event[item.event] -= order.cost
+        self._charge(item.event, order.cost * MICROS_PER_CENT)
         self._record()
         if order.filled == 0:
             return order.reason
@@ -202,7 +237,7 @@ def _scores(scored: dict[str, tuple[int, int]], outcomes: list[Outcome]) -> dict
     }
 
 
-def _answers(books: list[Snapshot], forecasts: list[Forecast], limits: Limits):
+def _answers(books: list[Snapshot], forecasts: list[Forecast] | RequestLog, limits: Limits):
     """Yield the latest eligible percentage and a stale flag at every snapshot."""
     pending = iter(sorted(forecasts, key=lambda f: f.at))
     next_answer = next(pending, None)
@@ -236,7 +271,7 @@ def compare_forecasts(
     overlap cannot earn either source a place in the matched denominator.
     Settlement determines scoring only after the observation is fixed.
     """
-    books, first, second, outcomes = list(books), list(first), list(second), list(outcomes)
+    books, first, second, outcomes = list(books), collect(first), collect(second), list(outcomes)
     _validate(books, first, outcomes)
     _validate(books, second, outcomes)
     seen_a, seen_b = set(), set()
@@ -286,24 +321,31 @@ def evaluate(
 
     The latest forecast available by capture time is eligible, up to the age
     limit. The request fee is incurred once per evaluated forecast snapshot,
-    even if the answer is missing, stale or later rejected by a cap.
+    even if the answer is missing, stale or later rejected by a cap. Supplying a
+    RequestLog replaces that estimate with recorded charges at request time.
     """
     books = list(books)
-    forecasts = list(forecasts)
+    forecasts = collect(forecasts)
     outcomes = sorted(outcomes, key=lambda p: p.at)
     _validate(books, forecasts, outcomes)
     ledger = _Ledger(limits)
+    itemized = rule.method == "forecast" and isinstance(forecasts, RequestLog)
+    calls = forecasts.attempts if itemized else ()
+    if itemized:
+        rule = replace(rule, cost=0)
     scores: dict[str, tuple[int, int]] = {}
     answers = _answers(books, forecasts if rule.method == "forecast" else [], limits)
-    settlements = [(at, list(group)) for at, group in groupby(outcomes, key=lambda p: p.at)]
-    o = 0
+    events = {b.ticker: b.event for b in books}
+    activity = sorted(chain(outcomes, calls), key=lambda p: p.at)
+    changes = groupby(activity, key=lambda p: p.at)
+    pending = next(changes, None)
     rows = []
     for item, (pct, stale) in zip(books, answers, strict=True):
-        while o < len(settlements) and settlements[o][0] <= item.at:
-            ledger.settle(settlements[o][1])
-            o += 1
-        order = None
         prior_cost = ledger.cost
+        while pending and pending[0] <= item.at:
+            ledger.update(pending[1], events)
+            pending = next(changes, None)
+        order = None
         if item.ticker in ledger.positions:
             reason = "already_held"
         elif item.book is None:
@@ -334,12 +376,23 @@ def evaluate(
                 "cash_cents": ledger.cash,
             }
         )
-    for _, group in settlements[o:]:
-        ledger.settle(group)
+    cost_at_last_quote = ledger.cost
+    while pending:
+        ledger.update(pending[1], events)
+        pending = next(changes, None)
     reasons = Counter(r["reason"] for r in rows)
-    realized = ledger.realized - ledger.cost
-    net = None if ledger.positions else realized
+    net = None if ledger.positions else ledger.realized - ledger.cost
     best = max([0, *ledger.by_event.values()])
+    bill = {}
+    if itemized:
+        bill = {
+            "billing": "per_request",
+            "requests": len(calls),
+            "unanswered_requests": sum(r.answer is None for r in calls),
+            "forecast_cost_microusd": ledger.cost_microusd,
+            "cost_after_last_quote_cents": ledger.cost - cost_at_last_quote,
+            "net_microusd": ledger.net_microusd if net is not None else None,
+        }
     return Report(
         {
             "mode": "paper",
@@ -348,6 +401,7 @@ def evaluate(
             "events": len({s.event for s in books}),
             "traded_events": len(ledger.events),
             "trades": reasons["filled"] + reasons["partial"],
+            "contracts": sum(r["filled"] for r in rows),
             "reasons": dict(reasons),
             "fees_cents": ledger.fees,
             "forecast_cost_cents": ledger.cost,
@@ -356,9 +410,12 @@ def evaluate(
             "open_at_cost_cents": sum(ledger.reserved.values()),
             "ending_cash_cents": ledger.cash,
             "min_cash_cents": ledger.minimum,
-            "realized_drawdown_cents": ledger.drawdown,
+            "realized_drawdown_cents": _round_up(ledger.drawdown),
             "net_cents": net,
-            "without_best_event_cents": net - best if net is not None else None,
+            "without_best_event_cents": (
+                (ledger.net_microusd - best) // MICROS_PER_CENT if net is not None else None
+            ),
+            **bill,
             **_scores(scores, outcomes),
         },
         rows,

@@ -1,0 +1,4 @@
+{"ticker":"SIM-1","request_id":"DEMO-SIM-1","requested_at":"2031-03-01T00:59:59Z","available_at":"2031-03-01T01:00:00Z","yes_pct":70,"cost_microusd":10000}
+{"ticker":"SIM-2","request_id":"DEMO-SIM-2","requested_at":"2031-03-02T00:59:59Z","available_at":"2031-03-02T01:00:00Z","yes_pct":70,"cost_microusd":10000}
+{"ticker":"SIM-3","request_id":"DEMO-SIM-3","requested_at":"2031-03-03T00:59:59Z","available_at":"2031-03-03T01:00:00Z","yes_pct":70,"cost_microusd":10000}
+{"ticker":"SIM-4","request_id":"DEMO-SIM-4","requested_at":"2031-03-04T00:59:59Z","available_at":"2031-03-04T01:00:00Z","yes_pct":70,"cost_microusd":10000}

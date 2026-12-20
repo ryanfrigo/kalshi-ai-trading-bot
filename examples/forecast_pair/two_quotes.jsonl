@@ -1,0 +1,8 @@
+{"ticker":"SIM-1","event_ticker":"SIM-1","captured_at":"2031-03-01T01:00:00Z","close_time":"2031-03-01T02:00:00Z","orderbook_fp":{"yes_dollars":[["0.3700","5.00"]],"no_dollars":[["0.6000","5.00"]]}}
+{"ticker":"SIM-1","event_ticker":"SIM-1","captured_at":"2031-03-01T01:00:02Z","close_time":"2031-03-01T02:00:00Z","orderbook_fp":{"yes_dollars":[["0.5700","5.00"]],"no_dollars":[["0.4100","1.00"]]}}
+{"ticker":"SIM-2","event_ticker":"SIM-2","captured_at":"2031-03-02T01:00:00Z","close_time":"2031-03-02T02:00:00Z","orderbook_fp":{"yes_dollars":[["0.3700","5.00"]],"no_dollars":[["0.6000","5.00"]]}}
+{"ticker":"SIM-2","event_ticker":"SIM-2","captured_at":"2031-03-02T01:00:02Z","close_time":"2031-03-02T02:00:00Z","orderbook_fp":{"yes_dollars":[["0.5700","5.00"]],"no_dollars":[["0.4100","1.00"]]}}
+{"ticker":"SIM-3","event_ticker":"SIM-3","captured_at":"2031-03-03T01:00:00Z","close_time":"2031-03-03T02:00:00Z","orderbook_fp":{"yes_dollars":[["0.3700","5.00"]],"no_dollars":[["0.6000","5.00"]]}}
+{"ticker":"SIM-3","event_ticker":"SIM-3","captured_at":"2031-03-03T01:00:02Z","close_time":"2031-03-03T02:00:00Z","orderbook_fp":{"yes_dollars":[["0.5700","5.00"]],"no_dollars":[["0.4100","1.00"]]}}
+{"ticker":"SIM-4","event_ticker":"SIM-4","captured_at":"2031-03-04T01:00:00Z","close_time":"2031-03-04T02:00:00Z","orderbook_fp":{"yes_dollars":[["0.3700","5.00"]],"no_dollars":[["0.6000","5.00"]]}}
+{"ticker":"SIM-4","event_ticker":"SIM-4","captured_at":"2031-03-04T01:00:02Z","close_time":"2031-03-04T02:00:00Z","orderbook_fp":{"yes_dollars":[["0.5700","5.00"]],"no_dollars":[["0.4100","1.00"]]}}

@@ -30,6 +30,10 @@ A and B start with separate simulated cash and governor state. Each gets the sam
 
 The synthetic generator includes an artificial `model_prob` that has information about the fictional outcome distribution. Treat it as a software fixture. Real forecasts must earn their predictive value on subsequent observations.
 
+## Separate forecast quality from response time
+
+Try the [two-quote timing exercise](PAPER_STUDY.md#pay-once-per-forecast-request). Both sources predict the same probability. Only one arrives in time to buy five contracts at the first quote. Compare filled contracts, fees and the amount actually spent on attempts. A free local model can use a zero cost.
+
 ## Write a rule
 
 Only run trusted strategy files. Python code in those files can read your files, call remote services and spend money independently of the simulator. Use an isolated environment without credentials for research. The JSON rule loader in the paper runner accepts data only.

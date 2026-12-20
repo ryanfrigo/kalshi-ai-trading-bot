@@ -10,7 +10,8 @@ import re
 from typing import Callable, TypeVar
 
 from kalshi_toolbox.paper.books import Unavailable, read_book
-from kalshi_toolbox.paper.study import Forecast, Outcome, Snapshot
+from kalshi_toolbox.paper.forecasts import Forecast, Request
+from kalshi_toolbox.paper.study import Outcome, Snapshot
 from kalshi_toolbox.workbench import Rule
 
 T = TypeVar("T")
@@ -77,6 +78,17 @@ def snapshot(data: dict) -> Snapshot:
 def forecast(data: dict) -> Forecast:
     _fields(data, "ticker", "as_of", "yes_pct")
     return Forecast(data["ticker"], _when(data["as_of"]), data["yes_pct"])
+
+
+def request(data: dict) -> Request:
+    _fields(data, "ticker", "request_id", "requested_at", "available_at", "yes_pct", "cost_microusd")
+    answer = None
+    if data["available_at"] is not None or data["yes_pct"] is not None:
+        answer = Forecast(data["ticker"], _when(data["available_at"]), data["yes_pct"])
+    return Request(
+        data["request_id"], data["ticker"], _when(data["requested_at"]),
+        data["cost_microusd"], answer,
+    )
 
 
 def outcome(data: dict) -> Outcome:

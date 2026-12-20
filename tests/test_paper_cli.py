@@ -172,6 +172,16 @@ def test_documented_example_can_be_run_directly(tmp_path):
     )
     assert "1 trade in 1 event · net 290¢" in result
 
+    attempts, = re.findall(r"```jsonl\n(.*?)\n```", text, re.S)
+    log = tmp_path / "requests.jsonl"
+    log.write_text(attempts, encoding="utf-8")
+    report = invoke(
+        "--rule", tmp_path / names[0], "--books", tmp_path / names[1],
+        "--requests", log, "--outcomes", tmp_path / names[3], "--json",
+    )
+    assert report["summary"]["unanswered_requests"] == 1
+    assert report["summary"]["net_microusd"] == 2_902_000
+
 
 def test_invalid_boundary_offset_cannot_silently_change_the_test_window():
     stamp = "2030-01-02T05:00:00+00:60"

@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Iterable
 
+from kalshi_toolbox.paper.forecasts import RequestLog, collect
 from kalshi_toolbox.paper.study import (
     Forecast,
     Limits,
@@ -13,6 +14,7 @@ from kalshi_toolbox.paper.study import (
     Snapshot,
     _validate,
     compare_forecasts,
+    differences,
     evaluate,
 )
 from kalshi_toolbox.workbench import Rule
@@ -49,15 +51,7 @@ def _pair(inputs, rule: Rule, other: Rule | None, limits: Limits, *, score=True)
         books, forecasts if alternate is None else alternate, outcomes, rule=other, limits=limits
     )
     result["comparison"] = right.summary
-    a, b = left.summary["net_cents"], right.summary["net_cents"]
-    difference = adjusted = None
-    if a is not None and b is not None:
-        difference = a - b
-        keys = left._by_event.keys() | right._by_event.keys()
-        best = max((left._by_event.get(k, 0) - right._by_event.get(k, 0) for k in keys), default=0)
-        adjusted = difference - max(0, best)
-    result["net_difference_cents"] = difference
-    result["difference_without_best_event_cents"] = adjusted
+    result.update(differences(left, right, stress=True))
     return result
 
 
@@ -79,12 +73,12 @@ def check_holdout(
     listing for an existing event cannot enter the new cohort. The earlier
     ledger stays unresolved if a fill is still open at the boundary.
     """
-    books, forecasts, outcomes = list(books), list(forecasts), list(outcomes)
+    books, forecasts, outcomes = list(books), collect(forecasts), list(outcomes)
     _validate(books, forecasts, outcomes)
     if other_forecasts is not None:
         if not other or rule.method != "forecast" or other.method != "forecast":
             raise ValueError("Two sources require two forecast rules")
-        other_forecasts = list(other_forecasts)
+        other_forecasts = collect(other_forecasts)
         _validate(books, other_forecasts, outcomes)
     first: dict[str, datetime] = {}
     for item in books:
@@ -99,7 +93,17 @@ def check_holdout(
         tickers = {item.ticker for item in items}
 
         def within(rows):
-            return [p for p in rows if p.ticker in tickers and (p.at < cut) == before]
+            def include(p):
+                return p.ticker in tickers and (p.at < cut) == before
+
+            if isinstance(rows, RequestLog):
+                # A request belongs to its start window. Never let a later
+                # answer influence an earlier observation or completion count.
+                return RequestLog(tuple(
+                    replace(r, answer=None) if before and r.answer and r.answer.at >= cut else r
+                    for r in rows.attempts if include(r)
+                ))
+            return [p for p in rows if include(p)]
 
         return (
             items,

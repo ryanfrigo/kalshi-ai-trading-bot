@@ -11,8 +11,9 @@ import json
 from pathlib import Path
 
 from kalshi_toolbox.paper import records
+from kalshi_toolbox.paper.forecasts import RequestLog
 from kalshi_toolbox.paper.holdout import check_holdout
-from kalshi_toolbox.paper.study import Limits, compare_forecasts, evaluate, synthetic
+from kalshi_toolbox.paper.study import Limits, compare_forecasts, differences, evaluate, synthetic
 from kalshi_toolbox.workbench import RULE, SAMPLE
 
 
@@ -21,13 +22,19 @@ def _parser():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--demo", action="store_true", help="use 48 fictional markets")
     source.add_argument("--books", type=Path, help="local chronological order books (JSONL)")
-    parser.add_argument(
-        "--forecasts", type=Path, help="timestamped YES percentages for local books"
+    primary = parser.add_mutually_exclusive_group()
+    primary.add_argument("--forecasts", type=Path, help="timestamped YES percentages for local books")
+    primary.add_argument(
+        "--requests", type=Path, help="itemized forecast attempts, replacing per-quote charges"
     )
     parser.add_argument("--outcomes", type=Path, help="binary settlements for local books")
     parser.add_argument("--rule", type=Path, help="JSON rule from the builder (default Buy YES)")
     parser.add_argument("--compare", type=Path, help="second rule for the same input")
-    parser.add_argument(
+    comparison = parser.add_mutually_exclusive_group()
+    comparison.add_argument(
+        "--compare-requests", type=Path, help="itemized forecast attempts for B"
+    )
+    comparison.add_argument(
         "--compare-forecasts",
         type=Path,
         help="local forecasts for B, using A's forecast rule unless --compare is set",
@@ -69,14 +76,24 @@ def _parser():
     return parser
 
 
+def _source(forecasts, requests):
+    if requests:
+        return RequestLog(tuple(records.load_rows(requests, records.request)))
+    return records.load_rows(forecasts, records.forecast) if forecasts else []
+
+
 def run(args) -> dict:
-    if args.demo and (args.forecasts or args.compare_forecasts or args.outcomes):
+    a = args.forecasts or args.requests
+    b = args.compare_forecasts or args.compare_requests
+    if args.demo and (a or b or args.outcomes):
         raise ValueError("Local records require --books")
     if args.books and args.sample:
         raise ValueError("Use --sample only with --demo")
     if args.decisions and not args.json:
         raise ValueError("Detailed output requires --json")
     rule, sample = records.load_rule(args.rule) if args.rule else (RULE, SAMPLE)
+    if args.requests and rule.method != "forecast":
+        raise ValueError("Use --requests with a forecast rule")
     limits = Limits(args.cash_cents, args.order_cents, args.event_cents, args.max_age)
     if args.demo:
         sample = args.sample or sample
@@ -85,7 +102,7 @@ def run(args) -> dict:
         sample = None
         inputs = (
             records.load_rows(args.books, records.snapshot),
-            records.load_rows(args.forecasts, records.forecast) if args.forecasts else [],
+            _source(args.forecasts, args.requests),
             records.load_rows(args.outcomes, records.outcome) if args.outcomes else [],
         )
     second = None
@@ -94,13 +111,13 @@ def run(args) -> dict:
         if sample and not args.sample and sample != other_sample:
             raise ValueError("The demo samples differ. Pick one for both with --sample")
     alternate = None
-    if args.compare_forecasts:
+    if b:
         second = second or rule
-        if not args.forecasts or rule.method != "forecast" or second.method != "forecast":
+        if not a or rule.method != "forecast" or second.method != "forecast":
             raise ValueError(
-                "Use --compare-forecasts with --forecasts and forecast rules for A and B"
+                "Provide a source and a forecast rule for both A and B"
             )
-        alternate = records.load_rows(args.compare_forecasts, records.forecast)
+        alternate = _source(args.compare_forecasts, args.compare_requests)
     if args.holdout_pct is not None or args.holdout_from is not None:
         if args.decisions:
             raise ValueError("Holdout checks produce aggregates only. Omit --decisions")
@@ -138,10 +155,9 @@ def run(args) -> dict:
             )
             right_inputs = books, alternate, outcomes
         other = evaluate(*right_inputs, rule=second, limits=limits)
-        left, right = result.summary["net_cents"], other.summary["net_cents"]
         report["comparison_rule"] = asdict(second)
         report["comparison"] = other.summary
-        report["net_difference_cents"] = None if left is None or right is None else left - right
+        report.update(differences(result, other))
         if args.decisions:
             report["comparison_rows"] = other.rows
     return report
@@ -155,19 +171,36 @@ def _count(n: int, name: str) -> str:
     return f"{n} {name}{'s' if n != 1 else ''}"
 
 
+def _dollars(micros: int) -> str:
+    whole, fraction = divmod(abs(micros), 1_000_000)
+    return f"{'-' if micros < 0 else ''}${whole}.{fraction:06}"
+
+
+def _print_requests(s: dict):
+    if s.get("billing") == "per_request":
+        print(
+            f"  {_count(s['requests'], 'request')} · {s['unanswered_requests']} unanswered · "
+            f"{_dollars(s['forecast_cost_microusd'])} recorded costs replace per-quote charges"
+        )
+        if s["net_microusd"] is not None and s["net_microusd"] % 10000:
+            print(f"  Before cent rounding {_dollars(s['net_microusd'])} net")
+
+
 def _print_summary(title: str, summary: dict):
     s = summary
     print(
         f"{title} · {_count(s['trades'], 'trade')} in {_count(s['traded_events'], 'event')} · net {_amount(s['net_cents'])}"
     )
     print(
-        f"  {_count(s['snapshots'], 'snapshot')} · {s['adjusted_books']} rounded to the simulation grid"
+        f"  {_count(s['snapshots'], 'snapshot')} · {s['adjusted_books']} rounded to the simulation grid · "
+        f"{_count(s['contracts'], 'contract')} filled"
     )
     print("  " + ", ".join(f"{k} {v}" for k, v in sorted(s["reasons"].items())))
     print(
         f"  Fees {s['fees_cents']}¢ · forecasts {s['forecast_cost_cents']}¢ · "
         f"realized drawdown {s['realized_drawdown_cents']}¢"
     )
+    _print_requests(s)
     print(f"  Without best event {_amount(s['without_best_event_cents'])}")
     if s["open_positions"]:
         print(f"  Pending {s['open_positions']} · at cost {s['open_at_cost_cents']}¢")
@@ -211,10 +244,12 @@ def _print_holdout(report: dict):
                 continue
             s = item[key]
             print(
-                f"  {label}  {_count(s['trades'], 'trade')} · net {_amount(s['net_cents'])} · "
+                f"  {label}  {_count(s['trades'], 'trade')} · {_count(s['contracts'], 'contract')} · "
+                f"net {_amount(s['net_cents'])} · "
                 f"fees {s['fees_cents']}¢ · forecasts {s['forecast_cost_cents']}¢ · "
                 f"without best event {_amount(s['without_best_event_cents'])}"
             )
+            _print_requests(s)
             if s["open_positions"]:
                 print(f"     {_count(s['open_positions'], 'open position')} · net withheld")
         if "comparison" in item:
