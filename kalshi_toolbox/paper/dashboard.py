@@ -7,6 +7,7 @@ the original file private even if the print view omits the signal list.
 """
 
 from datetime import datetime, timezone
+from fractions import Fraction
 from html import escape
 from itertools import groupby
 from pathlib import Path
@@ -66,8 +67,7 @@ def _plot(signals: list[dict]) -> str:
 
     gross, net = points(0), points(1)
     zero = y(0)
-    return f"""
-    <div class="chart">
+    return f"""<div class="chart">
       <svg viewBox="0 0 680 180" preserveAspectRatio="none" role="img"
            aria-label="Cumulative paper results. Before fees {_money(values[-1][0])}.
            After estimated fees {_money(values[-1][1])}.">
@@ -88,6 +88,31 @@ def _percent(value: float | None) -> str:
     return f"{value:.2%}".rstrip("%").rstrip("0").rstrip(".") + "%"
 
 
+def _receipt(s: dict) -> str:
+    """Explain one verified signal without treating unbooked payouts as zero."""
+    if s["outcome"] == "pending":
+        return "<div>No payout booked</div>"
+    if s["outcome"] == "void":
+        return f'<div>Entry refunded · {_money(s["entry_price"])} · No fee modeled</div>'
+    yes = Fraction(str(s["settlement_price"]))
+    entry = Fraction(str(s["entry_price"]))
+    payout = yes if s["side"] == "YES" else 1 - yes
+    label = f'{s["side"]} pays {_money(float(payout))}'
+    if s["side"] == "NO":
+        label = f'YES payout · {_money(s["settlement_price"])} · {label}'
+
+    if all(round(value, 4) == value for value in (payout, entry)):
+        gross = f'{_money(float(payout))} − {_money(s["entry_price"])}'
+    else:
+        gross = f'Rounded gross {_money(s["pnl"])}'
+    fee = _money(s["estimated_fee"])
+    net = _money(s["estimated_net_pnl"])
+    return (
+        f"<div>{label}</div><div>Estimated fee · {fee}</div>"
+        f'<div class="receipt">Net estimate · {gross} − {fee} = {net}</div>'
+    )
+
+
 def _row(s: dict) -> str:
     status = s["outcome"]
     title = escape(s["market_title"] or "Untitled signal")
@@ -97,13 +122,12 @@ def _row(s: dict) -> str:
         if s["settled_at"]
         else "Pending"
     )
-    payout = _money(s["settlement_price"])
     return f"""<tr>
       <td data-label="Entry UTC">{when:%Y-%m-%d %H:%M}</td>
       <td class="market"><details><summary>{title}</summary>
         <div class="note"><b>{escape(s["market_id"])}</b>
-        <div>Settlement · {settled}</div><div>YES payout · {payout}</div>
-        <div>Estimated fee · {_money(s["estimated_fee"])}</div>
+        <div>Settlement · {settled}</div>
+        {_receipt(s)}
         <div>Method · {escape(s["strategy"] or "—")}</div>
         <p>{escape(s["reasoning"] or "No notes")}</p></div>
       </details></td>
@@ -132,6 +156,7 @@ def _summary(stats: dict) -> str:
     wins, losses, pushes, voids = (stats[key] for key in ("wins", "losses", "pushes", "voids"))
     total = stats["settled"]
     rate = f"{stats['win_rate']:.1f}%" if wins + losses else "—"
+    ratio = f'{stats["profitable"]} of {total-voids}' if total > voids else "—"
     counts = [("Wins", wins), ("Losses", losses), ("Pushes", pushes), ("Voids", voids)]
     bar = "".join(f'<span style="flex:{n}"></span>' for _, n in counts)
     labels = "".join(f"<div><dt>{name}</dt><dd>{n}</dd></div>" for name, n in counts)
@@ -142,7 +167,7 @@ def _summary(stats: dict) -> str:
       <dl class="counts">{labels}</dl>
       <dl class="metrics">
         <div><dt>Win Rate (before fees)</dt><dd>{rate}</dd></div>
-        <div><dt>Profitable after est. fees</dt><dd>{stats["profitable"]} of {total-voids}</dd></div>
+        <div><dt>Profitable after est. fees</dt><dd>{ratio}</dd></div>
         <div><dt>Total P&amp;L (before fees)</dt><dd>{_money(stats["total_pnl"] if total else None)}</dd></div>
       </dl>
     </section>"""
@@ -193,16 +218,17 @@ def _render(signals: list[dict], stats: dict, at: datetime, *, example: bool) ->
     <section class="plot card" aria-label="Cumulative paper performance">
       <div class="top"><h2>P&amp;L after estimated fees</h2><span>Fees {_money(stats["estimated_fees"])}</span></div>
       <div class="value{" waiting" if not total else ""}">{value}</div>
-      {impact}
+{impact}
       {_plot(signals)}
       <div class="legend"><span>Before fees</span><span>After estimated fees</span></div>
     </section>
     {_summary(stats)}
   </div>
-  {_pending(stats)}
+{_pending(stats)}
   <details class="explain"><summary>How the numbers work</summary>
     <p>Gross P&amp;L excludes Kalshi trading fees. Each signal models one contract.
-    The estimate subtracts a general taker fee at entry. A push still costs a fee.
+    The net estimate subtracts the selected side’s entry price and an estimated
+    general taker fee from its payout. NO pays the complement of the YES payout. A push still costs a fee.
     A void models a refund without a fee. Actual costs and fills may differ.</p>
     <p>The chart groups simultaneous settlements. Win rate uses only gross wins and losses.
     Profitability counts positive net results among non-void settlements. The average includes refunds.

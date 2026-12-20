@@ -146,3 +146,69 @@ def test_simultaneous_records_and_large_notes_remain_separate_and_escaped():
     assert "<img" not in page
     assert page.count("&lt;img src=x&gt;") == 4
     assert page.index("DEMO-02") < page.index("DEMO-01")
+
+
+@pytest.mark.parametrize(
+    ("index", "receipt"),
+    [
+        (0, "YES pays $1.00"),
+        (1, "NO pays $0.00"),
+        (3, "NO pays $1.00"),
+        (5, "YES pays $0.59"),
+        (6, "YES pays $0.43"),
+        (7, "Entry refunded · $0.66"),
+        (9, "No payout booked"),
+    ],
+)
+def test_a_signal_explains_the_selected_side_without_settling_open_units(index, receipt):
+    row = example.signals()[index]
+    html = dashboard._row(row)
+    assert receipt in html
+    if row["outcome"] in ("pending", "void"):
+        assert "Net estimate ·" not in html
+        assert "YES payout ·" not in html
+    else:
+        assert ("YES payout ·" in html) == (row["side"] == "NO")
+        assert "Net estimate ·" in html
+
+
+@pytest.mark.parametrize(
+    ("index", "line"),
+    [
+        (3, "$1.00 − $0.62 − $0.02 = $0.36"),
+        (4, "$0.00 − $0.77 − $0.02 = −$0.79"),
+        (6, "$0.43 − $0.43 − $0.02 = −$0.02"),
+    ],
+)
+def test_open_the_market_to_recompute_the_result(index, line):
+    assert line in dashboard._row(example.signals()[index])
+
+
+def test_no_scalar_uses_one_minus_the_yes_payout_and_does_not_hide_extra_precision(private_db):
+    sid = tracker.log_signal("F", "A test", "NO", 0.3456, 0.5, "")
+    tracker.settle_signal(sid, 0.6543)
+    html = dashboard.generate_html()
+    assert "YES payout · $0.6543" in html and "NO pays $0.3457" in html
+    assert "$0.3457 − $0.3456 − $0.02 = −$0.0199" in html
+    # Historical raw entries can carry more than four places. Never
+    # imply that rounded display amounts add exactly to the stored net.
+    other = signal(price=0.34566)
+    tracker.settle_signal(other, 0.34574)
+    html = dashboard._row(next(row for row in read_report()[0] if row["id"] == other))
+    assert "Rounded gross" in html and "$0.0001 − $0.02 = −$0.0199" in html
+    assert "$0.3457 − $0.3457" not in html
+
+
+def test_generate_files_without_whitespace_only_lines_or_zero_denominators(private_db):
+    pages = [dashboard.generate_html()]
+    sid = signal()
+    pages.append(dashboard.generate_html())
+    tracker.settle_signal(sid, None, void=True)
+    pages.append(dashboard.generate_html())
+    tracker.settle_signal(signal(), 1)
+    pages.append(dashboard.generate_html())
+    rows, stats = review_rows(example.signals(), example.AS_OF)
+    pages.append(dashboard._render(rows, stats, example.AS_OF, example=True))
+    for page in pages:
+        assert not any(line.rstrip() != line for line in page.splitlines())
+        assert "<dd>0 of 0</dd>" not in page

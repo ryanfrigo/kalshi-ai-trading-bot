@@ -83,6 +83,7 @@ td:nth-last-child(-n+2),th:nth-last-child(-n+2) { text-align:right }
 td:last-child { font-weight:550 }
 .market { min-width:220px; white-space:normal; max-width:395px; overflow-wrap:anywhere }
 .note { padding:12px 14px; margin-top:10px; background:#f8f8f6; border-radius:8px; color:#565752; font-size:13px }
+.receipt { border-top:1px solid var(--rule); padding-top:8px; margin-top:8px; color:var(--ink); font-weight:550 }
 .note b { display:block; color:var(--ink); margin-bottom:6px }
 .badge.win { color:#086345; background:#e5f6ec }
 .badge.loss { color:#a2311d; background:#fff0eb }
