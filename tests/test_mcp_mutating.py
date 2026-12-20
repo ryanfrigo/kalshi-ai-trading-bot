@@ -233,6 +233,49 @@ async def test_risk_evidence_must_survive_signing(ex, monkeypatch, tmp_path, act
     assert json.loads(line)["status"] == "rejected" and "sensitive stop note" not in line
 
 
+@pytest.mark.parametrize("action", ["trade", "close"])
+@pytest.mark.parametrize("stage", ["governor", "signing"])
+@pytest.mark.parametrize("name", ["daily", "drawdown", "position", "unreadable"])
+async def test_changed_limits_require_a_fresh_decision(ex, monkeypatch, action, stage, name):
+    import kalshi_toolbox.config.settings as cfg
+    from kalshi_toolbox.risk.risk_governor import RiskGovernor
+
+    def change():
+        if name == "daily":
+            monkeypatch.setattr(cfg.settings.trading, "max_daily_loss_pct", 0.125)
+        elif name == "drawdown":
+            monkeypatch.setattr(cfg, "max_drawdown", 0.0125)
+        elif name == "position":
+            monkeypatch.setattr(cfg.settings.trading, "max_position_size_pct", 1)
+        else:
+            monkeypatch.setattr(cfg.settings.trading, "max_position_size_pct", True)
+
+    original = RiskGovernor.check
+
+    async def check(self, *args, **kwargs):
+        decision = await original(self, *args, **kwargs)
+        if _IN_PLACE_ORDER.get() and stage == "governor":
+            change()
+        return decision
+
+    def sign(self, timestamp, method, endpoint):
+        if stage == "signing" and method == "POST":
+            change()
+        return "sig"
+
+    monkeypatch.setattr(RiskGovernor, "check", check)
+    ex.positions["T-A"] = "5.00"
+    args = {"side": "yes"} if action == "trade" else {}
+    with patch.object(KalshiClient, "_sign_request", sign), pytest.raises(
+        KalshiAPIError, match="^RISK_GATE_UNAVAILABLE$"
+    ):
+        await getattr(server, action)(ticker="T-A", count=1, confirm=True, **args)
+    assert not ex.posts and ex.gets_only()
+    assert not any("historical" in path for _, path, _ in ex.log)
+    [line] = _journal_lines()
+    assert json.loads(line)["status"] == "rejected"
+
+
 async def test_trade_confirm_true_places_exactly_one_gated_order(ex):
     out = await server.trade(ticker="T-A", side="yes", count=10, confirm=True)
     assert out["ok"] is True and out["dry"] is False and out["order_id"] == "O-1"
@@ -244,6 +287,7 @@ async def test_trade_confirm_true_places_exactly_one_gated_order(ex):
     assert "submission_route" not in p
     assert "guarded_quote" not in p and "guarded_quote" not in _journal_lines()[0]
     assert "dispatch_state" not in p and "dispatch_state" not in _journal_lines()[0]
+    assert "reviewed_limits" not in p and "reviewed_limits" not in _journal_lines()[0]
 
 
 async def test_competing_write_immediately_after_the_baseline_lock_is_not_a_new_approval(ex, monkeypatch):

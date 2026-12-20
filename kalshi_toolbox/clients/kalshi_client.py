@@ -70,6 +70,18 @@ def order_definitely_rejected(error: Exception) -> bool:
     return type(code) is int and 400 <= code < 500 and code not in (408, 409)
 
 
+def _order_limits() -> tuple[float, float, float]:
+    """Capture the effective percentages used for one decision, including closes."""
+    from kalshi_toolbox.config import settings as config
+    from kalshi_toolbox.risk.risk_governor import configured_limits
+
+    daily, drawdown = configured_limits()
+    position = config.settings.trading.max_position_size_pct
+    if not daily or not drawdown or type(position) not in (int, float) or not 0 < position <= 100:
+        raise ValueError("Invalid risk settings")
+    return daily, drawdown, position
+
+
 def build_order_v2_payload(
     ticker: str,
     client_order_id: str,
@@ -285,6 +297,7 @@ class KalshiClient(TradingLoggerMixin):
         *,
         guarded_quote: Optional[MarketQuote] = None,
         dispatch_state: Optional[DispatchState] = None,
+        reviewed_limits: Optional[tuple[float, float, float]] = None,
     ) -> Dict[str, Any]:
         """
         Make authenticated request to Kalshi API with retry logic.
@@ -331,11 +344,13 @@ class KalshiClient(TradingLoggerMixin):
                 identifier(json_data["ticker"])
             except (KeyError, TypeError, ValueError):
                 raise KalshiOrderBlocked("Missing order request identity") from None
-            if dispatch_state is None:
-                try:
+            try:
+                if dispatch_state is None:
                     dispatch_state = DispatchState.capture()
-                except Exception:
-                    raise KalshiOrderBlocked("RISK_GATE_UNAVAILABLE") from None
+                if reviewed_limits is None:
+                    reviewed_limits = _order_limits()
+            except Exception:
+                raise KalshiOrderBlocked("RISK_GATE_UNAVAILABLE") from None
         last_exception = None
         attempts = 1 if mutating or order_create else self.max_retries
         for attempt in range(attempts):
@@ -376,6 +391,8 @@ class KalshiClient(TradingLoggerMixin):
                 try:
                     unchanged = dispatch_state.unchanged()
                     stopped = dispatch_state.stopped()
+                    if not stopped and unchanged:
+                        unchanged = reviewed_limits == _order_limits()
                 except Exception:
                     raise KalshiOrderBlocked("RISK_GATE_UNAVAILABLE") from None
                 if stopped:
@@ -734,10 +751,9 @@ class KalshiClient(TradingLoggerMixin):
         # position we cannot confirm stay blocked.
         gate_error: Optional[str] = None
         try:
-            from kalshi_toolbox.risk.risk_governor import RiskGovernor, configured_limits
-            daily_pct, drawdown_pct = configured_limits()
-            if not daily_pct or not drawdown_pct:
-                raise ValueError("Invalid risk settings")
+            from kalshi_toolbox.risk.risk_governor import RiskGovernor
+            reviewed_limits = _order_limits()
+            daily_pct, drawdown_pct, configured = reviewed_limits
             locations = DispatchState.locations()
             gov = RiskGovernor(kalshi_client=self,
                                max_daily_loss_pct=daily_pct,
@@ -745,7 +761,8 @@ class KalshiClient(TradingLoggerMixin):
             decision = await gov.check()
             observed = getattr(gov, "dispatch_state", None)
             dispatch = observed if isinstance(observed, DispatchState) else DispatchState.capture()
-            if DispatchState.locations() != locations or not dispatch.unchanged():
+            if (DispatchState.locations() != locations or not dispatch.unchanged()
+                    or _order_limits() != reviewed_limits):
                 raise ValueError("Risk runtime changed during review")
             if (type(decision.halted) is not bool or type(decision.reasons) is not list
                     or any(type(r) is not str for r in decision.reasons)
@@ -766,9 +783,6 @@ class KalshiClient(TradingLoggerMixin):
                     raise ValueError("Invalid risk decision")
                 verify_exit = requested_reduction
                 if not requested_reduction:
-                    configured = settings.trading.max_position_size_pct
-                    if type(configured) not in (int, float) or not 0 < configured <= 100:
-                        raise ValueError("Invalid position cap")
                     # V2 always quotes YES. An ask can open NO at the complement
                     # even if the writer intended to close a holding. Do not
                     # discount a balance that another fill could consume.
@@ -807,7 +821,7 @@ class KalshiClient(TradingLoggerMixin):
         opts = {"guarded_quote": guarded_quote} if guarded_quote is not None else {}
         resp = await self._make_authenticated_request(
             "POST", "/trade-api/v2/portfolio/events/orders", json_data=payload,
-            ambiguous_order_create=True, dispatch_state=dispatch, **opts,
+            ambiguous_order_create=True, dispatch_state=dispatch, reviewed_limits=reviewed_limits, **opts,
         )
         # Backward-compat: legacy callers read resp["order"]["order_id"]. The v2
         # response is flat ({order_id, fill_count, ...}), so expose it both ways.
