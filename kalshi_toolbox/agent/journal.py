@@ -123,7 +123,7 @@ def append_decision(record: Dict[str, Any], path: str = DEFAULT_JOURNAL_PATH) ->
     if "request_index" in record:
         raise RecordError("Only a guarded reservation can issue an indexed request")
     with writer_lock(p):
-        request_index.verify(p, read_records(p))
+        request_index.verify(p, [*read_records(p), record])
         append_locked(p, [record])
 
 
@@ -142,6 +142,7 @@ def write_journal(records: List[Dict[str, Any]], path: str = DEFAULT_JOURNAL_PAT
     before = read_records(p) if expected is None else expected
     request_index.verify(p, before)
     request_index.verify(p, records)
+    request_index.verify_reconciliation(before, records)
     replace_records(p, records, expected=before)
 
 

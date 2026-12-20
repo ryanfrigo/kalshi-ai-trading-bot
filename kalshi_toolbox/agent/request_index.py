@@ -11,6 +11,8 @@ import json
 import os
 from pathlib import Path
 
+from kalshi_toolbox.agent.order_links import OrderReferences
+from kalshi_toolbox.agent.order_terms import apply_terminal
 from kalshi_toolbox.utils.records import RecordError, read_records, record_version, same_records
 
 _FIELDS = (
@@ -66,6 +68,38 @@ def verify(path: Path, rows: list[dict]) -> None:
     elif expected:
         if not private_file(path) or not private_file(index):
             raise RecordError("Indexed records must be private")
+        try:
+            OrderReferences.collect(rows)
+        except ValueError:
+            raise RecordError("Conflicting request or order identifiers") from None
         if same_records(read_records(index), expected):
             return
     raise RecordError("Request index disagrees with the journal")
+
+
+def _evidence(row: dict) -> dict:
+    # Preserve the original decision, including its time and forecast.
+    return {k: v for k, v in row.items() if k not in ("rationale", "outcome")}
+
+
+def verify_reconciliation(before: list[dict], after: list[dict]) -> None:
+    """Only the original dispatch path can acknowledge or reject a request.
+
+    After independent index checks on both snapshots, an unresolved or open
+    request may gain a matching receipt. Final evidence cannot be replaced.
+    """
+    old = (row for row in before if "request_index" in row)
+    new = (row for row in after if "request_index" in row)
+    for prior, proposed in zip(old, new, strict=True):
+        if same_records([_evidence(prior)], [_evidence(proposed)]):
+            continue
+        if "terminal_receipt" in prior or prior.get("voided") is True:
+            raise RecordError("Cannot replace final request evidence")
+        try:
+            checked, _ = apply_terminal(
+                prior, proposed["terminal_receipt"], pending=prior.get("status") == "pending"
+            )
+        except (KeyError, TypeError, ValueError, ArithmeticError, OSError):
+            raise RecordError("A matching final receipt is required") from None
+        if not same_records([_evidence(checked)], [_evidence(proposed)]):
+            raise RecordError("Changes must agree with the final receipt")
