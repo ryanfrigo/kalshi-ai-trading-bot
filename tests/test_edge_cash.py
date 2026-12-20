@@ -214,6 +214,45 @@ def test_record_fallback_cannot_supply_an_absent_account_settlement_time():
     assert data["n_unknown"] == 1 and data["n_scored"] == 10
 
 
+@pytest.mark.parametrize("field", ["order", "settlement"])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "2026-01-01T12:01:02.1234567Z",
+        "2026-01-01T12:01:02+00:60",
+        "2026-01-01T12:01:02+00:00:01",
+        "2026-01-01T120102Z",
+        "2026-01-01T12:01Z",
+        "2026-01-01T12:01:02Z ",
+        "2026-01-01T12:01:02,25Z",
+    ],
+)
+def test_unrepresentable_or_malformed_account_time_leaves_the_result_unknown(field, bad):
+    rows, paid = example(yes=10, n=11)
+    if field == "order":
+        rows[-1]["ts"] = bad
+    else:
+        rows[-1]["outcome"]["settled_time"] = paid[-1]["settled_time"] = bad
+    data = report(rows, paid)
+    assert data["n_settled"] == 11
+    assert data["n_unknown"] == 1
+    assert data["n_suspect"] == 0
+    assert data["n_scored"] == data["n_forward"] == 10
+    assert "TIMING REVIEW REQUIRED" in data["verdict"]
+
+
+@pytest.mark.parametrize("microsecond, forward", [("000001", True), ("000000", False)])
+def test_exact_offsets_preserve_subsecond_ordering_across_midnight(microsecond, forward):
+    rows, paid = example(n=1)
+    rows[0]["ts"] = "2026-01-01T19:00:00-05:00"
+    instant = f"2026-01-02T05:30:00.{microsecond}+05:30"
+    rows[0]["outcome"]["settled_time"] = paid[0]["settled_time"] = instant
+    data = report(rows, paid)
+    assert data["n_scored"] == data["n_forward"] == int(forward)
+    assert data["n_unknown"] == 0
+    assert data["n_suspect"] == int(not forward)
+
+
 def test_event_stress_removes_two_related_markets_at_once():
     rows, paid = example(yes=11, n=11)
     paid[-1]["event"] = paid[0]["event"]

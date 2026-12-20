@@ -11,11 +11,11 @@ import json
 import math
 import os
 from collections.abc import Callable
-from datetime import datetime
 from pathlib import Path
 
 from kalshi_toolbox.agent.order_links import OrderReferences
 from kalshi_toolbox.agent.order_terms import apply_terminal, verify_saved_terms
+from kalshi_toolbox.utils.execution_time import execution_time
 from kalshi_toolbox.utils.records import RecordError, read_records, record_version, same_records
 
 _FIELDS = (
@@ -87,8 +87,8 @@ def _result(row: dict) -> None:
         ):
             raise ValueError
         settled = result.get("settled_time")
-        if settled is not None and datetime.fromisoformat(settled).tzinfo is None:
-            raise ValueError
+        if settled is not None:
+            execution_time(settled)
     except (KeyError, TypeError, ValueError, ArithmeticError, OSError):
         raise RecordError("A saved outcome requires a verified purchase and valid result") from None
 

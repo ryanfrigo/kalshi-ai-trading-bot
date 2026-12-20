@@ -50,6 +50,10 @@ def test_only_a_filled_purchase_can_gain_a_forecast_result(tmp_path, kind, state
         _outcome(settled_time=""),
         _outcome(settled_time="tomorrow"),
         _outcome(settled_time="2033-01-06T01:00:00"),
+        _outcome(settled_time="2033-01-06T01:00:00.1234567Z"),
+        _outcome(settled_time="2033-01-06T01:00:00+00:75"),
+        _outcome(settled_time="2033-01-06X01:00:00Z"),
+        _outcome(settled_time="0001-01-01T00:00:00+04:00"),
     ],
 )
 def test_invalid_result_is_refused_at_write_and_cannot_be_read_as_valid(tmp_path, value):

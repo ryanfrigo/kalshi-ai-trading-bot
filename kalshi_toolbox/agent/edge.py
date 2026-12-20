@@ -23,6 +23,7 @@ from kalshi_toolbox.agent.forecast_scores import (
 from kalshi_toolbox.agent.learnings import unassigned_settlements
 from kalshi_toolbox.agent.outcome_review import disputed_outcomes
 from kalshi_toolbox.agent.sample_cash import net_per_contract, sample_cash
+from kalshi_toolbox.utils.execution_time import execution_time
 
 # Minimum descriptive sample. The account check also counts distinct events.
 _MIN_EDGE_N = 10
@@ -112,7 +113,12 @@ def _grouped(records: list[dict], *, verified: bool) -> dict:
 
 def _parse_ts(value: Any, *, require_zone: bool = False) -> Optional[datetime]:
     """Only legacy comparisons may assume UTC. Account evidence needs an explicit offset."""
-    if not isinstance(value, str) or len(value) > 50 or (require_zone and "T" not in value):
+    if require_zone:
+        try:
+            return execution_time(value)
+        except ValueError:
+            return None
+    if not isinstance(value, str) or len(value) > 50:
         return None
     text = value.strip()
     if text.endswith("Z"):
@@ -122,7 +128,7 @@ def _parse_ts(value: Any, *, require_zone: bool = False) -> Optional[datetime]:
     except ValueError:
         return None
     if dt.utcoffset() is None:
-        return None if require_zone else dt.replace(tzinfo=timezone.utc)
+        return dt.replace(tzinfo=timezone.utc)
     return dt
 
 
