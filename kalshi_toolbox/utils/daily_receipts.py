@@ -5,11 +5,15 @@ An incomplete pair survives a cancelled task or a process restart. Acknowledgeme
 records describe the initial response only. Later fills require separate review.
 """
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 
 from kalshi_toolbox.risk.risk_governor import runtime_file
-from kalshi_toolbox.utils.balances import fixed_count
+from kalshi_toolbox.utils.balances import exact_amounts, fixed_count
+from kalshi_toolbox.utils.exposure import reported_contracts, reported_limit, resting_terms
+from kalshi_toolbox.utils.order_evidence import identifier
 from kalshi_toolbox.utils.records import RecordError, append_locked, read_records, writer_lock
 
 
@@ -26,7 +30,11 @@ def _version(path: Path) -> tuple | None:
 
 
 def _identifier(value: object) -> bool:
-    return isinstance(value, str) and bool(value) and value == value.strip()
+    try:
+        identifier(value)
+    except ValueError:
+        return False
+    return True
 
 
 def _validate_intent(row: dict) -> None:
@@ -60,6 +68,15 @@ def _validate_result(row: dict, intent: dict, orders: set[str]) -> None:
     orders.add(order)
 
 
+@dataclass(frozen=True, repr=False)
+class _Acknowledged:
+    request: str
+    ticker: str
+    count: int
+    no_limit_cents: int
+    first_fill: Decimal
+
+
 class DailyReceipts:
     """Read once before fetching holdings, then compare under lock at each append.
 
@@ -74,6 +91,8 @@ class DailyReceipts:
         self.pending = None
         self.requests: set[str] = set()
         self.orders: set[str] = set()
+        # Index only the terms needed to compare subsequent open orders.
+        self._accepted: dict[str, _Acknowledged] = {}
         if self.version is None:
             return
         rows = read_records(self.path)
@@ -84,7 +103,7 @@ class DailyReceipts:
 
     def _accept(self, row: dict) -> None:
         client_id = row.get("client_order_id")
-        if not _identifier(client_id) or not _identifier(row.get("at")):
+        if not _identifier(client_id) or not isinstance(row.get("at"), str):
             raise RecordError("Missing daily receipt identity")
         if datetime.fromisoformat(row["at"]).tzinfo is None:
             raise RecordError("Missing daily receipt timezone")
@@ -96,7 +115,40 @@ class DailyReceipts:
             self.pending = row
         else:
             _validate_result(row, self.pending, self.orders)
+            if row["state"] == "acknowledged":
+                self._accepted[row["order_id"]] = _Acknowledged(
+                    client_id, self.pending["ticker"], self.pending["count"],
+                    self.pending["no_limit_cents"], fixed_count(row["fill_count"]),
+                )
             self.pending = None
+
+    @exact_amounts()
+    def conflicts_with_resting(self, row: dict) -> bool:
+        """An acknowledgment can remain open. Check the original size and first fill."""
+        request = row.get("client_order_id")
+        terms = self._accepted.get(row["order_id"])
+        if terms is None:
+            # A known request was rejected or acknowledged under another ID.
+            return request in self.requests
+        if row["ticker"] != terms.ticker or (request is not None and request != terms.request):
+            return True
+        outcome, left = resting_terms(row)
+        if outcome is not None and outcome != "no":
+            return True
+        yes = reported_limit(row, "yes")
+        no = reported_limit(row, "no")
+        if yes is not None and yes * 100 != 100 - terms.no_limit_cents:
+            return True
+        if no is not None and no * 100 != terms.no_limit_cents:
+            return True
+        current = reported_contracts(row, "fill_count")
+        initial = reported_contracts(row, "initial_count")
+        if current is not None and current < terms.first_fill:
+            return True
+        if initial is not None and initial > terms.count:
+            return True
+        size = initial if initial is not None else terms.count
+        return left + (terms.first_fill if current is None else current) > size
 
     def _append(self, **fields) -> None:
         row = dict(at=datetime.now(timezone.utc).isoformat(), **fields)

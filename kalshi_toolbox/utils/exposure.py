@@ -60,7 +60,8 @@ def holding_cost(row: dict, ticker: str) -> tuple[Decimal, Decimal]:
     return size, basis
 
 
-def _contracts(row: dict, key: str) -> Decimal | None:
+def reported_contracts(row: dict, key: str) -> Decimal | None:
+    """Read an optional order quantity, checking agreement of both unit formats."""
     value = fixed_count(row[key + "_fp"]) if key + "_fp" in row else None
     if key in row:
         raw = row[key]
@@ -78,9 +79,9 @@ def resting_terms(row: dict) -> tuple[str | None, Decimal]:
     require_primary(row)
     if row.get("status", "resting") != "resting":
         raise ValueError("unexpected order state")
-    left = _contracts(row, "remaining_count")
-    initial = _contracts(row, "initial_count")
-    filled = _contracts(row, "fill_count")
+    left = reported_contracts(row, "remaining_count")
+    initial = reported_contracts(row, "initial_count")
+    filled = reported_contracts(row, "fill_count")
     if not left or (initial is not None and money_math().add(left, filled or 0) > initial):
         raise ValueError("inconsistent resting quantity")
     if not any(k in row for k in ("book_side", "outcome_side", "side", "action")):
@@ -91,7 +92,8 @@ def resting_terms(row: dict) -> tuple[str | None, Decimal]:
         raise ValueError("invalid order direction") from None
 
 
-def _limit(row: dict, side: str) -> Decimal | None:
+def reported_limit(row: dict, side: str) -> Decimal | None:
+    """Validate a reported price leg, including whole-cent aliases when supplied."""
     key = side + "_price"
     raw = key + "_dollars"
     price = fixed_amount(row[raw]) if raw in row else None
@@ -110,7 +112,7 @@ def _limit(row: dict, side: str) -> Decimal | None:
 def resting_cost(row: dict) -> tuple[Decimal, Decimal]:
     """Never infer a discounted commitment from incomplete order evidence."""
     outcome, size = resting_terms(row)
-    yes, no = _limit(row, "yes"), _limit(row, "no")
+    yes, no = reported_limit(row, "yes"), reported_limit(row, "no")
     context = money_math()
     if yes is not None and no is not None and context.add(yes, no) != 1:
         raise ValueError("conflicting price legs")

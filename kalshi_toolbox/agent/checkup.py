@@ -7,6 +7,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from kalshi_toolbox.agent.journal import DEFAULT_JOURNAL_PATH
+from kalshi_toolbox.agent.order_links import OrderReferences
 from kalshi_toolbox.agent.outcome_review import history_matches
 from kalshi_toolbox.agent.policy import load_policy, policy_is_well_formed
 from kalshi_toolbox.agent.receipt_check import REVIEW as RECEIPT_REVIEW, check_database
@@ -26,6 +27,8 @@ REVIEW = {
     "balance": "Balance fields are incomplete or equity is unusable.",
     "positions": "Holdings could not be read completely. Check all pages in the exchange.",
     "orders": "Resting orders could not be verified. Check order activity.",
+    "resting_match": "An open order overlaps a local claim. Verify request IDs, partial fills and remaining size.",
+    "receipt_overlap": "Local records share an order or request ID. Reconcile before combining their totals.",
     "gross_size": "Gross face value on a market exceeds the position threshold. Review possible fills.",
     "basis": "Held cost basis could not be verified. Check the exchange position data.",
     "held_size": "Held cost on a market exceeds the position threshold. Review existing exposure.",
@@ -70,7 +73,9 @@ def _face(rows: list, *, resting: bool) -> dict[str, Decimal]:
 
 
 @exact_amounts()
-def _history_checks(today: date, holdings: dict[str, Decimal] | None) -> list[str]:
+def _history_checks(
+    today: date, holdings: dict[str, Decimal] | None
+) -> tuple[list[str], OrderReferences]:
     issues = []
     policy = load_policy()
     try:
@@ -93,6 +98,7 @@ def _history_checks(today: date, holdings: dict[str, Decimal] | None) -> list[st
         if any(map(unresolved, rows)):
             issues.append("pending")
         validate_claims(rows, allow_open=False)
+        references = OrderReferences.collect(rows)
         for row in rows:
             if unresolved(row) or row.get("voided"):
                 continue
@@ -110,7 +116,7 @@ def _history_checks(today: date, holdings: dict[str, Decimal] | None) -> list[st
         # differences. Only flag them. Never infer fills or rewrite the journal.
         net = {k: v for k, v in recorded.items() if v}
     except (OSError, KeyError, TypeError, ValueError, ArithmeticError):
-        return issues + ["journal"]
+        return issues + ["journal"], OrderReferences()
 
     try:
         matches = history_matches(rows, load_settlements(strict=True), policy)
@@ -118,7 +124,7 @@ def _history_checks(today: date, holdings: dict[str, Decimal] | None) -> list[st
         matches = False
     if not matches or (holdings is not None and holdings != net):
         issues.append("history")
-    return issues
+    return issues, references
 
 
 def _basis_above(rows: list, holdings: dict[str, Decimal], cap: Decimal) -> bool:
@@ -186,11 +192,13 @@ async def checkup(client, *, today: date | None = None) -> list[str]:
         }
     except Exception:
         issues.append("positions")
+    resting = OrderReferences()
     try:
-        orders = _face(
-            await fetch_all_pages(client.get_orders, "orders", status="resting"), resting=True
-        )
+        order_rows = await fetch_all_pages(client.get_orders, "orders", status="resting")
+        orders = _face(order_rows, resting=True)
+        resting = OrderReferences.collect(order_rows)
     except Exception:
+        order_rows = []
         issues.append("orders")
 
     try:
@@ -214,15 +222,26 @@ async def checkup(client, *, today: date | None = None) -> list[str]:
                 if sum(orders.values()) * 100 > cash:
                     issues.append("cash")
         issues.extend(_baseline_checks(RiskGovernor(), today, equity))
-        issues.extend(_history_checks(today, signed))
-        issues.extend(check_database())
+        history, recorded = _history_checks(today, signed)
+        issues.extend(history)
+        # Matching net quantities cannot rule out a live remainder or a
+        # duplicate claim. Compare exact IDs only, never infer ownership.
+        if recorded.overlaps(resting):
+            issues.append("resting_match")
         try:
-            DailyReceipts()
+            daily = DailyReceipts()
+            daily_ids = OrderReferences(frozenset(daily.orders), frozenset(daily.requests))
+            if recorded.overlaps(daily_ids):
+                issues.append("receipt_overlap")
+            recorded = recorded.combined(daily_ids)
+            if any(daily.conflicts_with_resting(row) for row in order_rows):
+                issues.append("resting_match")
         except Exception:
             issues.append("daily")
+        issues.extend(check_database(resting=resting, recorded=recorded))
     except Exception:
         issues.append("runtime")
-    return issues
+    return list(dict.fromkeys(issues))
 
 
 async def run_checkup() -> list[str]:

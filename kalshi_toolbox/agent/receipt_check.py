@@ -7,7 +7,9 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from itertools import groupby
 from pathlib import Path
+from typing import Callable
 
+from kalshi_toolbox.agent.order_links import OrderReferences
 from kalshi_toolbox.utils.balances import exact_amounts, fixed_amount, fixed_count
 from kalshi_toolbox.utils.exit_fills import FILL_ROWS, SaleFill, check_fills, verify_saved_fills
 from kalshi_toolbox.utils.exit_receipts import (
@@ -382,11 +384,12 @@ def _review(db: sqlite3.Connection) -> dict[str, str]:
     return findings
 
 
-def receipt_findings(path: Path | None) -> dict[str, str]:
-    """First failed check per section, in one snapshot. None is the account default."""
+def _read_findings(
+    path: Path | None, review: Callable[[sqlite3.Connection], dict[str, str]]
+) -> dict[str, str]:
     implicit = path is None
     try:
-        data = read_snapshot(Path("trading_system.db") if implicit else path, _review)
+        data = read_snapshot(Path("trading_system.db") if implicit else path, review)
     except _INVALID:
         # Preserve the existing account-review code for unreadable default files.
         return {"entries" if implicit else "database": "copy_unavailable"}
@@ -395,6 +398,29 @@ def receipt_findings(path: Path | None) -> dict[str, str]:
     return data
 
 
-def check_database(path: Path | None = None) -> list[str]:
-    """Keep the public account-review interface limited to section names."""
-    return list(receipt_findings(path))
+def receipt_findings(path: Path | None) -> dict[str, str]:
+    """First failed check per section, in one snapshot. None is the account default."""
+    return _read_findings(path, _review)
+
+
+def check_database(
+    path: Path | None = None, *,
+    resting: OrderReferences = OrderReferences(),
+    recorded: OrderReferences = OrderReferences(),
+) -> list[str]:
+    """Check trusted receipt sections against other records inside the same snapshot."""
+    def account_review(db: sqlite3.Connection) -> dict[str, str]:
+        findings = _review(db)
+        if "database" in findings or not (resting or recorded):
+            return findings
+        for section, table in (("entries", "entry_receipts"), ("exits", "exit_receipts")):
+            if section in findings:
+                continue
+            for order, request in db.execute(f"SELECT order_id, client_order_id FROM {table}"):
+                if resting.includes(order, request):
+                    findings["resting_match"] = section
+                if recorded.includes(order, request):
+                    findings["receipt_overlap"] = section
+        return findings
+
+    return list(_read_findings(path, account_review))
