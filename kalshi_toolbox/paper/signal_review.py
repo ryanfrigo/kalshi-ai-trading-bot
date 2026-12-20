@@ -46,6 +46,17 @@ def _scaled(value: Decimal) -> int:
     return int((value * _SCALE).to_integral_value(rounding=ROUND_HALF_EVEN))
 
 
+def settlement_gross(side: str, entry_price: float, settlement_price: float) -> int:
+    """Dollars in ten-thousandths, shared by the writer and the read-only check."""
+    if side not in ("YES", "NO"):
+        raise ValueError("Unexpected side")
+    with localcontext(Context(prec=36)):
+        payout = _number(settlement_price)
+        if side == "NO":
+            payout = 1 - payout
+        return _scaled(payout - _number(entry_price))
+
+
 def _signal(item: dict) -> SignalRow:
     number = item["id"]
     side = item["side"]
@@ -73,11 +84,8 @@ def _signal(item: dict) -> SignalRow:
             raise ValueError("Inconsistent refund")
         charge = 0
     else:
-        payout = _number(value)
-        if side == "NO":
-            payout = 1 - payout
         label = "win" if gross > 0 else "loss" if gross < 0 else "push"
-        if result != label or gross != _scaled(payout - entry):
+        if result != label or gross != settlement_gross(side, item["entry_price"], value):
             raise ValueError("Inconsistent result")
         cents = entry * 100
         charge = fee(1, int(cents)) * 100 if cents == int(cents) else None
@@ -100,6 +108,41 @@ def summarize(signals: list[dict]) -> Summary:
         if estimate is not None:
             estimate.append(estimate[-1] + gain - sum(r.charge for r in block))
     return Summary(sorted(rows, key=lambda r: (r.entered, r.number), reverse=True), gross, estimate)
+
+
+def metrics(view: Summary) -> dict:
+    """Compute aggregate dollars from verified settlements only.
+
+    The older total_pnl key keeps its two-place gross convention. The exact
+    four-place gross and estimated totals are absent without usable evidence.
+    """
+    posted = [r for r in view.rows if r.posted is not None]
+    settled = len(posted)
+    wins = sum(r.result == "win" for r in posted)
+    losses = sum(r.result == "loss" for r in posted)
+    gross = view.gross[-1]
+    estimate = view.estimate[-1] if settled and view.estimate is not None else None
+    fees = gross - estimate if estimate is not None else None
+    drawdown = None
+    if estimate is not None:
+        high = drawdown = 0
+        for point in view.estimate:
+            high = max(high, point)
+            drawdown = max(drawdown, high - point)
+    return {
+        "total_signals": len(view.rows), "settled": settled, "pending": len(view.rows) - settled,
+        "wins": wins, "losses": losses, "voids": sum(r.result == "void" for r in posted),
+        "pushes": sum(r.result == "push" for r in posted),
+        "win_rate": round(wins / (wins + losses) * 100, 1) if wins + losses else 0.0,
+        "total_pnl": round(gross / _SCALE, 2),
+        "avg_return": round(gross / settled) / _SCALE if settled else 0.0,
+        "best_trade": max((r.gross for r in posted), default=0) / _SCALE,
+        "worst_trade": min((r.gross for r in posted), default=0) / _SCALE,
+        "gross_pnl": gross / _SCALE if settled else None,
+        "estimated_entry_fees": fees / _SCALE if fees is not None else None,
+        "estimated_net_pnl": estimate / _SCALE if estimate is not None else None,
+        "estimated_drawdown": drawdown / _SCALE if drawdown is not None else None,
+    }
 
 
 def example() -> list[dict]:

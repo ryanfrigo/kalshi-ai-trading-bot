@@ -1,5 +1,6 @@
 """Only simulated, synthetic paper rows. Never read an operator's local database."""
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -160,3 +161,46 @@ def test_unreported_standalone_balance_is_never_charted():
     html = dashboard.generate_html()
     assert "1 pending" in html and "data-series=" not in html
     assert "first verified settlement" in html
+
+
+def run_report(*args):
+    return subprocess.run(
+        [sys.executable, "-SB", "-m", "kalshi_toolbox.paper.dashboard", *args],
+        env={"PAPER_TRADING_DB": str(tracker.DB_PATH)},
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, check=False,
+    )
+
+
+def test_aggregate_example_is_offline_and_does_not_write(tmp_path):
+    out = run_report("--demo", "--json")
+    assert out.returncode == 0 and not out.stderr
+    data = json.loads(out.stdout)
+    assert data["source"] == "fictional" and data["settled"] == 24
+    assert (data["gross_pnl"], data["estimated_entry_fees"], data["estimated_net_pnl"]) == (0.37, 0.45, -0.08)
+    assert data["unit"] == "USD" and data["contracts_per_signal"] == 1
+    assert "model" in data["excluded"]
+    cli = run_report("--demo", "--stats")
+    assert "−$0.08" in cli.stdout and "Fictional" in cli.stdout
+    assert run_report("--stats", "--output", str(tmp_path / "wrong.html")).returncode == 2
+    assert not list(tmp_path.iterdir())
+
+
+def test_invalid_publication_is_withheld_without_echoing_private_data():
+    i = new()
+    tracker.settle_signal(i, 0)
+    out = run_report("--json")
+    assert out.returncode == 0 and json.loads(out.stdout)["source"] == "local"
+    assert "FICTIONAL-ONLY" not in out.stdout and "private" not in out.stdout
+    change(i, pnl=0.95)
+    out = run_report("--json")
+    assert out.returncode == 2 and not out.stdout
+    assert "withheld" in out.stderr and "Traceback" not in out.stderr
+    assert "private" not in out.stderr and str(tracker.DB_PATH) not in out.stderr
+
+
+def test_dashboard_reports_a_broken_database_without_publishing_a_zero(tmp_path):
+    Path(tracker.DB_PATH).write_bytes(b"INVALID-PRIVATE-LEDGER")
+    out = run_report("--stats")
+    assert out.returncode == 2 and not out.stdout
+    assert "withheld" in out.stderr and "Traceback" not in out.stderr
+    assert "INVALID-PRIVATE" not in out.stderr

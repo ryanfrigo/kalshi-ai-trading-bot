@@ -1,14 +1,15 @@
 """Render a private, offline paper signal report. No account or provider calls."""
 
 import argparse
+import json
 from datetime import datetime, timezone
 import os
 from pathlib import Path
 from stat import S_ISREG
 import tempfile
 
-from .signal_review import Summary, example, summarize
-from .tracker import DB_PATH, get_all_signals
+from .signal_review import Summary, example, metrics, summarize
+from .tracker import DB_PATH, get_stats, review_rows
 
 REPORT = Path(DB_PATH).with_name("paper_ledger.html")
 _MARKER = "<!doctype html>\n<!-- KalshiBot local paper ledger v1 -->\n"
@@ -339,22 +340,66 @@ def _write(path: Path, page: str) -> None:
 
 def generate_html(output_path: str | Path | None = None, *, fictional: bool = False) -> str:
     """Keep ledger labels, market identifiers and arbitrary strings out of the report."""
-    page = _page(example() if fictional else get_all_signals(), fictional)
+    page = _page(example() if fictional else review_rows(), fictional)
     if output_path:
         _write(Path(output_path), page)
     return page
+
+
+def print_stats(*, fictional=False, as_json=False) -> None:
+    """Print aggregate paper figures without creating an HTML report."""
+    stats = metrics(summarize(example())) if fictional else get_stats()
+    if as_json:
+        print(json.dumps({
+            "mode": "paper", "source": "fictional" if fictional else "local",
+            "contracts_per_signal": 1, "unit": "USD", "scope": "settled",
+            "fee_model": "general_taker_whole_cent_estimate",
+            "excluded": ["model", "slippage", "missed_fills"],
+            **stats,
+        }, allow_nan=False, sort_keys=True))
+        return
+
+    def amount(key):
+        value = stats[key]
+        return _money(round(value * 10000)) if value is not None else "—"
+
+    print(("Fictional" if fictional else "Local") + " paper ledger · one contract per signal")
+    print(f"{stats['settled']} settled · {stats['pending']} pending · {stats['voids']} void")
+    print(f"Total P&L (before fees)   {amount('gross_pnl')}")
+    print(f"Estimated entry fees      {amount('estimated_entry_fees')}")
+    print(f"After estimated fees      {amount('estimated_net_pnl')}")
+    print(f"Estimated drawdown        {amount('estimated_drawdown')}")
+    rate = f"{stats['win_rate']:.1f}%" if stats['wins'] + stats['losses'] else "—"
+    average = amount('avg_return') if stats['settled'] else "—"
+    print(f"Win rate (before fees)    {rate} · {stats['wins']} wins · {stats['losses']} losses")
+    print(f"Avg return (before fees)  {average}")
+    if stats["settled"]:
+        print(f"Best and worst before fees   {amount('best_trade')} / {amount('worst_trade')}")
+        if stats["estimated_net_pnl"] is None:
+            print("A settled price uses a fraction of a cent. Fee estimates withheld.")
+    print("Gross P&L excludes Kalshi trading fees. Estimates omit model costs, missed fills and slippage.")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--demo", action="store_true", help="use a fictional ledger without opening SQLite")
     parser.add_argument("--output", type=Path, help="local .html destination")
+    parser.add_argument("--stats", action="store_true", help="print settled totals without writing HTML")
+    parser.add_argument("--json", action="store_true", help="print aggregate stats as JSON without writing HTML")
     args = parser.parse_args()
+    if args.stats or args.json:
+        if args.output:
+            parser.error("Use --output for HTML only")
+        try:
+            print_stats(fictional=args.demo, as_json=args.json)
+        except ValueError:
+            parser.error("Results withheld. Check the local signal ledger.")
+        return
     target = args.output or (REPORT.with_name("paper_example.html") if args.demo else REPORT)
     try:
         generate_html(target, fictional=args.demo)
     except (OSError, ValueError):
-        parser.error("Cannot save the report. Choose a new writable .html file with --output.")
+        parser.error("Cannot generate the report. Check the ledger and choose a writable .html destination.")
     print(f"Paper ledger saved to {target}")
 
 

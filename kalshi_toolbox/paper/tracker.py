@@ -11,6 +11,9 @@ import os
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
 from dataclasses import dataclass
+from pathlib import Path
+
+from .signal_review import metrics, settlement_gross, summarize
 
 
 DB_PATH = os.environ.get(
@@ -34,7 +37,7 @@ class Signal:
     # Outcome fields (filled after settlement)
     outcome: Optional[str]  # win / loss / push / void / pending
     settlement_price: Optional[float]
-    pnl: Optional[float]    # per-contract P&L in dollars
+    pnl: Optional[float]    # gross per-contract P&L in dollars
     settled_at: Optional[str]
 
 
@@ -161,9 +164,7 @@ def settle_signal(signal_id: int, settlement_price: Optional[float], *, void: bo
         if not row:
             return False
         if not void:
-            payout = settlement_price if row["side"] == "YES" else 1.0 - settlement_price
-            # Classify at the ledger precision, including scalar break-even payouts.
-            pnl = round(payout - row["entry_price"], 4)
+            pnl = settlement_gross(row["side"], row["entry_price"], settlement_price) / 10000
             outcome = "win" if pnl > 0 else "loss" if pnl < 0 else "push"
         changed = conn.execute(
             """UPDATE signals
@@ -193,42 +194,32 @@ def get_all_signals() -> List[Dict]:
     return result
 
 
+def review_rows() -> List[Dict]:
+    """Read one consistent snapshot without initializing SQLite or reading notes."""
+    path = Path(DB_PATH).absolute()
+    try:
+        try:
+            path.stat()
+        except FileNotFoundError:
+            return []
+        conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA trusted_schema = OFF")
+            rows = conn.execute(
+                "SELECT id, timestamp, side, entry_price, outcome, settlement_price, pnl, settled_at "
+                "FROM signals"
+            )
+            return [dict(row) for row in rows]
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error):
+        raise ValueError("Results withheld. Cannot read the local signal ledger.") from None
+
+
 def get_stats() -> Dict[str, Any]:
-    """Compute summary statistics over all settled signals."""
-    conn = get_connection()
-    rows = conn.execute("SELECT * FROM signals WHERE outcome != 'pending'").fetchall()
-    settled = [dict(r) for r in rows]
-    pending = conn.execute("SELECT COUNT(*) FROM signals WHERE outcome = 'pending'").fetchone()[0]
-    conn.close()
-
-    if not settled:
-        return {
-            "total_signals": pending,
-            "settled": 0,
-            "pending": pending,
-            "wins": 0,
-            "losses": 0,
-            "win_rate": 0.0,
-            "total_pnl": 0.0,
-            "avg_return": 0.0,
-            "best_trade": 0.0,
-            "worst_trade": 0.0,
-        }
-
-    wins = sum(1 for s in settled if s["outcome"] == "win")
-    losses = sum(1 for s in settled if s["outcome"] == "loss")
-    pnls = [s["pnl"] for s in settled if s["pnl"] is not None]
-    total_pnl = sum(pnls)
-
-    return {
-        "total_signals": len(settled) + pending,
-        "settled": len(settled),
-        "pending": pending,
-        "wins": wins,
-        "losses": losses,
-        "win_rate": round(wins / (wins + losses) * 100, 1) if (wins + losses) else 0.0,
-        "total_pnl": round(total_pnl, 2),
-        "avg_return": round(total_pnl / len(settled), 4) if settled else 0.0,
-        "best_trade": round(max(pnls), 4) if pnls else 0.0,
-        "worst_trade": round(min(pnls), 4) if pnls else 0.0,
-    }
+    """Keep gross fields and calculate a separate one-contract fee estimate."""
+    try:
+        return metrics(summarize(review_rows()))
+    except (ValueError, TypeError, KeyError, OverflowError):
+        raise ValueError("Results withheld. Check the local signal ledger.") from None

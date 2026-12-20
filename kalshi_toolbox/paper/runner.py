@@ -21,9 +21,8 @@ from kalshi_toolbox.paper.tracker import (
     log_signal,
     settle_signal,
     get_pending_signals,
-    get_stats,
 )
-from kalshi_toolbox.paper.dashboard import REPORT, generate_html
+from kalshi_toolbox.paper.dashboard import REPORT, generate_html, print_stats
 from kalshi_toolbox.utils.logging_setup import setup_logging, get_trading_logger
 from kalshi_toolbox.utils.market_evidence import market_for_ticker, settlement_price
 
@@ -182,24 +181,6 @@ async def check_settlements():
 # CLI
 # ---------------------------------------------------------------------------
 
-def print_stats():
-    stats = get_stats()
-    print("\n📊 Paper Trading Stats")
-    print("=" * 40)
-    print(f"  Total signals:  {stats['total_signals']}")
-    print(f"  Settled:        {stats['settled']}")
-    print(f"  Pending:        {stats['pending']}")
-    print(f"  Wins:           {stats['wins']}")
-    print(f"  Losses:         {stats['losses']}")
-    print(f"  Win rate (before fees):   {stats['win_rate']}%")
-    print(f"  Total P&L (before fees):  ${stats['total_pnl']:.2f}")
-    print(f"  Avg return (before fees): ${stats['avg_return']:.4f}")
-    print(f"  Best trade:     ${stats['best_trade']:.2f}")
-    print(f"  Worst trade:    ${stats['worst_trade']:.2f}")
-    print("  Note: paper P&L excludes Kalshi trading fees.")
-    print()
-
-
 async def main():
     parser = argparse.ArgumentParser(
         description="Paper signal logger. Scanning reads account state and can incur model charges.",
@@ -220,16 +201,18 @@ async def main():
     if args.loop and args.interval < 1:
         parser.error("Loop interval must be positive")
 
+    if args.stats or args.dashboard:
+        try:
+            if args.stats:
+                print_stats()
+            else:
+                generate_html(DASHBOARD_OUT)
+                print(f"Dashboard generated at {DASHBOARD_OUT}")
+        except (OSError, ValueError):
+            parser.error("Results withheld. Check the local ledger and report destination.")
+        return
+
     setup_logging()
-
-    if args.stats:
-        print_stats()
-        return
-
-    if args.dashboard:
-        generate_html(DASHBOARD_OUT)
-        print(f"✅ Dashboard generated: {DASHBOARD_OUT}")
-        return
 
     if args.settle:
         await check_settlements()

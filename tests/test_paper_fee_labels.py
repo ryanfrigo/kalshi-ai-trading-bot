@@ -1,4 +1,4 @@
-"""Paper-mode P&L is not net of Kalshi fees, so every user-facing label says so.
+"""Distinguish stored gross P&L from a one-contract trading fee estimate.
 
 No network, no .env, no KalshiClient: the DB is a tmp SQLite file.
 """
@@ -37,3 +37,14 @@ def test_print_stats_labels_pnl_as_before_fees(capsys):
     assert "Total P&L (before fees)" in out
     assert "Avg return (before fees)" in out
     assert "excludes Kalshi trading fees" in out
+
+
+def test_print_stats_agrees_with_the_report_when_fees_reverse_the_sign(capsys):
+    for price, result in [(0.5, 1), (0.49, 0)]:
+        i = tracker.log_signal("UNTRUSTED", "PRIVATE", "YES", price, 0.7, "SENSITIVE")
+        tracker.settle_signal(i, result)
+    paper_trader.print_stats()
+    out = capsys.readouterr().out
+    assert "$0.01" in out and "$0.04" in out and "−$0.03" in out
+    assert all(key not in out for key in ("UNTRUSTED", "PRIVATE", "SENSITIVE"))
+    assert "−$0.03" in generate_html()

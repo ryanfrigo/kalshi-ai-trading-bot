@@ -6,7 +6,7 @@ with a recording fake client that only has ``get_market``. The paper-vs-live
 boundary itself is pinned in tests/test_paper_live_boundary.py and not repeated here;
 test_tracker_has_no_exchange_surface only checks tracker.py's own imports.
 
-Known gap pinned as strict xfail (file:line): fees are not netted (no order-level taker_fee_order helper exists in src to reuse).
+Persisted P&L stays gross for compatibility. The report computes a separate fee estimate.
 """
 import asyncio
 import ast
@@ -73,20 +73,22 @@ def test_win_and_loss_pnl_are_complements_of_one():
     assert row(a)["pnl"] - row(b)["pnl"] == pytest.approx(1.0)
 
 
-@pytest.mark.xfail(strict=True, reason="kalshi_toolbox/paper/tracker.py:151 pnl ignores Kalshi trading fees: "
-                   "NO @0.60 win should net 0.40 - ceil(.07*.6*.4*100)/100 = 0.38, tracker books 0.40")
-def test_pnl_is_net_of_fees():
-    i = sig("NO", 0.60)
-    tracker.settle_signal(i, 0.0)
-    assert row(i)["pnl"] == pytest.approx(0.38)
-
-
-@pytest.mark.xfail(strict=True, reason="kalshi_toolbox/paper/tracker.py:151 pnl ignores fees: "
-                   "a LOSS also pays the entry fee, YES @0.50 loss should be -0.50 - 0.02 = -0.52")
-def test_loss_includes_entry_fee():
-    i = sig("YES", 0.50)
-    tracker.settle_signal(i, 0.0)
-    assert row(i)["pnl"] == pytest.approx(-0.52)
+@pytest.mark.parametrize("side, price, settlement, gross, net", [
+    ("NO", 0.60, 0.0, 0.40, 0.38),
+    ("YES", 0.50, 0.0, -0.50, -0.52),
+    ("YES", 0.50, 0.50, 0, -0.02),
+    ("NO", 0.25, 0.43, 0.32, 0.30),
+])
+def test_settled_pnl_deducts_the_fee_once_and_preserves_the_gross_record(side, price, settlement, gross, net):
+    i = sig(side, price)
+    tracker.settle_signal(i, settlement)
+    assert row(i)["pnl"] == gross
+    for _ in range(2):
+        stats = tracker.get_stats()
+        assert stats["estimated_entry_fees"] == 0.02
+        assert stats["estimated_net_pnl"] == pytest.approx(net)
+        assert stats["gross_pnl"] == pytest.approx(gross)
+    assert row(i)["pnl"] == gross
 
 
 # ---------------------------------------------------------------- settlement edges
@@ -417,16 +419,70 @@ def test_log_signal_accepts_interior_entry_prices(ok):
     assert tracker.log_signal("M", "T", "NO", ok, 0.5, "r") > 0
 
 
-def test_stats_ignore_null_pnl_rows():
-    """A settled row with NULL pnl (hand-edited db) is counted settled but not summed."""
+def test_stats_withhold_all_totals_for_unverifiable_rows():
+    """One missing amount must not turn into a zero-dollar result."""
     i = sig("NO", 0.8)
     tracker.settle_signal(i, 0.0)
     conn = tracker.get_connection()
     conn.execute("UPDATE signals SET pnl = NULL WHERE id = ?", (i,))
     conn.commit()
     conn.close()
-    s = tracker.get_stats()
-    assert s["settled"] == 1 and s["total_pnl"] == 0.0 and s["best_trade"] == 0.0
+    with pytest.raises(ValueError, match="withheld"):
+        tracker.get_stats()
+
+
+@pytest.mark.parametrize("side, settlement", [("YES", 0.60015), ("NO", 0.39985)])
+def test_recording_and_review_use_the_same_decimal_rounding(side, settlement):
+    from decimal import localcontext
+
+    i = sig(side, 0.60)
+    with localcontext() as ctx:
+        ctx.prec = 1
+        tracker.settle_signal(i, settlement)
+        assert tracker.get_stats()["gross_pnl"] == 0.0002
+    assert row(i)["pnl"] == 0.0002
+
+
+def test_simultaneous_results_count_as_one_change_in_drawdown():
+    first, second = sig("YES", 0.5), sig("NO", 0.5)
+    tracker.settle_signal(first, 1.0)
+    tracker.settle_signal(second, 1.0)
+    with tracker.get_connection() as db:
+        db.execute("UPDATE signals SET settled_at=(SELECT MAX(settled_at) FROM signals)")
+    db.close()
+    stats = tracker.get_stats()
+    assert stats["estimated_net_pnl"] == -0.04
+    assert stats["estimated_drawdown"] == 0.04
+
+
+def test_pending_subcent_entries_do_not_poison_closed_totals():
+    a, b, c = sig("YES", 0.5), sig("YES", 0.3999), sig()
+    tracker.settle_signal(a, 1)
+    tracker.settle_signal(c, None, void=True)
+    stats = tracker.get_stats()
+    assert stats["voids"] == 1 and stats["pending"] == 1
+    assert stats["estimated_net_pnl"] == 0.48
+    tracker.settle_signal(b, 0)
+    stats = tracker.get_stats()
+    assert stats["estimated_net_pnl"] is None and stats["estimated_entry_fees"] is None
+    assert stats["gross_pnl"] == pytest.approx(0.1001)
+
+
+def test_stats_and_report_never_initialize_or_rewrite_the_database(db):
+    from kalshi_toolbox.paper.dashboard import generate_html
+
+    assert tracker.get_stats()["estimated_net_pnl"] is None
+    generate_html()
+    assert not db.exists()
+    a = sig()
+    tracker.settle_signal(a, 0)
+    with sqlite3.connect(db) as conn:
+        conn.execute("DROP INDEX idx_signals_market")
+    conn.close()
+    before = db.read_bytes()
+    assert tracker.get_stats()["estimated_net_pnl"] == 0.14
+    generate_html()
+    assert before == db.read_bytes()
 
 
 # ---------------------------------------------------------------- scope: no exchange surface
@@ -438,5 +494,8 @@ def test_tracker_has_no_exchange_surface():
         if isinstance(n, ast.Import):
             mods |= {a.name.split(".")[0] for a in n.names}
         elif isinstance(n, ast.ImportFrom):
+            if n.level == 1 and n.module == "signal_review":
+                assert {item.name for item in n.names} == {"metrics", "settlement_gross", "summarize"}
+                continue
             mods.add((n.module or "").split(".")[0])
-    assert mods <= {"sqlite3", "os", "math", "datetime", "typing", "dataclasses"}, mods
+    assert mods <= {"sqlite3", "os", "math", "datetime", "typing", "dataclasses", "pathlib"}, mods
