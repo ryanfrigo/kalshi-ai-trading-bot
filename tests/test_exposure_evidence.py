@@ -85,7 +85,10 @@ async def test_conflicting_or_malformed_position_never_means_flat(bad):
 async def test_identical_invalid_basis_does_not_verify_a_close(bad):
     c = reads(positions=[{"ticker": "M", "position_fp": "10.00", **bad}])
     result = await close_position(c, "M", dry=True)
-    assert result["reason"] == "sellable_unreadable"
+    # The initial account scan now validates basis before choosing a side.
+    assert result["reason"] == "position_unreadable" and "side" not in result
+    c.get_positions.assert_awaited_once()
+    c.get_orders.assert_not_awaited()
     c.get_market.assert_not_awaited()
     c.place_order.assert_not_awaited()
 

@@ -207,25 +207,21 @@ async def available_to_sell(
     """
     against = {"yes": "no", "no": "yes"}[side.lower()]
     if with_evidence:
-        positions = await fetch_all_pages(
-            client.get_positions, "market_positions", page_size=None, ticker=ticker
-        )
-        position = position_for(positions, ticker)
+        position, position_key = await review_positions(client, ticker)
         signed = position_size(position, ticker) if position is not None else Decimal(0)
-        if position is not None:
-            # Matching snapshots can still contain conflicting units.
-            holding_cost(position, ticker)
         held = max(signed if side.lower() == "yes" else signed.copy_negate(), Decimal(0))
-        position_key = evidence_key(position)
     else:
         held = await client._held_on_side(ticker, side)
     if type(held) not in (int, float, Decimal):
         raise ValueError("Unverified holding")
     net = fixed_count(str(held))
-    rows = await fetch_all_pages(
-        client.get_orders, "orders", page_size=None, ticker=ticker, status="resting"
-    )
-    seen = {}
+    if with_evidence:
+        rows, orders_key = await review_resting(client, ticker)
+    else:
+        rows = await fetch_all_pages(
+            client.get_orders, "orders", page_size=None, ticker=ticker, status="resting"
+        )
+    seen = set()
     context = money_math()
     for row in rows:
         if not matches_market(row, ticker):
@@ -233,10 +229,10 @@ async def available_to_sell(
         oid = identifier(row.get("order_id"))
         if oid in seen:
             raise ValueError("Repeated resting order")
-        seen[oid] = row
+        seen.add(oid)
         size, _ = resting_cost(row)
         if direction(row) == against:
             net = context.subtract(net, size)
     if with_evidence:
-        return SaleReview(ticker, side.lower(), net, position_key, evidence_key(seen))
+        return SaleReview(ticker, side.lower(), net, position_key, orders_key)
     return net

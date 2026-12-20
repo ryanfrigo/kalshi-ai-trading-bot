@@ -35,7 +35,7 @@ from kalshi_toolbox.utils.balances import (
 from kalshi_toolbox.utils.fees import affordable_contracts
 from kalshi_toolbox.utils.market_quote import MarketQuote, fetch_active_quote
 from kalshi_toolbox.utils.exposure import (
-    SaleReview, available_to_sell, evidence_key, holding_cost, holding_quantity, matches_market,
+    SaleReview, available_to_sell, holding_cost, holding_quantity, matches_market,
     funding_key, position_for, resting_cost, resting_terms, review_positions, review_resting,
 )
 from kalshi_toolbox.utils.order_evidence import direction, position_size
@@ -593,9 +593,7 @@ async def close_position(
     if submission_route == "simulation":
         return {"ok": False, "reason": "invalid submission route"}
     try:
-        rows = await fetch_all_pages(kalshi_client.get_positions, "market_positions",
-                                     ticker=ticker, page_size=None)
-        mine = position_for(rows, ticker)
+        mine, initial = await review_positions(kalshi_client, ticker)
         fp = position_size(mine, ticker) if mine is not None else Decimal(0)
     except Exception:
         return {"ok": False, "reason": "position_unreadable", "ticker": ticker}
@@ -606,7 +604,6 @@ async def close_position(
         return {"ok": False, "reason": "fractional holding only", "ticker": ticker}
 
     try:
-        initial = evidence_key(mine)
         sale = await available_to_sell(kalshi_client, ticker, side, with_evidence=True)
         if sale.position_key != initial:
             raise ValueError("Position changed during review")
