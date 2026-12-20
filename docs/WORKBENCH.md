@@ -9,6 +9,8 @@ python3 kalshi_toolbox/workbench.py --sample 2 --csv
 
 The first run buys up to five YES contracts at 60¢ or less. On sample 1 it trades 29 of 48 fictional markets. Gross profit of 84¢ becomes a loss of $1.11 after $1.95 in fees. The CSV records every decision in cents, including the 19 skips. A positive drawdown is the distance below the best cumulative result so far, starting at zero.
 
+[Compare two rules on local order books](PAPER_STUDY.md) to test cash limits, forecast timing and unresolved positions.
+
 ## Try your own inputs
 
 Use `decide` on one quote before you have an outcome. Use `replay` on a sequence of independent contracts after they settle. A forecast can come from a formula, a human or a model. Only an integer YES percentage from 0 to 100 can enter the forecast rule.
