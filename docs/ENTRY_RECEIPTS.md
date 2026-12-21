@@ -20,6 +20,16 @@ The daily summary and its opening and closing records distinguish `requested_liv
 
 In the legacy compounder, `dry_run` identifies a preview. For compatibility, `placed` counts plans in a preview, and `total_deployed` is the total face cost at the requested limits before fees. A resting order can fill partially or never fill. The legacy `filled` counter counts whole contracts per response and can miss fractions. Reconcile by order ID before calculating spend, exposure or profit. Do not use the preview as an allocation check.
 
+### Keep daily observations private
+
+Opening and closing records now use `snapshots.jsonl` beside the risk governor. Set the same absolute `KALSHI_RUNTIME_DIR` for all readers and writers in a single environment. The former working-directory file `data/backtest/snapshots.jsonl` remains untouched. Keep that history separate until you have verified the account, timestamps and any duplicate runs. A library caller can still supply an explicit private path.
+
+The collector reads the balance and every page of positions before writing. The `*_cents` fields match the governor. The accompanying dollar amounts preserve supported fractions of a cent. Each position keeps its signed side and positive quantity in contracts. A missing supplemental dollar amount is null. A missing end cursor, a new destination or a conflicting holding prevents a write.
+
+New files are owner-only on POSIX. Writers lock a sibling file and reject links, shared file permissions, a missing final newline or a changed record. This checks the end of the file and the current observation. It cannot audit old lines, make exchange reads simultaneous or establish ownership. Back up both files with writers stopped. If the closing write fails, an order could still have been sent. Reconcile independently before repeating a run.
+
+Run `python -m pytest -q tests/test_data_collector.py tests/test_snapshot_history.py` for the fictional examples.
+
 ## Python and MCP previews
 
 The Python helpers `place_guarded_order` and `close_position` default to `dry=True`. The MCP tools `trade` and `close` default to `confirm=false`. Use literal booleans for confirmation, preview and policy flags. Strings such as `"false"`, numbers and null are invalid. Use JSON integers for contract counts and numbers for limit prices in dollars. A malformed request can raise an MCP validation error or return `ok=false`. Stop on either result.

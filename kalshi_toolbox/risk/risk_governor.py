@@ -26,7 +26,8 @@ from typing import Awaitable, Callable, Dict, List, Optional
 
 from kalshi_toolbox.utils.strict_json import loads as strict_loads
 from kalshi_toolbox.utils.usage_files import (
-    RecordError, open_record, record_version, replace_bytes_locked, write_stop_marker, writer_lock,
+    RecordError, directory_identity, open_record, record_version, replace_bytes_locked,
+    write_stop_marker, writer_lock,
 )
 
 # Anchored to the repo root (kalshi_toolbox/risk/ -> repo), not the cwd: a process started
@@ -73,16 +74,6 @@ def manual_halt_present(path: Path | None = None) -> bool:
     return True
 
 
-def _directory_identity(directory: Path) -> tuple[int, int] | None:
-    try:
-        info = directory.stat()
-    except FileNotFoundError:
-        if directory.is_symlink():
-            raise
-        return None
-    return info.st_dev, info.st_ino
-
-
 class OrderStop:
     """Remember an observed stop and the original runtime across awaits."""
 
@@ -107,7 +98,7 @@ class OrderStop:
         return self._stopped
 
     def _directory_changed(self, directory: Path) -> bool:
-        current = _directory_identity(directory)
+        current = directory_identity(directory)
         if self._directory is None:
             self._directory = current
         return self._directory != current
@@ -399,12 +390,12 @@ class RiskGovernor:
         """Scope a shared balance read to one UTC day and one runtime directory."""
         today = self._today()
         try:
-            directory = _directory_identity(self.state_path.parent)
+            directory = directory_identity(self.state_path.parent)
         except OSError:
             return GovernorDecision(True, ["STATE_UNAVAILABLE: verify equity directory"], 0, 0, 0)
         current = await read()
         try:
-            if self._today() != today or _directory_identity(self.state_path.parent) != directory:
+            if self._today() != today or directory_identity(self.state_path.parent) != directory:
                 return GovernorDecision(True, ["STATE_CHANGED: recheck equity in its original scope"], 0, 0, 0)
         except OSError:
             return GovernorDecision(True, ["STATE_UNAVAILABLE: verify equity directory"], 0, 0, 0)

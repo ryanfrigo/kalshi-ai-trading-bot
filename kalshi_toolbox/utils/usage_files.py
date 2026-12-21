@@ -12,6 +12,20 @@ class RecordError(ValueError):
     """The stored records need attention before the next update."""
 
 
+_CURRENT = object()
+
+
+def directory_identity(directory: Path) -> tuple[int, int] | None:
+    """Distinguish a first use from a replaced folder or a dangling link."""
+    try:
+        info = directory.stat()
+    except FileNotFoundError:
+        if directory.is_symlink():
+            raise
+        return None
+    return info.st_dev, info.st_ino
+
+
 def _check_file(info: os.stat_result) -> None:
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise RecordError("Expected a regular file without links. Verify the runtime directory.")
@@ -49,6 +63,42 @@ def sync_directory(directory: Path) -> None:
 def open_record(path: Path):
     """Open regular, single-link local records for reading without following links."""
     return _open(path, os.O_RDONLY, "rb")
+
+
+def append_record_line(path: Path, data: bytes, *, expected=_CURRENT) -> None:
+    """Append a complete line to a private local file without rewriting its history."""
+    if not data or b"\n" in data or b"\r" in data:
+        raise RecordError("Expected one record")
+    line = data + b"\n"
+    with writer_lock(path):
+        before = record_version(path)
+        if expected is not _CURRENT and before != expected:
+            raise RecordError("Record file changed before append.")
+        flags = os.O_RDWR | os.O_APPEND
+        if before is None:
+            flags |= os.O_CREAT | os.O_EXCL
+        with _open(path, flags, "a+b") as stream:
+            info = os.fstat(stream.fileno())
+            if before is not None and _version(info) != before:
+                raise RecordError("Record file changed while opening.")
+            if os.name == "posix" and info.st_mode & 0o077:
+                raise RecordError("Check permissions before appending private records.")
+            if info.st_size:
+                stream.seek(-1, os.SEEK_END)
+                if stream.read(1) != b"\n":
+                    raise RecordError("Incomplete last line. Preserve the file for review.")
+            _check_locks()
+            if record_version(path) != _version(info):
+                raise RecordError("Records changed before append.")
+            stream.seek(0, os.SEEK_END)
+            if stream.write(line) != len(line):
+                raise RecordError("Incomplete write. Verify the last record.")
+            stream.flush()
+            os.fsync(stream.fileno())
+            after = os.fstat(stream.fileno())
+            if after.st_size != info.st_size + len(line) or record_version(path) != _version(after):
+                raise RecordError("Records changed while appending. Verify the last record.")
+        sync_directory(path.parent)
 
 
 def write_stop_marker(path: Path, data: bytes) -> None:
@@ -135,9 +185,6 @@ def _install(path: Path, tmp: Path, before: tuple | None) -> None:
     _check_locks()
     tmp.replace(path)
     sync_directory(path.parent)
-
-
-_CURRENT = object()
 
 
 def replace_bytes_locked(path: Path, data: bytes, *, expected=_CURRENT) -> None:

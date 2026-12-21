@@ -4,7 +4,7 @@ from kalshi_toolbox.data.collector import build_snapshot
 
 def test_build_snapshot_core_fields():
     bal = {"balance": 63889, "portfolio_value": 16076}
-    pos = {"market_positions": [
+    pos = {"cursor": "", "market_positions": [
         {"ticker": "A", "position_fp": "-49.00", "market_exposure_dollars": "39.59",
          "total_traded_dollars": "39.59", "realized_pnl_dollars": "0"},
         {"ticker": "B", "position_fp": "0.00"},  # settled/flat -> excluded
@@ -24,7 +24,7 @@ def test_build_snapshot_core_fields():
 
 def test_build_snapshot_yes_position_sign():
     bal = {"balance": 100, "portfolio_value": 0}
-    pos = {"market_positions": [{"ticker": "Y", "position_fp": "100.00"}]}
+    pos = {"cursor": "", "market_positions": [{"ticker": "Y", "position_fp": "100.00"}]}
     snap = build_snapshot(bal, pos, tag="t", ts="t", meta={})
     assert snap["positions"][0]["side"] == "YES"
     assert snap["positions"][0]["count"] == 100
