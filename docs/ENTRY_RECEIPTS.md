@@ -18,7 +18,9 @@ The display preserves supported fractional dollars when the corresponding whole 
 
 The daily summary and its opening and closing records distinguish `requested_live` from the cycle's actual `live` mode. If the governor halts a requested live run, the cycle is a preview. A later stop can also prevent a live cycle from sending anything. Neither flag proves that any order filled.
 
-In the legacy compounder, `dry_run` identifies a preview. For compatibility, `placed` counts plans in a preview, and `total_deployed` is the total face cost at the requested limits before fees. A resting order can fill partially or never fill. The legacy `filled` counter counts whole contracts per response and can miss fractions. Reconcile by order ID before calculating spend, exposure or profit. Do not use the preview as an allocation check.
+The legacy `SafeCompounder` starts in preview unless explicitly constructed for submission. The constructor accepts only a boolean for `dry_run`. In `run()`, omitting the argument or passing `None` uses the configured mode. A submission override on a preview instance lasts one scan, even after an exception. A preview override switches the instance back to preview for future scans. Concurrent scans on one instance raise an error. Separate instances and processes still need coordination. A preview reads account data, so use the [fictional study](PAPER_STUDY.md) for offline work.
+
+In the legacy compounder, `dry_run` identifies a preview. For compatibility, `placed` counts one plan per eligible ticker in a preview, and `total_deployed` is the total face cost at the requested limits before fees. A resting order can fill partially or never fill. The legacy `filled` counter counts whole contracts per response and can miss fractions. Reconcile by order ID before calculating spend, exposure or profit. Do not use the preview as an allocation check.
 
 ### Keep daily observations private
 

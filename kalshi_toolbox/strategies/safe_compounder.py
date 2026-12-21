@@ -27,6 +27,7 @@ import math
 import time
 import uuid
 from datetime import datetime, timezone, timedelta
+from threading import Lock
 from typing import Dict, List, Optional, Tuple
 
 import aiosqlite
@@ -252,13 +253,31 @@ def _to_int_count(v) -> int:
         return 0
 
 
+def _preview_flag(value: object) -> bool:
+    if type(value) is not bool:
+        raise ValueError("dry_run must be a boolean")
+    return value
+
+
+class _Cycle:
+    """Freeze the mode and watch the original stop flag from the first read."""
+
+    def __init__(self, configured: bool, override: Optional[bool] = None):
+        self.default_preview = _preview_flag(configured)
+        self.preview = self.default_preview if override is None else _preview_flag(override)
+        self.stop = None if self.preview else OrderStop()
+
+    def blocked(self, configured: bool) -> bool:
+        return self.stop is None or self.default_preview is not configured or self.stop.blocked()
+
+
 class SafeCompounder:
     """
     Edge-based NO-side strategy integrated with repo's KalshiClient.
 
     Usage:
         compounder = SafeCompounder(client=kalshi_client, db_path="trading_system.db")
-        await compounder.run(dry_run=False)
+        await compounder.run()  # preview
     """
 
     def __init__(
@@ -274,7 +293,8 @@ class SafeCompounder:
     ):
         self.client = client
         self.db_path = db_path
-        self.dry_run = dry_run
+        self.dry_run = _preview_flag(dry_run)
+        self._running = Lock()
         self.min_no_ask = min_no_ask
         self.min_edge = min_edge
         self.max_position_pct = max_position_pct
@@ -282,13 +302,21 @@ class SafeCompounder:
         self.min_confidence = min_confidence
 
     async def run(self, dry_run: Optional[bool] = None) -> Dict:
-        """
-        Full scan: fetch → filter → orderbook check → place maker orders.
-        Returns stats dict.
-        """
-        if dry_run is not None:
-            self.dry_run = dry_run
+        """Run one scan. A submission override never arms a subsequent preview."""
+        if not self._running.acquire(blocking=False):
+            raise RuntimeError("A scan is already in progress on this instance")
+        cycle = None
+        try:
+            cycle = _Cycle(self.dry_run, dry_run)
+            return await self._scan(cycle)
+        finally:
+            # Preserve preview on either side of an override, even after a
+            # failed or cancelled scan or a settings change during a lookup.
+            if cycle and (cycle.default_preview or cycle.preview):
+                self.dry_run = True
+            self._running.release()
 
+    async def _scan(self, cycle: _Cycle) -> Dict:
         start = time.time()
 
         logger.info("=" * 70)
@@ -343,9 +371,9 @@ class SafeCompounder:
             print(f"    {opp['title']}", flush=True)
 
         # Step 4: Place orders
-        action = "Previewing" if self.dry_run else "Submitting"
+        action = "Previewing" if cycle.preview else "Submitting"
         print(f"\nStep 4: {action} maker orders (ask - $0.01)...", flush=True)
-        stats = await self._place_resting_orders(sorted_opps, portfolio, cash)
+        stats = await self._place_resting_orders(sorted_opps, portfolio, cash, cycle=cycle)
 
         elapsed = time.time() - start
         try:
@@ -360,7 +388,7 @@ class SafeCompounder:
         print(f"  Markets scanned:      {len(markets)}", flush=True)
         print(f"  NO candidates:        {len(candidates)}", flush=True)
         print(f"  With edge > ${self.min_edge:.2f}:      {len(opportunities)}", flush=True)
-        if self.dry_run:
+        if cycle.preview:
             print(f"  Orders planned:       {stats['placed']} (preview only)", flush=True)
         else:
             print(f"  Submitted:            {stats['placed']}", flush=True)
@@ -643,13 +671,14 @@ class SafeCompounder:
         return opportunities
 
     async def _place_resting_orders(
-        self, opportunities: List[Dict], portfolio: int, cash: int
+        self, opportunities: List[Dict], portfolio: int, cash: int, *, cycle: Optional[_Cycle] = None
     ) -> Dict:
         """Place NO-side resting orders at lowest_ask - 1¢."""
         from kalshi_toolbox.clients.kalshi_client import KalshiOrderNotSent, KalshiOrderOutcomeUnknown
 
+        cycle = cycle or _Cycle(self.dry_run)
         stats = {
-            "dry_run": self.dry_run,
+            "dry_run": cycle.preview,
             "placed": 0,
             "skipped_existing": 0,
             "skipped_size": 0,
@@ -659,7 +688,6 @@ class SafeCompounder:
             "total_deployed": 0,
         }
 
-        stop = None if self.dry_run else OrderStop()
         # Get existing positions and orders. If either lookup fails the dedupe set
         # is unknowable: place nothing this run rather than risk doubling exposure.
         try:
@@ -681,7 +709,7 @@ class SafeCompounder:
 
         print(
             f"\n{'='*70}\nMAKER ORDERS — Portfolio: ${portfolio/100:.2f} | "
-            f"Cash: ${cash/100:.2f} | {'DRY RUN' if self.dry_run else 'LIVE'}\n"
+            f"Cash: ${cash/100:.2f} | {'DRY RUN' if cycle.preview else 'LIVE'}\n"
             f"Max per position: ${portfolio * self.max_position_pct / 100:.2f} ({self.max_position_pct*100:.0f}%)\n"
             f"{'='*70}\n",
             flush=True,
@@ -703,7 +731,7 @@ class SafeCompounder:
             cost = contracts * price * 100  # Convert dollars to cents for cost calculation
             profit = contracts * opp["profit"] * 100  # Convert dollars to cents for profit calculation
 
-            if self.dry_run:
+            if cycle.preview:
                 kelly_info = ""
                 if self.use_kelly:
                     true_prob = opp["true_no_prob"]  # Already in 0-1 format
@@ -722,12 +750,13 @@ class SafeCompounder:
                 stats["placed"] += 1
                 stats["total_potential_profit"] += profit
                 stats["total_deployed"] += cost
+                ord_tickers.add(ticker)
                 continue
 
             # Custom clients may have no risk governor of their own. Once a stop
             # is observed, do not resume this batch even if the flag disappears.
-            if stop is not None and stop.blocked():
-                logger.warning("Manual halt or unreadable runtime. Stopping the batch.")
+            if cycle.blocked(self.dry_run):
+                logger.warning("Halt, runtime or mode change. Stopping the batch.")
                 stats["errors"] += len(opportunities) - index
                 break
 
