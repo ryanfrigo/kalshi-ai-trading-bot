@@ -61,6 +61,10 @@ def _parser():
         help="test new events from an ISO timestamp with a timezone",
     )
     parser.add_argument(
+        "--settlement-delay-minutes", type=int, metavar="MINUTES",
+        help="replay the holdout with every payout and release delayed by this many minutes",
+    )
+    parser.add_argument(
         "--sample", type=int, choices=range(1, 7), help="override demo sample for both rules"
     )
     parser.add_argument("--cash-cents", type=int, help="starting paper cash")
@@ -83,7 +87,7 @@ def _parser():
     )
     parser.add_argument(
         "--explain", action="store_true",
-        help="attribute a comparison or holdout price stress to fills, prices and costs",
+        help="attribute a comparison or holdout stress to fills, prices and costs",
     )
     return parser
 
@@ -102,6 +106,8 @@ def run(args) -> dict:
     supplied = {k: v for k, v in overrides.items() if v is not None}
     walk = args.walk_forward is not None
     split = walk or args.holdout_pct is not None or args.holdout_from is not None
+    if args.settlement_delay_minutes is not None and (walk or not split):
+        raise ValueError("Use --settlement-delay-minutes with --holdout-pct or --holdout-from")
     if args.score:
         if not args.sha256 or any((args.freeze, a, b, args.rule, args.compare, args.sample,
                                    supplied, split, args.decisions, args.explain)):
@@ -181,6 +187,7 @@ def run(args) -> dict:
                 cutoff=cutoff,
                 limits=limits,
                 explain=args.explain,
+                settlement_delay_minutes=args.settlement_delay_minutes,
             ),
         }
     result = evaluate(*inputs, rule=rule, limits=limits)
@@ -235,6 +242,22 @@ def _print_requests(s: dict):
             print(f"  Before cent rounding {_dollars(s['net_microusd'])} net")
 
 
+def _print_capital(s: dict, *, limits: bool = False):
+    print(
+        f"  Peak committed {s['peak_open_cost_cents']}¢ · largest event {s['peak_event_cost_cents']}¢"
+    )
+    print(
+        f"  Realized drawdown {s['realized_drawdown_cents']}¢ · "
+        f"zero-payout drawdown {s['zero_payout_drawdown_cents']}¢"
+    )
+    if limits:
+        names = (("cash", "cash"), ("order_cap", "order cap"), ("event_cap", "event cap"),
+                 ("forecast_budget", "forecast budget"))
+        blocked = [f"{name} {s['reasons'][key]}" for key, name in names if s["reasons"].get(key)]
+        if blocked:
+            print("  Quotes blocked by " + " · ".join(blocked))
+
+
 def _print_summary(title: str, summary: dict):
     s = summary
     print(
@@ -250,9 +273,9 @@ def _print_summary(title: str, summary: dict):
         detail = ", ".join(f"{count} {BOOK_ISSUES[code]}" for code, count in sorted(issues.items()))
         print(f"  Supported two-sided books {usable}/{s['snapshots']} · {detail}")
     print(
-        f"  Fees {s['fees_cents']}¢ · forecasts {s['forecast_cost_cents']}¢ · "
-        f"realized drawdown {s['realized_drawdown_cents']}¢"
+        f"  Fees {s['fees_cents']}¢ · forecasts {s['forecast_cost_cents']}¢"
     )
+    _print_capital(s)
     _print_requests(s)
     print(f"  Without best event {_amount(s['without_best_event_cents'])}")
     if s["open_positions"]:
@@ -307,6 +330,9 @@ def _print_holdout(report: dict):
     print(f"Cutoff {split['cutoff']} · fresh paper cash for each run")
     print(f"Excluded {split['omitted_later_snapshots']} later snapshots of earlier events")
     cases = [("Earlier", report["earlier"]), ("Holdout", report["holdout"])]
+    if late := report.get("delayed"):
+        print("Zero-payout drawdown assumes every open position loses at once.")
+        cases.append((f"Holdout · settlement +{late['minutes']} min", late))
     cases.extend((f"Holdout +{r['extra_move_cents']}¢", r) for r in report["stress"])
     for name, item in cases:
         count = item["summary"]["events"]
@@ -321,6 +347,8 @@ def _print_holdout(report: dict):
                 f"fees {s['fees_cents']}¢ · forecasts {s['forecast_cost_cents']}¢ · "
                 f"without best event {_amount(s['without_best_event_cents'])}"
             )
+            if late and (item is report["holdout"] or item is late):
+                _print_capital(s, limits=True)
             _print_requests(s)
             if s["open_positions"]:
                 print(f"     {_count(s['open_positions'], 'open position')} · net withheld")

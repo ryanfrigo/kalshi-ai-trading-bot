@@ -152,6 +152,7 @@ class _Ledger:
         self.limits = limits
         self.cash = self.minimum = limits.cash
         self.realized = self.high = self.drawdown = self.fees = self.cost_microusd = 0
+        self.peak_open = self.peak_event = self.zero_payout_drawdown = 0
         self.positions: dict[str, _Position] = {}
         self.reserved: Counter[str] = Counter()
         self.by_event: Counter[str] = Counter()
@@ -179,6 +180,14 @@ class _Ledger:
         current = self.net_microusd
         self.high = max(self.high, current)
         self.drawdown = max(self.drawdown, self.high - current)
+        # Cash outside the account is either a settled expense or a still-open
+        # debit. Use whole-cent charges here to match the cash reserve. Keep
+        # exact sub-cent charges in the loss calculation until the final report.
+        open_cost = self.limits.cash + self.realized - self.cost - self.cash
+        self.peak_open = max(self.peak_open, open_cost)
+        self.zero_payout_drawdown = max(
+            self.zero_payout_drawdown, self.high - current + open_cost * MICROS_PER_CENT,
+        )
 
     def update(self, group: Iterable[Outcome | Request], events: dict[str, str]):
         # Settlements precede requests at the same instant, then the book.
@@ -218,6 +227,7 @@ class _Ledger:
         self.positions[item.ticker] = _Position(item.event, order, basis)
         self.events.add(item.event)
         self.reserved[item.event] += basis
+        self.peak_event = max(self.peak_event, self.reserved[item.event])
         self.cash -= basis
         self.fees += order.fee
         self._record()
@@ -444,6 +454,9 @@ def _evaluate(
             "closed_pnl_cents": ledger.realized,
             "open_positions": len(ledger.positions),
             "open_at_cost_cents": sum(ledger.reserved.values()),
+            "peak_open_cost_cents": ledger.peak_open,
+            "peak_event_cost_cents": ledger.peak_event,
+            "zero_payout_drawdown_cents": _round_up(ledger.zero_payout_drawdown),
             "ending_cash_cents": ledger.cash,
             "min_cash_cents": ledger.minimum,
             "realized_drawdown_cents": _round_up(ledger.drawdown),

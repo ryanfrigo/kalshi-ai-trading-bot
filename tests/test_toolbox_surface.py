@@ -55,7 +55,7 @@ async def test_get_events_omits_unset_filters():
 
 
 def test_examples_exist():
-    assert [p.name[:3] for p in EXAMPLES] == [f"{n:02}_" for n in range(1, 10)]
+    assert [p.name[:3] for p in EXAMPLES] == [f"{n:02}_" for n in range(1, 11)]
 
 
 @pytest.mark.parametrize("path", EXAMPLES, ids=lambda p: p.name)
@@ -63,7 +63,8 @@ def test_example_parses_and_imports_only_real_names(path):
     tree = ast.parse(path.read_text())
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("kalshi_toolbox"):
-            module = __import__(node.module, fromlist=["_"])
+            # Match Python's from-import even when no earlier test loaded the submodule.
+            module = __import__(node.module, fromlist=[alias.name for alias in node.names])
             for alias in node.names:
                 assert hasattr(module, alias.name), f"{path.name}: {node.module}.{alias.name}"
 

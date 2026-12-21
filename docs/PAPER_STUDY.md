@@ -152,6 +152,31 @@ python3 -SB -m kalshi_toolbox.paper --books ../paper-inputs/books.jsonl \
 
 Changing rules after seeing these outcomes turns this slice into development data. Reserve new observations before drawing another conclusion. A positive comparison can still be a loss. Inspect absolute net, traded events, costs, missing observations and unresolved positions before interpreting it.
 
+## How long is cash tied up?
+
+Try a $10 paper account. An entry may cost at most $3 including fees. All open fills in one event may cost at most $4 together. The runner skips a fill that does not fit.
+
+```sh
+python3 -SB -m kalshi_toolbox.paper --demo --holdout-pct 25 \
+  --cash-cents 1000 --order-cents 300 --event-cents 400 \
+  --settlement-delay-minutes 1440 --compare examples/forecast.json --explain
+```
+
+On sample 1, the price-only rule misses a winning order for five contracts when the previous trades stay open another day. That order would have paid 500¢ on an entry of 230¢. Saving 9¢ in fees leaves a 261¢ drop in net.
+
+| Last 12 fictional events | Contracts | Peak committed | Realized drawdown | Zero-payout drawdown | Net |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A · Buy YES | 33 | $2.89 | $3.15 | $5.54 | +$3.08 |
+| A · settle 24h later | 28 | $9.53 | $3.69 | $9.53 | +$0.47 |
+| B · forecast | 15 | $2.04 | $2.10 | $3.06 | −$0.16 |
+| B · settle 24h later | 15 | $5.04 | $2.04 | $5.16 | −$0.16 |
+
+- `peak_open_cost_cents` counts the most money committed at once in open fills, including fees. `peak_event_cost_cents` takes the largest simultaneous total for one event.
+- `realized_drawdown_cents` measures the largest drop from a realized net high, including forecast expenses. `zero_payout_drawdown_cents` also subtracts all open entry costs at each point before taking the worst drop. It assumes no offsets or proceeds. Simultaneous losses may be impossible for related markets. Both drawdowns round up to cents after measuring exact request costs.
+- In JSON, compare `holdout` with `delayed`. The latter shifts known settlement times by a positive whole number of minutes. Quotes, forecast timestamps, recorded bills and frozen signals stay fixed. An outcome at the same instant as a new quote frees capacity first. Unfunded recorded bills stop the study. Open fills still withhold net. Price stresses run separately.
+
+Run `python3 -SB -m examples.10_settlement_delay` to [repeat all six samples](../examples/10_settlement_delay.py). Require B to earn a positive net, beat A and have no greater zero-payout drawdown on both timelines in at least four samples. Only 3 and 6 pass. In sample 5, waiting improves A's net by skipping a loss. With $1,000 in starting cash, moving settlement leaves fills and net unchanged on all six samples. These familiar fixtures test the software. Use unseen events to test a strategy.
+
 ## Would switching rules have helped?
 
 Start with fixed rule A and one alternative B. Split the recording into one warmup and three test windows. At each new window, choose B only if its cumulative net in fully observed prior windows exceeds A's. Keep A on a tie or if nothing has finished.

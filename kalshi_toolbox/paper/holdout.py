@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Iterable
 
 from kalshi_toolbox.paper.attribution import explain_gap
@@ -79,12 +79,14 @@ def check_holdout(
     cutoff: datetime | None = None,
     limits: Limits = Limits(),
     explain: bool = False,
+    settlement_delay_minutes: int | None = None,
 ) -> dict:
     """Freeze earlier evidence at the boundary. Score only later event debuts.
 
     Validation covers the entire input, including ignored snapshots. A later
     listing for an existing event cannot enter the new cohort. The earlier
-    ledger stays unresolved if a fill is still open at the boundary.
+    ledger stays unresolved if a fill is still open at the boundary. An optional
+    delay shifts only later settlement postings in a separate replay.
     """
     books, forecasts, outcomes = list(books), collect(forecasts), list(outcomes)
     _validate(books, forecasts, outcomes)
@@ -139,8 +141,19 @@ def check_holdout(
     # Capture proposals once, in chronological order. A stress pass can
     # change eligibility on a later quote but never gets a new signal.
     prior = evidence(earlier, before=True)
-    first_pair = _pair(prior, *freeze(prior), limits, explain=explain)[0]
     held = evidence(later, before=False)
+    delayed = None
+    if settlement_delay_minutes is not None:
+        if type(settlement_delay_minutes) is not int or settlement_delay_minutes <= 0:
+            raise ValueError("Settlement delay must be positive whole minutes")
+        try:
+            delay = timedelta(minutes=settlement_delay_minutes)
+            shifted = [replace(row, at=row.at.astimezone(timezone.utc) + delay) for row in held[2]]
+        except OverflowError:
+            raise ValueError("Delayed settlement is outside the calendar") from None
+        delayed = (held[0], held[1], shifted, held[3])
+
+    first_pair = _pair(prior, *freeze(prior), limits, explain=explain)[0]
     rule, other = freeze(held)
     holdout, baseline = _pair(held, rule, other, limits, explain=explain)
     results = {
@@ -154,6 +167,9 @@ def check_holdout(
         "stress": [],
         "skipped_extra_moves_cents": [],
     }
+    if delayed is not None:
+        case, _ = _pair(delayed, rule, other, limits, explain=explain, baseline=baseline)
+        results["delayed"] = {"minutes": settlement_delay_minutes, **case}
     for extra in (1, 2):
         if rule.move + extra > 10 or (other and other.move + extra > 10):
             results["skipped_extra_moves_cents"].append(extra)
