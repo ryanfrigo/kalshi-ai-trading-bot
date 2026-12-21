@@ -6,8 +6,10 @@ fractions of a cent, while the governor uses the whole cents in the balance.
 from decimal import Decimal, localcontext
 import re
 
-from kalshi_toolbox.utils.account_pages import account_ticker, fetch_all_pages
-from kalshi_toolbox.utils.funding import funding_from_balance
+from kalshi_toolbox.utils.account_pages import (
+    account_ticker, clean_response, fetch_all_pages, position_row_units,
+)
+from kalshi_toolbox.utils.funding import Funding, funding_from_balance
 
 
 def dollars(value, *, signed=False) -> Decimal:
@@ -36,19 +38,58 @@ def optional_dollars(row: dict, key: str, *, signed=False) -> float | None:
     return json_number(dollars(row[key], signed=signed))
 
 
-def balance_summary(reply: dict) -> dict:
+def balance_summary(reply: dict) -> tuple[Funding, dict]:
+    """Give the governor and display the same validated balance observation."""
     funds = funding_from_balance(reply)
     with localcontext() as ctx:
         ctx.prec = 28
         cash = dollars(reply.get("balance_dollars", Decimal(funds.cash) / 100))
         value = dollars(reply.get("portfolio_value_dollars", Decimal(funds.equity - funds.cash) / 100))
-        return {"cash": json_number(cash), "portfolio": json_number(value),
-                "equity": json_number(cash + value)}
+        amounts = {"cash": json_number(cash), "portfolio": json_number(value),
+                   "equity": json_number(cash + value)}
+        return funds, amounts
+
+
+def market_holdings(rows: list, errors: list[str]) -> list[dict]:
+    """Keep only unambiguous, open rows. Never round fractional holdings away."""
+    seen = set()
+    positions = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            errors.append("positions: bad row")
+            continue
+        try:
+            ticker = account_ticker(row)
+        except ValueError:
+            errors.append("positions: bad row")
+            continue
+        if ticker in seen:
+            positions.pop(ticker, None)
+            errors.append("positions: duplicate ticker")
+            continue
+        seen.add(ticker)
+        try:
+            if not clean_response(row):
+                raise ValueError("Invalid row")
+            units = position_row_units(row)
+            if not units:
+                continue
+            positions[ticker] = {
+                "ticker": ticker,
+                "side": "YES" if units > 0 else "NO",
+                "count": abs(units) // 100 if units % 100 == 0 else abs(units) / 100,
+                "exposure": optional_dollars(row, "market_exposure_dollars"),
+                "traded": optional_dollars(row, "total_traded_dollars"),
+                "realized_pnl": optional_dollars(row, "realized_pnl_dollars", signed=True),
+            }
+        except ValueError:
+            errors.append(f"position {ticker}")
+    return list(positions.values())
 
 
 async def account_status(client) -> dict:
     """Fetch all pages and validate every event before showing a subtotal."""
-    totals = balance_summary(await client.get_balance())
+    _, totals = balance_summary(await client.get_balance())
     active = []
     seen = set()
     for row in await fetch_all_pages(client.get_positions, "event_positions"):

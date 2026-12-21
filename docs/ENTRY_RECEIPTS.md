@@ -266,6 +266,16 @@ Inventory and remaining counts use integer hundredths of a contract, following t
 
 The exchange can change between reads. Even a complete page cannot establish which system owns a holding. Keep manual activity separate and reconcile independently before enabling any automation.
 
+### Spot the missing order
+
+Run `python3 -SB -m examples.02_account_brief --demo` from the checkout. The fictional account holds 0.01 NO. On the first pass, the second page of resting orders is missing. On the second pass, the reader finds an order on that same ticker. The loss check is clear in both cases. The demo reads no credentials and saves nothing. Omitting `--demo` requests a private authenticated read and can update the local governor.
+
+CLI, Python and MCP `brief` expose the same result. Treat any `read_errors` as a stop. Earlier valid rows can still appear in a partial report. Preserve those for review. Keep all output private. A clean read still cannot establish whether a manual trader or another program placed the order.
+
+- `cash`, `portfolio` and `equity` become null together when the balance cannot be verified. A genuine zero can appear alongside a governor halt.
+- `positions[].count` retains hundredths. Missing supplemental amounts are null. Duplicate market rows are omitted and flagged.
+- The reader follows both position and resting order pages. Each resting order needs a unique ID, an unambiguous direction, price and positive remaining amount. A repeated ID removes both copies. Distinct orders on the same ticker are valid.
+
 ### Read several account pages
 
 Use the shared [account reader](../kalshi_toolbox/utils/account_pages.py) to check a complete list. It calls the supplied async reader with the same filters on every page. The first cursor is `None` in Python. The client omits it from the request. Subsequent tokens must be passed back unchanged. An empty **string** ends the list. A short or empty page can still point to another page.

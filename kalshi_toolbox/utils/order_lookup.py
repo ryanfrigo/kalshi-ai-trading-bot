@@ -101,6 +101,22 @@ def _price_units(value: str) -> int:
     return int(value[2:].ljust(4, "0"))
 
 
+def order_yes_price(row: dict) -> int:
+    """Require every supplied price to describe the same limit on the YES book."""
+    prices = set()
+    for leg in ("yes", "no"):
+        for suffix, parse in (("_price_dollars", _price_units), ("_price", hundredths)):
+            key = leg + suffix
+            if key in row:
+                units = parse(row[key])
+                if not 0 < units < 10000:
+                    raise ValueError("Invalid order limit")
+                prices.add(units if leg == "yes" else 10000 - units)
+    if len(prices) != 1:
+        raise ValueError("Missing or conflicting prices")
+    return prices.pop()
+
+
 async def recover_recent_order(request: dict, client) -> dict:
     """Immediate timeout check. Require one consistent order on all current pages."""
     coid = request["client_order_id"]
@@ -114,14 +130,7 @@ async def recover_recent_order(request: dict, client) -> dict:
     counts = {hundredths(row[k]) for k in ("initial_count", "initial_count_fp") if k in row}
     if counts != {hundredths(request["count"])}:
         raise LookupError("Order quantity does not match")
-    prices = set()
-    for leg in ("yes", "no"):
-        for suffix, parse in (("_price_dollars", _price_units), ("_price", hundredths)):
-            key = leg + suffix
-            if key in row:
-                units = parse(row[key])
-                prices.add(units if leg == "yes" else 10000 - units)
-    if prices != {_price_units(request["price"])}:
+    if order_yes_price(row) != _price_units(request["price"]):
         raise LookupError("Order price does not match")
     return {**row, "recovered_by_client_order_id": True}
 

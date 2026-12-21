@@ -36,7 +36,7 @@ pip install -e '.[mcp]'
 
 | Tool        | Kind        | What it does                                                                 |
 |-------------|-------------|------------------------------------------------------------------------------|
-| `brief`     | read-only   | Governor verdict, equity, positions, resting orders                          |
+| `brief`     | read-only   | Governor, equity, fractional holdings and resting orders. Check [incomplete reads](ENTRY_RECEIPTS.md#spot-the-missing-order). |
 | `status`    | read-only   | Balance, portfolio value, active event positions                             |
 | `settle`    | read-only*  | Pull Kalshi settlements; summarize realized win-rate / P&L (*writes local log)|
 | `learnings` | read-only*  | Reconcile outcomes → calibration + edge + candidate learnings (`dry=true` default)|

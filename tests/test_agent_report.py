@@ -299,3 +299,20 @@ def test_a_policy_with_no_blocks_says_so():
     md = _render(policy={"meta": {"settled_n": 3, "generated_date": "2026-07-02"}})
     assert "_No blocks — no n≥5 group is net-negative._" in md
     assert "| Blocked | n | P&L |" not in md
+
+
+def test_a_malformed_amount_without_a_read_warning_still_withholds_account_figures():
+    gov = {"halted": True, "drawdown_pct": 50, "daily_pnl_cents": -100}
+    for bad in (None, True, float("nan"), 10**350, "2.0", -3.0):
+        md = _account_md(equity=bad, governor=gov, positions=None)
+        assert "| Equity | unavailable (read failed) |" in md
+        assert "| Open positions | unavailable (read failed) |" in md
+        assert "Day P&L" not in md and "| Governor halted | YES |" in md
+
+
+def test_a_later_high_after_rebase_is_the_larger_peak():
+    gov = {"halted": False, "peak_equity_cents": 2000, "drawdown_pct": 25, "daily_pnl_cents": 0}
+    rebase = {"date": "2026-09-25", "prior_peak_cents": 1200}
+    md = _account_md(equity=15, governor=gov, rebase=rebase)
+    assert "| Drawdown from all-time peak ($20.00) | 25.0% |" in md
+    assert "all-time peak" not in _account_md(equity=15, governor=gov, rebase={**rebase, "prior_peak_cents": 0})

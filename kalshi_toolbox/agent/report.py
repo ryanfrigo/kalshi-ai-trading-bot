@@ -11,6 +11,7 @@ the output is reproducible and testable. All IO lives in the CLI.
 
 from __future__ import annotations
 
+from datetime import date as calendar_date
 from typing import Any, Dict, List, Optional
 
 __all__ = ["render_report"]
@@ -38,18 +39,21 @@ def _account_section(equity: Optional[Dict[str, Any]]) -> List[str]:
     gov = equity.get("governor") or {}
     # read_errors holds tickers, which this report does not print: use it, never print it.
     errors = equity.get("read_errors") or []
-    balance_read = "balance" not in errors
+    balance_read = "balance" not in errors and all(
+        type(v) in (int, float) and 0 <= v < 2**53
+        for v in (equity.get("cash"), equity.get("equity"))
+    )
     # A missing, busy or corrupt file leaves no baseline to measure from.
     state_ok = not any(r.startswith("STATE_") for r in gov.get("reasons") or [])
     unavailable = "unavailable (read failed)"
-    equity_cell = f"${float(equity.get('equity', 0)):,.2f}" if balance_read else unavailable
-    cash_cell = f"${float(equity.get('cash', 0)):,.2f}" if balance_read else unavailable
-    n_open = len(equity.get("positions") or [])
-    open_cell = (
-        f"at least {n_open} (read incomplete)"
-        if any(e.startswith("position") for e in errors)
-        else str(n_open)
-    )
+    equity_cell = f"${equity['equity']:,.2f}" if balance_read else unavailable
+    cash_cell = f"${equity['cash']:,.2f}" if balance_read else unavailable
+    positions = equity.get("positions")
+    open_cell = unavailable
+    if isinstance(positions, list) and all(isinstance(row, dict) for row in positions):
+        open_cell = str(len(positions))
+        if any(e.startswith("position") for e in errors):
+            open_cell = f"at least {open_cell} (read incomplete)"
     lines = [
         "## Account (whole account)",
         "",
@@ -64,28 +68,42 @@ def _account_section(equity: Optional[Dict[str, Any]]) -> List[str]:
         f"| Cash | {cash_cell} |",
         f"| Open positions | {open_cell} |",
     ]
-    rebase = equity.get("rebase")
-    if rebase and balance_read:
-        # The governor's peak was re-baselined, so its drawdown restarts near 0.
-        # Show the all-time figure too, so the report never hides a drawdown.
-        peak = rebase["prior_peak_cents"] / 100
-        all_time = (peak - float(equity.get("equity", 0))) / peak * 100
+    rebase = equity.get("rebase") or {}
+    if not isinstance(rebase, dict):
+        rebase = {}
+        state_ok = False
+    try:
+        prior_date = calendar_date.fromisoformat(rebase["date"]).isoformat()
+    except (KeyError, ValueError, TypeError):
+        prior_date = None
+    old, recent = rebase.get("prior_peak_cents"), gov.get("peak_equity_cents", 0)
+    show_prior = (
+        prior_date and balance_read and state_ok
+        and type(old) is int and 0 < old < 2**53
+        and type(recent) is int and 0 <= recent < 2**53
+    )
+    if show_prior:
+        # A new high after a rebase can exceed every prior peak in the audit.
+        peak = max(old / 100, recent / 100, equity["equity"])
+        all_time = (peak - equity["equity"]) / peak * 100
         lines.append(f"| Drawdown from all-time peak (${peak:,.2f}) | {all_time:.1f}% |")
     if gov:
         dd_label = (
-            f"Drawdown since governor re-baseline ({rebase['date']})" if rebase
+            f"Drawdown since governor re-baseline ({prior_date})" if prior_date
             else "Drawdown from peak"
         )
-        if balance_read and state_ok and all(
-            gov.get(key) is not None for key in ("drawdown_pct", "daily_pnl_cents")
+        if (
+            balance_read and state_ok and (not rebase or prior_date)
+            and type(gov.get("drawdown_pct")) in (int, float) and 0 <= gov["drawdown_pct"] <= 100
+            and type(gov.get("daily_pnl_cents")) is int and abs(gov["daily_pnl_cents"]) < 2**53
         ):
             # Without a balance or baselines these would be false.
             lines += [
-                f"| {dd_label} | {gov.get('drawdown_pct', 0)}% |",
-                f"| Day P&L | {_money(gov.get('daily_pnl_cents', 0) / 100)} |",
+                f"| {dd_label} | {gov['drawdown_pct']}% |",
+                f"| Day P&L | {_money(gov['daily_pnl_cents'] / 100)} |",
             ]
         lines.append(f"| Governor halted | {'YES' if gov.get('halted') else 'no'} |")
-    if rebase and balance_read:
+    if show_prior:
         lines += [
             "",
             "_The all-time drawdown includes withdrawals and any trades made "

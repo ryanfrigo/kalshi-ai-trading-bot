@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from fractions import Fraction
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Awaitable, Callable, Dict, List, Optional
 
 from kalshi_toolbox.utils.strict_json import loads as strict_loads
 from kalshi_toolbox.utils.usage_files import (
@@ -391,18 +391,26 @@ class RiskGovernor:
 
     # --- the check ----------------------------------------------------------
     async def check(self, current_equity_cents: Optional[int] = None) -> GovernorDecision:
-        today = self._today()
         if current_equity_cents is None:
-            try:
-                directory = _directory_identity(self.state_path.parent)
-            except OSError:
-                return GovernorDecision(True, ["STATE_UNAVAILABLE: verify equity directory"], 0, 0, 0)
-            current_equity_cents = await self.current_equity_cents()
-            try:
-                if self._today() != today or _directory_identity(self.state_path.parent) != directory:
-                    return GovernorDecision(True, ["STATE_CHANGED: recheck equity in its original scope"], 0, 0, 0)
-            except OSError:
-                return GovernorDecision(True, ["STATE_UNAVAILABLE: verify equity directory"], 0, 0, 0)
+            return await self.check_equity_read(self.current_equity_cents)
+        return self._assess(current_equity_cents, self._today())
+
+    async def check_equity_read(self, read: Callable[[], Awaitable[int]]) -> GovernorDecision:
+        """Scope a shared balance read to one UTC day and one runtime directory."""
+        today = self._today()
+        try:
+            directory = _directory_identity(self.state_path.parent)
+        except OSError:
+            return GovernorDecision(True, ["STATE_UNAVAILABLE: verify equity directory"], 0, 0, 0)
+        current = await read()
+        try:
+            if self._today() != today or _directory_identity(self.state_path.parent) != directory:
+                return GovernorDecision(True, ["STATE_CHANGED: recheck equity in its original scope"], 0, 0, 0)
+        except OSError:
+            return GovernorDecision(True, ["STATE_UNAVAILABLE: verify equity directory"], 0, 0, 0)
+        return self._assess(current, today)
+
+    def _assess(self, current_equity_cents: int, today: str) -> GovernorDecision:
         if not _valid_cents(current_equity_cents):
             current_equity_cents = 0
 
