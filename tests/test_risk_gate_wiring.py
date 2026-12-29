@@ -17,7 +17,7 @@ from kalshi_toolbox.risk.risk_governor import GovernorDecision, RiskGovernor, ro
 TICKER = "KXTEST-26OCT30"
 
 
-def _client(equity_cents=100_000, positions=None):
+def _client(equity_cents=100_000, positions=None, orders=None):
     """Client whose balance feeds the real governor; POSTs are recorded."""
     client = KalshiClient.__new__(KalshiClient)
     client.posts = []
@@ -28,6 +28,8 @@ def _client(equity_cents=100_000, positions=None):
             return {"order_id": "abc"}
         if path.endswith("/portfolio/balance"):
             return {"balance": equity_cents, "portfolio_value": 0}
+        if path.endswith("/portfolio/orders"):
+            return {"orders": orders or [], "cursor": ""}
         return {"market_positions": positions or [], "cursor": ""}
 
     client._make_authenticated_request = fake
@@ -158,6 +160,19 @@ def test_position_cap_applies_to_a_sell_that_opens_a_short(side, held):
         with pytest.raises(KalshiOrderNotSent, match="POSITION_CAP"):
             _place(c, action="sell", side=side, count=500, price=50)
     assert c.posts == []
+
+
+@pytest.mark.parametrize("side,held", [("yes", "500.00"), ("no", "-500.00")])
+def test_position_cap_counts_resting_sells_against_the_holding(side, held):
+    from unittest.mock import AsyncMock
+    resting = {"ticker": TICKER, "status": "resting", "remaining_count_fp": "1.00",
+               "outcome_side": "no" if side == "yes" else "yes"}
+    c = _client(positions=[{"ticker": TICKER, "position_fp": held}], orders=[resting])
+    with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor.check", new=AsyncMock(return_value=_ok(1_000))):
+        with pytest.raises(KalshiOrderNotSent, match="POSITION_CAP"):
+            _place(c, action="sell", side=side, count=500, price=50)
+        _place(c, action="sell", side=side, count=499, price=50)
+    assert len(c.posts) == 1
 
 
 def test_short_sale_meets_the_same_cap_boundary_as_the_equivalent_buy():

@@ -693,11 +693,14 @@ class KalshiClient(TradingLoggerMixin):
                         reduce_only = True
             elif not _buy_within_cap(
                 payload, decision.current_equity_cents, settings.trading.max_position_size_pct
-            ) and (action.lower() == "buy" or not self._within_held(
-                count, await self._held_on_side(ticker, side)
-            )):
-                # A sell above the cap passes only within a confirmed holding.
-                gate_error = "POSITION_CAP: invalid limit or order principal above cap"
+            ):
+                # A sell above the cap passes only within a confirmed holding that
+                # resting sells do not already use.
+                from kalshi_toolbox.jobs.execute import _sellable_contracts
+                if action.lower() == "buy" or not self._within_held(
+                    count, await _sellable_contracts(self, ticker, side)
+                ):
+                    gate_error = "POSITION_CAP: invalid limit or order principal above cap"
         except Exception as gate_exc:  # governor infra failure: fail closed
             gate_error = f"RISK_GATE_UNAVAILABLE: {gate_exc}"
             try:
