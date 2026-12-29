@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import aiosqlite
 import pytest
 
+from kalshi_toolbox.clients.kalshi_client import KalshiAPIError, KalshiClient, KalshiOrderOutcomeUnknown
 from kalshi_toolbox.jobs.execute import (
     PENDING_EXIT_PREFIX, place_sell_limit_order, reconcile_exit_fill, reconcile_resting_exit,
 )
@@ -205,3 +206,49 @@ async def test_inconsistent_fill_evidence_blocks_booking(tmp_path, outer, inner)
     assert (await _row(db))[2].startswith(PENDING_EXIT_PREFIX)
     assert not await db.get_all_trade_logs()
     exchange.place_order.assert_awaited_once()
+
+
+@pytest.mark.parametrize("cause", ["halt", "balance"])
+async def test_local_refusal_releases_the_claim_so_the_next_exit_is_sent(tmp_path, monkeypatch, cause):
+    """The real client refuses before any POST, so no order exists to reconcile."""
+    monkeypatch.setenv("KALSHI_RUNTIME_DIR", str(tmp_path))
+    posts, refuse = [], True
+
+    async def fake(method, path, params=None, json_data=None, **kwargs):
+        if method == "POST":
+            posts.append(json_data)
+            return {"order_id": "fixture-1", "client_order_id": json_data["client_order_id"],
+                    "fill_count": "0.00", "remaining_count": "10.00", "ts_ms": 1000}
+        if path.endswith("/balance"):
+            if refuse and cause == "balance":
+                raise KalshiAPIError("API request failed after 5 retries")
+            return {"balance": 100_000, "portfolio_value": 0}
+        if path.endswith("/orders"):
+            return {"orders": [], "cursor": ""}
+        return {"market_positions": [{"ticker": "UX-1", "position_fp": "10.00"}], "cursor": ""}
+
+    client = KalshiClient.__new__(KalshiClient)
+    client._make_authenticated_request = fake
+    flag = tmp_path / "TRADING_HALTED"
+    if cause == "halt":
+        flag.write_text("operator stop")
+    db = await _db(tmp_path)
+    assert not await submit(db, client)
+    assert not posts
+    assert (await _row(db))[2:4] == (None, None)
+    refuse = False
+    flag.unlink(missing_ok=True)
+    assert await submit(db, client)
+    assert len(posts) == 1
+    assert (await _row(db))[2] == "fixture-1"
+
+
+@pytest.mark.parametrize("error", [
+    KalshiOrderOutcomeUnknown("unknown"), KalshiAPIError("retries exhausted"),
+    *(KalshiAPIError("x", status_code=code) for code in (409, 429, 500, 503)),
+])
+async def test_ambiguous_errors_keep_the_exit_claim(tmp_path, error):
+    db = await _db(tmp_path)
+    exchange = Exchange(place_error=error)
+    assert not await submit(db, exchange)
+    assert (await _row(db))[2] == PENDING_EXIT_PREFIX + exchange.sent[0]["client_order_id"]
