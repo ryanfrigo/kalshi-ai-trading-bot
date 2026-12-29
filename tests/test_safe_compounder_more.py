@@ -40,7 +40,7 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-def _place(client, opps, portfolio=100_000, cash=100_000, dry_run=False, **kw):
+def _place(client, opps, portfolio=0, cash=100_000, dry_run=False, **kw):
     return _run(_compounder(client, dry_run=dry_run, **kw)._place_resting_orders(
         opps, portfolio=portfolio, cash=cash))
 
@@ -371,9 +371,9 @@ def test_progress_logging_paths_run_at_50_and_25_market_marks(caplog):
 # =====================================================================================
 # 5. Sizing boundaries
 # =====================================================================================
-def _size(portfolio, price=0.89, true_no=0.99, **kw):
+def _size(equity, price=0.89, true_no=0.99, **kw):
     c = _compounder(FakeClient(), **kw)
-    return c._calculate_position_size(_opp(price=price, true_no=true_no), portfolio, portfolio)
+    return c._calculate_position_size(_opp(price=price, true_no=true_no), 0, equity)
 
 
 def test_one_contract_exactly_at_the_cap_is_allowed_and_one_cent_short_is_not():
@@ -383,7 +383,7 @@ def test_one_contract_exactly_at_the_cap_is_allowed_and_one_cent_short_is_not():
 
 def test_below_one_contract_is_skipped_and_counted_not_ordered():
     client = FakeClient()
-    stats = _place(client, [_opp("KXA")], portfolio=800, cash=800)
+    stats = _place(client, [_opp("KXA")], portfolio=0, cash=800)
     assert client.placed == [] and stats["skipped_size"] == 1 and stats["placed"] == 0
 
 
@@ -415,15 +415,39 @@ def test_negative_max_position_pct_never_orders():
     assert client.placed == [] and stats["skipped_size"] == 1
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    f"{SRC}:324,775 sizing uses portfolio_value (open-position value, cash excluded) while the "
-    "governor and the printed Total use cash+portfolio. Cash $1000, no positions -> the "
-    "compounder sizes 10% of $0 = 0 contracts; with $100 of positions it sizes 10% of $100 = $10 "
-    "instead of $110. Under-deploys capital; never over-orders."))
 def test_position_cap_is_a_share_of_total_equity_not_of_positions_alone():
     client = Exchange(cash=100_000, pv=0)
     stats = _place(client, [_opp("KXA")], portfolio=0, cash=100_000)
     assert stats["placed"] == 1
+
+
+def test_orders_are_capped_at_the_cash_left_including_the_fee_estimate():
+    c = _compounder(FakeClient())
+    # 10% of $10,005 would allow 200 contracts. $5 buys five at 89c plus a 1c fee each.
+    assert c._calculate_position_size(_opp(), 1_000_000, 500) == 5
+    assert c._calculate_position_size(_opp(), 1_000_000, 89) == 0
+    assert c._calculate_position_size(_opp(), 1_000_000, 0) == 0
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_each_order_reduces_the_cash_for_the_next(dry_run):
+    client = Exchange(cash=15_000, pv=85_000)
+    stats = _place(client, [_opp(f"KX{i}") for i in range(4)], portfolio=85_000, cash=15_000, dry_run=dry_run)
+    # 112 contracts cost 10045c with fees. The 4955c left buys 55, and 22c buys none.
+    assert stats["placed"] == 2 and stats["skipped_size"] == 2
+    assert stats["total_deployed"] == pytest.approx((112 + 55) * 89)
+
+
+def test_a_failed_submission_still_holds_its_cash():
+    """A generic error does not prove that the exchange has no order."""
+    client = Exchange(fail={"KXA": [RuntimeError("503")]})
+    stats = _place(client, [_opp("KXA"), _opp("KXB")], portfolio=88_000, cash=12_000)
+    assert stats["errors"] == 1 and [o["count"] for o in client.placed] == [21]
+
+
+def test_banner_cap_is_a_share_of_total_equity(capsys):
+    _place(Exchange(), [], portfolio=50_000, cash=50_000)
+    assert "Max per position: $100.00 (10%)" in capsys.readouterr().out
 
 
 def test_dry_run_reports_the_same_size_and_cost_as_a_live_run():
@@ -806,7 +830,7 @@ def test_governor_cap_boundary_one_contract_costing_exactly_the_cap_is_posted(tm
     # equity 890c -> cap $0.89 -> one 89c contract costs exactly the cap; cost > cap is the block
     client, _ = _stack(tmp_path, monkeypatch, cash=890, pv=0)
     c = SafeCompounder(client, dry_run=False, min_confidence=0.0)
-    stats = _run(c._place_resting_orders([_opp("KXA")], portfolio=890, cash=890))
+    stats = _run(c._place_resting_orders([_opp("KXA")], portfolio=0, cash=890))
     assert stats["placed"] == 1 and len(client.posts) == 1 and client.posts[0]["count"] == "1.00"
 
 
@@ -816,7 +840,7 @@ def test_governor_position_cap_below_the_compounder_cap_rejects_orders_cleanly(
     monkeypatch.setattr(cfg.settings.trading, "max_position_size_pct", 5.0)
     client, _ = _stack(tmp_path, monkeypatch, cash=100_000, pv=0)
     c = SafeCompounder(client, dry_run=False, min_confidence=0.0)
-    stats = _run(c._place_resting_orders([_opp("KXA")], portfolio=100_000, cash=100_000))
+    stats = _run(c._place_resting_orders([_opp("KXA")], portfolio=0, cash=100_000))
     # compounder sizes 112 x 89c = $99.68 (10%); the governor's 5% cap ($50) blocks it, no POST
     assert client.posts == [] and stats["errors"] == 1 and stats["placed"] == 0
 
