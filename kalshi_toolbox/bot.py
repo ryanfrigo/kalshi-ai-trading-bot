@@ -227,12 +227,10 @@ class TradingBot:
         if not settings.trading.enable_daily_cost_limiting:
             return True
 
-        # The xai_client owns the persistent daily tracker.
+        # Each cycle spends through its own client, so reload the saved ledger here.
         if hasattr(self, "xai_client") and self.xai_client is not None:
-            tracker = getattr(self.xai_client, "daily_tracker", None)
-            if tracker is None:
-                return True
-            if tracker.total_cost >= tracker.daily_limit:
+            if not await self.xai_client._check_daily_limits():
+                tracker = self.xai_client.daily_tracker
                 self.logger.warning(
                     "🚫 Daily AI cost limit reached - trading paused",
                     daily_cost=tracker.total_cost,
