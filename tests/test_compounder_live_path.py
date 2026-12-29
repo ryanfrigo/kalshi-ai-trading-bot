@@ -682,3 +682,35 @@ def test_unreadable_exposure_fails_closed(tmp_path, which):
     r = _guarded(tmp_path, c)
     assert r["ok"] is False and r["reason"].startswith("exposure_unreadable")
     assert c.placed == []
+
+
+# ---- equity can fall between the scan and each order -------------------------------
+class _FallingClient(FakeClient):
+    """Positions lose value after the run has read its first balance."""
+
+    def __init__(self, later, **kw):
+        super().__init__(**kw)
+        self.later, self.reads = later, 0
+
+    async def get_balance(self):
+        self.reads += 1
+        if self.reads > 1:
+            if isinstance(self.later, Exception):
+                raise self.later
+            self.pv = self.later
+        return await super().get_balance()
+
+
+def test_live_size_follows_equity_that_fell_during_the_scan():
+    c = _FallingClient(49_000, cash=50_000, pv=50_000)
+    asyncio.run(c.get_balance())  # the run's own read, before the scan
+    stats = asyncio.run(_compounder(c)._place_resting_orders([_opp("KXA"), _opp("KXB")], 50_000, 50_000))
+    assert stats["placed"] == 2 and stats["errors"] == 0
+    assert all(o["count"] * o["no_price"] <= 9_900 for o in c.placed)  # 10% of $990
+
+
+def test_unreadable_equity_before_an_order_stops_the_batch():
+    c = _FallingClient(RuntimeError("503"), cash=50_000, pv=50_000)
+    asyncio.run(c.get_balance())
+    stats = asyncio.run(_compounder(c)._place_resting_orders([_opp("KXA"), _opp("KXB")], 50_000, 50_000))
+    assert c.placed == [] and stats["errors"] == 2

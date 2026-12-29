@@ -576,7 +576,7 @@ def test_run_still_returns_stats_when_the_final_balance_read_fails():
 
         async def get_balance(self):
             Flaky.calls += 1
-            if Flaky.calls > 1:
+            if Flaky.calls > 2:  # the run, then the one order, then the final read
                 raise RuntimeError("503")
             return await super().get_balance()
 
@@ -594,7 +594,7 @@ def test_failed_final_balance_read_is_reported_as_unavailable(capsys, missing):
 
         async def get_balance(self):
             Flaky.calls += 1
-            if Flaky.calls > 1:
+            if Flaky.calls > 2:  # the run, then the one order, then the final read
                 if missing:
                     return {"balance": 0}
                 raise RuntimeError("503")

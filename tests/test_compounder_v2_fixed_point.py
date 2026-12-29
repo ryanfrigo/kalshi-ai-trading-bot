@@ -18,6 +18,7 @@ def test_confidence_keeps_fixed_point_sizes():
 @pytest.mark.asyncio
 async def test_resting_order_reports_v2_fill_count_fp(monkeypatch):
     c = MagicMock()
+    c.get_balance = AsyncMock(return_value={"balance": 100_000, "portfolio_value": 100_000})
     c.get_positions = AsyncMock(return_value={"market_positions": [], "cursor": ""})
     c.get_orders = AsyncMock(return_value={"orders": [], "cursor": ""})
     c.place_order = AsyncMock(return_value={"order": {

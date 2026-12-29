@@ -732,7 +732,18 @@ class SafeCompounder:
                 stats["skipped_existing"] += 1
                 continue
 
-            contracts = self._calculate_position_size(opp, portfolio, cash)
+            size_base = portfolio
+            if not cycle.preview:
+                # The risk governor reads equity again for each order. Size from the
+                # lower figure, or a small drop since the scan refuses the order.
+                try:
+                    current = funding_from_balance(await self.client.get_balance()).equity
+                except Exception:
+                    logger.error("Balance unavailable before an order. Stopping the batch.")
+                    stats["errors"] += len(opportunities) - index
+                    break
+                size_base = min(portfolio, current - cash)
+            contracts = self._calculate_position_size(opp, size_base, cash)
             if contracts < 1:
                 stats["skipped_size"] += 1
                 continue
