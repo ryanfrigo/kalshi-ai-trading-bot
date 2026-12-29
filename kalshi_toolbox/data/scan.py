@@ -66,9 +66,9 @@ def best_book(ob):
     yb = max((p for p, _s in yes), default=None)  # best yes bid
     nb = max((p for p, _s in no), default=None)    # best no bid
     return {
-        "yes_ask": round(1 - nb, 2) if nb is not None else None,
+        "yes_ask": round(1 - nb, 4) if nb is not None else None,
         "yes_bid": yb,
-        "no_ask": round(1 - yb, 2) if yb is not None else None,
+        "no_ask": round(1 - yb, 4) if yb is not None else None,
         "no_bid": nb,
         "depth_yes": len(yes),
         "depth_no": len(no),

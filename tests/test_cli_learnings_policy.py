@@ -213,7 +213,7 @@ def test_render_empty_policy_says_none_for_each_section(capsys):
     cli._render_policy(_policy())
     out = capsys.readouterr().out
     assert "EDGE POLICY — 2026-11-05" in out and "derived from 12 settled trades" in out
-    assert "(none — no n>=5 category/method is net-negative)" in out
+    assert "(none — no category/method with >=5 markets is net-negative)" in out
     assert "(none — no band met the sample and gap thresholds)" in out
     assert out.count("(none") == 3
 
@@ -348,13 +348,8 @@ def test_policy_is_quiet_when_the_saved_gate_matches(tmp_path, monkeypatch, caps
     assert "differs" not in out and "No active gate" not in out
 
 
-# --- Open: one position counted once per journal record. Fixing it moves the Edge Policy's
-# blocks, so it changes what the bot trades, and that's the owner's call.
+# --- One position counts once, however many journal records it took.
 
-_DOUBLE = "every record on a ticker takes the whole settlement's P&L, so one position counts once per record"
-
-
-@pytest.mark.xfail(strict=True, reason=_DOUBLE)
 def test_two_buys_of_one_position_book_its_pnl_once():
     settlement = settlement_pnl(_raw("KXA-1", result="yes", no="15", cost="13.5", revenue=0))
     records, _ = reconcile_outcomes([_buy("KXA-1", oid="a"), _buy("KXA-1", count=5, oid="b")], [settlement])
@@ -375,14 +370,12 @@ def _winner_journal(n=4):
     return [_buy(f"KXB-{i}", category="KXB") for i in range(n)]
 
 
-@pytest.mark.xfail(strict=True, reason=_DOUBLE + ": a net winner gets a hard block")
 def test_a_category_that_made_money_isnt_blocked():
     loser = _raw("KXB-L", result="yes", no="30", cost="3", revenue=0)  # -$3.00, so the category is +$1.00
     journal = _winner_journal() + [_buy("KXB-L", category="KXB", oid=f"L{i}", price=0.1) for i in range(3)]
     assert _derive(journal, _winners() + [loser])["blocks"] == []
 
 
-@pytest.mark.xfail(strict=True, reason=_DOUBLE + ": a net loser escapes its block")
 def test_a_category_that_lost_money_is_blocked():
     winner = _raw("KXC-W", no="30", cost="27", revenue=3000)  # +$3.00
     losers = [_raw(f"KXC-{i}", result="yes", revenue=0, cost="1.25") for i in range(4)]  # -$5.00 in all
@@ -392,9 +385,51 @@ def test_a_category_that_lost_money_is_blocked():
     assert [b["label"] for b in blocks] == ["KXC"]
 
 
-@pytest.mark.xfail(strict=True, reason="a sell record takes the settlement's outcome like a buy")
 def test_a_sell_record_doesnt_take_the_settlement_outcome():
     settlement = settlement_pnl(_raw("KXA-1", result="yes", no="5", cost="4.5", revenue=0))
     records, newly = reconcile_outcomes(
         [_buy("KXA-1", oid="a"), _buy("KXA-1", count=5, oid="s", action="sell")], [settlement])
     assert newly == 1 and records[1]["outcome"] is None
+
+
+def test_a_sell_only_journal_does_not_hide_the_settlement():
+    raws = [_raw(f"KXA-{i}", result="yes", revenue=0) for i in range(5)]
+    journal = [_buy(f"KXA-{i}", action="sell", est=None) for i in range(5)]
+    policy = _derive(journal, raws)
+    assert policy["meta"]["settled_n"] == 5 and policy["blocks"][0]["pnl"] == -45.0
+
+
+def test_a_sell_that_already_holds_an_outcome_is_not_counted_again():
+    # Written by earlier releases. The settlement is already in the record.
+    raw = _raw("KXA-1", result="yes", revenue=0)
+    sell = _buy("KXA-1", action="sell", est=None)
+    sell["outcome"] = {"won": False, "pnl": -9.0}
+    assert _derive([sell], [raw])["meta"]["settled_n"] == 1
+
+
+def test_voided_and_pending_buys_take_no_share():
+    settlement = settlement_pnl(_raw("KXA-1"))
+    journal = [_buy("KXA-1"), _buy("KXA-1", oid="v", voided=True), _buy("KXA-1", oid="p", status="pending")]
+    records, newly = reconcile_outcomes(journal, [settlement])
+    assert newly == 1 and records[0]["outcome"]["pnl"] == settlement["pnl"]
+
+
+def test_an_uneven_split_still_nets_to_zero():
+    # Rounding each third of $10.00 to a cent fraction would leave a loss of $0.0001.
+    winner, loser = _raw("KXA-1", cost="0"), _raw("KXA-2", result="yes", cost="10", revenue=0)
+    journal = [_buy("KXA-1", oid=f"w{i}") for i in range(3)] + [_buy("KXA-2")]
+    records, _ = reconcile_outcomes(journal, [settlement_pnl(r) for r in (winner, loser)])
+    assert edge_breakdown(records)["by_category"]["KXA"]["pnl"] == 0
+
+
+def test_five_buys_of_one_market_are_one_sample():
+    raw = _raw("KXA-1", result="yes", no="50", cost="45", revenue=0)
+    policy = _derive([_buy("KXA-1", oid=f"o{i}", method="manual") for i in range(5)], [raw])
+    assert policy["blocks"] == policy["warnings"] == policy["haircuts"] == []
+    assert policy["meta"]["settled_n"] == 5
+
+
+def test_learnings_needs_five_markets_to_flag_a_group(run):
+    write_journal([_buy("KXL-1", oid=f"o{i}", category="KXL") for i in range(5)])
+    out = run(FakeKalshi([_raw("KXL-1", result="yes", no="50", cost="45", revenue=0)]), as_json=True)
+    assert out["reconciled"] == 5 and out["candidates"] == []

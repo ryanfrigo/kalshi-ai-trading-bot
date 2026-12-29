@@ -244,6 +244,11 @@ def test_forward_only_reads_settled_time_on_record_when_not_on_outcome():
     assert forward_only([rec])["forward"] == [rec]
 
 
+def test_edge_vs_book_groups_an_uncategorised_trade_by_its_series():
+    recs = [_rec("KXCPI-26JUN-1", won=True), _rec("KXCPI-26JUN-2", won=True, category="econ")]
+    assert set(edge_vs_book(recs)["by_category"]) == {"KXCPI", "econ"}
+
+
 # ---------------------------------------------------------------------------
 # edge_report — honest verdict gating
 # ---------------------------------------------------------------------------
@@ -351,3 +356,67 @@ def test_ten_forward_trades_without_ten_prices_claim_no_edge():
             "INSUFFICIENT DATA (n=10 forward trades but too few carry a "
             "fill price to measure edge vs. book)"
         )
+
+
+def test_ten_trades_on_one_market_claim_no_edge():
+    verdict = edge_report([_rec("ONE", price=0.5, won=True) for _ in range(10)], date="2026-06-25")["verdict"]
+    assert "INSUFFICIENT DATA" in verdict and "1 market" in verdict
+
+
+def test_undecided_markets_are_not_scored():
+    void = _rec("V", est_prob=0.9, price=0.9, outcome={
+        "won": None, "pnl": 0.0, "settled_time": "2026-06-21T00:00:00+00:00"})
+    assert brier_score([void]) is None and log_loss([void]) is None
+    assert edge_vs_book([void])["overall"] is None
+    report = edge_report([void] + _forward_winners(9), date="2026-06-25")
+    assert report["n_forward"] == 10 and report["brier"]["n"] == 9
+    assert "INSUFFICIENT DATA" in report["verdict"]
+
+
+# ---------------------------------------------------------------------------
+# verdict after fees
+# ---------------------------------------------------------------------------
+
+def _mixed(n, wins, price, **extra):
+    return [_rec(f"M{i}", price=price, won=i < wins, **extra) for i in range(n)]
+
+
+def test_a_gross_edge_smaller_than_the_fee_is_not_an_edge():
+    # 51 of 100 at 50c: +1.0 pt gross. The fee is $1.75 per 100 contracts, so each contract loses.
+    report = edge_report(_mixed(100, 51, 0.50, count=100), date="2026-06-25")
+    overall = report["edge_vs_book"]["overall"]
+    assert overall["edge_vs_book"] == 0.01 and overall["pnl_per_contract"] == 0.01
+    assert overall["net_pnl_per_contract"] == -0.0075
+    assert "NO MEASURED EDGE" in report["verdict"] and "$-0.007" in report["verdict"]
+
+
+def test_the_recorded_fee_replaces_the_estimate_and_contracts_are_weighted():
+    recs = [_rec("A", price=0.5, won=True, count=30, average_fee_paid="0.0100"),
+            _rec("B", price=0.5, won=False, count=10, average_fee_paid="0.0200")]
+    stats = edge_vs_book(recs)["overall"]
+    # (30 * 0.49 - 10 * 0.52) / 40
+    assert stats["net_pnl_per_contract"] == 0.2375 and stats["pnl_per_contract"] == 0.0
+
+
+def test_ten_wins_at_ninety_cents_are_within_chance():
+    # Fair 90c contracts win ten in a row about one time in three.
+    verdict = edge_report(_mixed(10, 10, 0.90), date="2026-06-25")["verdict"]
+    assert "NOT DISTINGUISHABLE FROM ZERO" in verdict and "BEATING THE BOOK" not in verdict
+
+
+def test_one_longshot_win_in_ten_is_within_chance():
+    verdict = edge_report(_mixed(10, 1, 0.01, count=100), date="2026-06-25")["verdict"]
+    assert "NOT DISTINGUISHABLE FROM ZERO" in verdict
+
+
+def test_the_claim_needs_less_than_a_five_percent_chance():
+    # Break-even is 51.8% with the fee. P(at least 14 of 20) = 0.079, P(at least 15) = 0.030.
+    def verdict(wins):
+        return edge_report(_mixed(20, wins, 0.50), date="2026-06-25")["verdict"]
+    assert "NOT DISTINGUISHABLE FROM ZERO" in verdict(14)
+    assert "BEATING THE BOOK by 25.0 pts" in verdict(15) and "after fees" in verdict(15)
+
+
+def test_repeat_orders_on_a_market_add_no_evidence():
+    recs = _mixed(10, 10, 0.90) * 20
+    assert "NOT DISTINGUISHABLE FROM ZERO" in edge_report(recs, date="2026-06-25")["verdict"]

@@ -213,7 +213,7 @@ async def test_fetch_settlements_follows_the_cursor_until_it_runs_out():
             calls.append((method, path, dict(params)))
             return pages[len(calls) - 1]
 
-    out = await fetch_settlements(FakeKalshi(), limit=500)
+    out = await fetch_settlements(FakeKalshi())
     assert out == [{"ticker": "A"}, {"ticker": "B"}]
     assert calls == [
         ("GET", "/trade-api/v2/portfolio/settlements", {"limit": 200}),
@@ -240,17 +240,70 @@ def test_a_non_numeric_field_reads_as_zero_not_a_crash():
     assert out["pnl"] == 0.2
 
 
-async def test_fetch_settlements_stops_at_the_limit_and_at_the_page_cap():
+async def test_fetch_settlements_reads_every_page():
+    class FakeKalshi:
+        async def _make_authenticated_request(self, method, path, params=None):
+            start = int(params.get("cursor") or 0)
+            end = start + params["limit"]
+            rows = [{"ticker": f"T{i}"} for i in range(start, min(end, 1000))]
+            return {"settlements": rows, "cursor": str(end) if end < 1000 else ""}
+
+    assert len(await fetch_settlements(FakeKalshi())) == 1000
+
+
+@pytest.mark.parametrize("last", [
+    {"settlements": [{"ticker": "B"}]},                   # no cursor: the end is not confirmed
+    {"settlements": [{"ticker": "B"}], "cursor": "c1"},   # a repeated cursor
+    {"cursor": ""},                                       # no rows
+    {"error": "503"},
+])
+async def test_an_incomplete_settlement_pull_raises(last):
+    pages = [{"settlements": [{"ticker": "A"}], "cursor": "c1"}, last]
+
+    class FakeKalshi:
+        async def _make_authenticated_request(self, method, path, params=None):
+            return pages.pop(0)
+
+    with pytest.raises(RuntimeError):
+        await fetch_settlements(FakeKalshi())
+
+
+async def test_a_cursor_that_never_runs_out_raises():
     calls = []
 
     class FakeKalshi:
         async def _make_authenticated_request(self, method, path, params=None):
-            calls.append(dict(params))
-            return {"settlements": [{"ticker": "A"}], "cursor": "more"}
+            calls.append(params)
+            return {"settlements": [{"ticker": "A"}], "cursor": f"c{len(calls)}"}
 
-    assert len(await fetch_settlements(FakeKalshi(), limit=1)) == 1
-    assert len(calls) == 1
-    calls.clear()
-    # A cursor that never runs out still stops after 10 pages.
-    assert len(await fetch_settlements(FakeKalshi(), limit=10_000)) == 10
-    assert len(calls) == 10
+    with pytest.raises(RuntimeError, match="more than 50 pages"):
+        await fetch_settlements(FakeKalshi())
+
+
+# ---------------------------------------------------------------------------
+# void and scalar markets have no winning side
+# ---------------------------------------------------------------------------
+
+def _undecided(result, revenue=900, ticker="KXA-1"):
+    return {"ticker": ticker, "market_result": result, "yes_count_fp": "10", "no_count_fp": "0",
+            "yes_total_cost_dollars": "9", "no_total_cost_dollars": "0", "revenue": revenue,
+            "fee_cost": "0", "settled_time": "2026-06-20T00:00:00Z"}
+
+
+@pytest.mark.parametrize("result,revenue,pnl", [("void", 900, 0.0), ("scalar", 1300, 4.0)])
+def test_a_settlement_without_a_winner_keeps_its_pnl_and_has_no_win_or_loss(result, revenue, pnl):
+    out = settlement_pnl(_undecided(result, revenue))
+    assert out["won"] is None and out["pnl"] == pnl
+    outcome = settlement_to_record(out)["outcome"]
+    assert outcome["won"] is None and outcome["pnl"] == pnl
+
+
+def test_the_win_rate_covers_yes_and_no_results_only():
+    won = dict(_undecided("yes", 1000), ticker="KXA-2")
+    rows = [settlement_pnl(r) for r in (_undecided("void"), _undecided("scalar", 1300), won)]
+    s = summarize_settlements(rows)
+    assert (s["n"], s["wins"], s["win_rate"], s["pnl"]) == (3, 1, 1.0, 5.0)
+    # Rows saved by earlier releases hold won=False. The result decides.
+    saved = [dict(r, won=False) if r["won"] is None else r for r in rows]
+    assert summarize_settlements(saved) == s
+    assert summarize_settlements(rows[:1])["win_rate"] is None

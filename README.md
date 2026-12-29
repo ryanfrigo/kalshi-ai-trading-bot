@@ -216,7 +216,7 @@ python cli.py edge       # Brier, log loss, edge against the book, calibration
 python cli.py improve    # re-derive the Edge Policy from the settled record
 ```
 
-`edge` counts only trades that settled after you placed them, and it gives no verdict on fewer than 10 of those. A group with fewer than 5 settled trades gets no Edge Policy rule. Small samples say little, so the tools say little.
+`edge` counts only trades that settled after you placed them, and it gives no verdict on fewer than 10 distinct markets. Several orders on one market count as one market. A group with fewer than 5 settled markets gets no Edge Policy rule. Small samples say little, so the tools say little.
 
 ## Backtest a strategy
 

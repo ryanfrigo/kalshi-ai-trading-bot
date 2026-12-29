@@ -307,7 +307,7 @@ def cmd_settle(args: argparse.Namespace) -> None:
 
         client = KalshiClient()
         try:
-            raw = await fetch_settlements(client, limit=300)
+            raw = await fetch_settlements(client)
             mine = [s for s in (settlement_pnl(r) for r in raw) if s]
             new = record_settlements(mine)
             summary = summarize_settlements(load_settlements())
@@ -426,7 +426,7 @@ def cmd_learnings(args: argparse.Namespace) -> None:
 
         client = KalshiClient()
         try:
-            raw = await fetch_settlements(client, limit=300)
+            raw = await fetch_settlements(client)
         finally:
             await client.close()
 
@@ -492,7 +492,7 @@ def cmd_learnings(args: argparse.Namespace) -> None:
 
         print("  CANDIDATE LEARNINGS")
         if not candidates:
-            print("  (none flagged — no n>=5 group is losing and no band is overconfident)")
+            print("  (none flagged — no group with >=5 markets is losing and no band is overconfident)")
         for c in candidates:
             is_new = c in new_learnings
             tag = "NEW" if is_new else "seen"
@@ -514,7 +514,7 @@ def _render_policy(policy: dict) -> None:
     print("=" * 64)
     if meta.get("fictional"):
         print("  Fictional example. No account data or saved policy used.")
-    print("  Groups with fewer than 5 settled trades get no rule.")
+    print("  Groups with fewer than 5 settled markets get no rule.")
     print()
 
     print("  BLOCKS — categories or methods with losses in this sample")
@@ -524,7 +524,7 @@ def _render_policy(policy: dict) -> None:
             print(f"    {b['dimension']}={b['label'][:22]:<22} "
                   f"n={b['n']:>3}   pnl=${b['pnl']:>9.2f}")
     else:
-        print("    (none — no n>=5 category/method is net-negative)")
+        print("    (none — no category/method with >=5 markets is net-negative)")
     print()
 
     print("  SIDE WARNINGS — advisory only")
@@ -573,7 +573,7 @@ def cmd_policy(args: argparse.Namespace) -> None:
     Derives the policy LIVE from your local settled data (the authoritative
     settlements log + your decision journal) and prints it: which category/method
     groups to BLOCK, which sides to warn on, which est_prob bands to haircut. This
-    is the honest gate — it never asserts a rule a thin (n<5) sample can't support.
+    is the honest gate — it never asserts a rule a thin (<5 markets) sample can't support.
 
     Pass --demo to compare three fictional decisions offline. Pass --json for
     machine output. Only `cli improve` pulls settlements and saves the policy.
@@ -692,7 +692,7 @@ def cmd_improve(args: argparse.Namespace) -> None:
             from kalshi_toolbox.clients.kalshi_client import KalshiClient
             client = KalshiClient()
             try:
-                raw = await fetch_settlements(client, limit=300)
+                raw = await fetch_settlements(client)
             finally:
                 await client.close()
             mine = [s for s in (settlement_pnl(r) for r in raw) if s]
@@ -784,7 +784,7 @@ def cmd_edge(args: argparse.Namespace) -> None:
     settled trades: Brier / log-loss calibration, realized edge-vs-book
     attribution (did my fills beat the price the book charged?), the calibration
     curve, and an out-of-sample (forward-only) honesty split. Prints an honest,
-    gated verdict that refuses to claim edge on thin (n<10) or non-forward data.
+    gated verdict that refuses to claim edge on thin (<10 markets) or non-forward data.
 
     Read-only: it MEASURES, it never trades or writes. Pass --json for machine
     output instead of the human table.
@@ -807,7 +807,7 @@ def cmd_edge(args: argparse.Namespace) -> None:
 
         client = KalshiClient()
         try:
-            raw = await fetch_settlements(client, limit=300)
+            raw = await fetch_settlements(client)
         finally:
             await client.close()
 
@@ -856,7 +856,8 @@ def _print_edge_report(report: dict, as_json: bool) -> None:
             f"    overall: n={overall['n']}  won={overall['realized_winrate']:.0%}  "
             f"implied={overall['mean_implied']:.0%}  "
             f"edge={overall['edge_vs_book']:+.4f}  "
-            f"pnl/contract=${overall['pnl_per_contract']:+.3f}"
+            f"pnl/contract=${overall['pnl_per_contract']:+.3f} before fees, "
+            f"${overall['net_pnl_per_contract']:+.3f} after"
         )
     else:
         print("    (no forward-settled trades with a fill price yet)")
@@ -866,12 +867,12 @@ def _print_edge_report(report: dict, as_json: bool) -> None:
         if not table:
             continue
         print(f"    {dim_label}:")
-        print(f"      {'group':<18} {'n':>4} {'won':>6} {'implied':>8} {'edge':>9} {'pnl/ct':>9}")
+        print(f"      {'group':<18} {'n':>4} {'won':>6} {'implied':>8} {'edge':>9} {'pnl/ct':>9} {'net/ct':>9}")
         for label, s in sorted(table.items()):
             print(
                 f"      {label[:18]:<18} {s['n']:>4} {s['realized_winrate']:>5.0%} "
                 f"{s['mean_implied']:>7.0%} {s['edge_vs_book']:>+9.4f} "
-                f"${s['pnl_per_contract']:>+7.3f}"
+                f"${s['pnl_per_contract']:>+7.3f} ${s['net_pnl_per_contract']:>+8.3f}"
             )
     print()
 
@@ -994,7 +995,7 @@ def cmd_verify(args: argparse.Namespace) -> None:
             o = ob.get("orderbook_fp", {}) or {}
             yes = [(float(p), float(s)) for p, s in (o.get("yes_dollars") or [])]
             yb = max((p for p, _s in yes), default=None)  # best yes bid
-            no_ask = round(1 - yb, 2) if yb is not None else None
+            no_ask = round(1 - yb, 4) if yb is not None else None
             if no_ask is None or no_ask <= 0:
                 raise RuntimeError(
                     f"no executable NO ask for {ticker} (empty/one-sided book) — nothing to fade"
@@ -1874,7 +1875,7 @@ def build_parser() -> argparse.ArgumentParser:
             "attribution (did my fills beat the price the book charged?), the "
             "calibration curve, and an out-of-sample (forward-only) honesty "
             "split. Prints an honest, gated verdict that refuses to claim edge "
-            "on thin (n<10) or non-forward data. Read-only. Pass --json for "
+            "on thin (<10 markets) or non-forward data. Read-only. Pass --json for "
             "machine output."
         ),
     )
@@ -1949,11 +1950,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Show the data-driven Edge Policy your settled record earns (blocks/warnings/haircuts). Read-only.",
         description=(
             "Derive and display the Edge Policy your OWN settled record earns: "
-            "which category/method groups to BLOCK (they lose money over n>=5 "
-            "settled trades), which sides to warn on, and which est_prob bands to "
+            "which category/method groups to BLOCK (they lose money over >=5 "
+            "settled markets), which sides to warn on, and which est_prob bands to "
             "haircut (you're overconfident there). This is the pre-trade gate that "
             "closes the self-improvement loop — it never asserts a rule a thin "
-            "(n<5) sample can't support. Reads local files; needs no keys. Pass "
+            "(<5 markets) sample can't support. Reads local files; needs no keys. Pass "
             "--demo to run against the shipped fixture, --json for machine output."
         ),
     )
