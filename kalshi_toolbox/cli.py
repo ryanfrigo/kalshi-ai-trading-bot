@@ -307,7 +307,7 @@ def cmd_settle(args: argparse.Namespace) -> None:
 
         client = KalshiClient()
         try:
-            raw = await fetch_settlements(client, limit=300)
+            raw = await fetch_settlements(client)
             mine = [s for s in (settlement_pnl(r) for r in raw) if s]
             new = record_settlements(mine)
             summary = summarize_settlements(load_settlements())
@@ -426,7 +426,7 @@ def cmd_learnings(args: argparse.Namespace) -> None:
 
         client = KalshiClient()
         try:
-            raw = await fetch_settlements(client, limit=300)
+            raw = await fetch_settlements(client)
         finally:
             await client.close()
 
@@ -692,7 +692,7 @@ def cmd_improve(args: argparse.Namespace) -> None:
             from kalshi_toolbox.clients.kalshi_client import KalshiClient
             client = KalshiClient()
             try:
-                raw = await fetch_settlements(client, limit=300)
+                raw = await fetch_settlements(client)
             finally:
                 await client.close()
             mine = [s for s in (settlement_pnl(r) for r in raw) if s]
@@ -807,7 +807,7 @@ def cmd_edge(args: argparse.Namespace) -> None:
 
         client = KalshiClient()
         try:
-            raw = await fetch_settlements(client, limit=300)
+            raw = await fetch_settlements(client)
         finally:
             await client.close()
 

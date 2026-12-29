@@ -213,7 +213,7 @@ async def test_fetch_settlements_follows_the_cursor_until_it_runs_out():
             calls.append((method, path, dict(params)))
             return pages[len(calls) - 1]
 
-    out = await fetch_settlements(FakeKalshi(), limit=500)
+    out = await fetch_settlements(FakeKalshi())
     assert out == [{"ticker": "A"}, {"ticker": "B"}]
     assert calls == [
         ("GET", "/trade-api/v2/portfolio/settlements", {"limit": 200}),
@@ -240,17 +240,41 @@ def test_a_non_numeric_field_reads_as_zero_not_a_crash():
     assert out["pnl"] == 0.2
 
 
-async def test_fetch_settlements_stops_at_the_limit_and_at_the_page_cap():
+async def test_fetch_settlements_reads_every_page():
+    class FakeKalshi:
+        async def _make_authenticated_request(self, method, path, params=None):
+            start = int(params.get("cursor") or 0)
+            end = start + params["limit"]
+            rows = [{"ticker": f"T{i}"} for i in range(start, min(end, 1000))]
+            return {"settlements": rows, "cursor": str(end) if end < 1000 else ""}
+
+    assert len(await fetch_settlements(FakeKalshi())) == 1000
+
+
+@pytest.mark.parametrize("last", [
+    {"settlements": [{"ticker": "B"}]},                   # no cursor: the end is not confirmed
+    {"settlements": [{"ticker": "B"}], "cursor": "c1"},   # a repeated cursor
+    {"cursor": ""},                                       # no rows
+    {"error": "503"},
+])
+async def test_an_incomplete_settlement_pull_raises(last):
+    pages = [{"settlements": [{"ticker": "A"}], "cursor": "c1"}, last]
+
+    class FakeKalshi:
+        async def _make_authenticated_request(self, method, path, params=None):
+            return pages.pop(0)
+
+    with pytest.raises(RuntimeError):
+        await fetch_settlements(FakeKalshi())
+
+
+async def test_a_cursor_that_never_runs_out_raises():
     calls = []
 
     class FakeKalshi:
         async def _make_authenticated_request(self, method, path, params=None):
-            calls.append(dict(params))
-            return {"settlements": [{"ticker": "A"}], "cursor": "more"}
+            calls.append(params)
+            return {"settlements": [{"ticker": "A"}], "cursor": f"c{len(calls)}"}
 
-    assert len(await fetch_settlements(FakeKalshi(), limit=1)) == 1
-    assert len(calls) == 1
-    calls.clear()
-    # A cursor that never runs out still stops after 10 pages.
-    assert len(await fetch_settlements(FakeKalshi(), limit=10_000)) == 10
-    assert len(calls) == 10
+    with pytest.raises(RuntimeError, match="more than 50 pages"):
+        await fetch_settlements(FakeKalshi())

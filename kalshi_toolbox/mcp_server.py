@@ -79,7 +79,7 @@ async def settle() -> Dict[str, Any]:
     )
 
     async def _run(c):
-        raw = await fetch_settlements(c, limit=300)
+        raw = await fetch_settlements(c)
         mine = [s for s in (settlement_pnl(r) for r in raw) if s]
         new = record_settlements(mine)
         summary = summarize_settlements(load_settlements())
@@ -107,7 +107,7 @@ async def learnings(dry: StrictBool = True) -> Dict[str, Any]:
     if type(dry) is not bool:
         return {"ok": False, "reason": "invalid dry flag"}
     today = _date.today().isoformat()
-    raw = await _with_client(lambda c: fetch_settlements(c, limit=300))
+    raw = await _with_client(lambda c: fetch_settlements(c))
     settlements = [s for s in (settlement_pnl(r) for r in raw) if s]
     journal = load_journal()
     reconciled, newly = reconcile_outcomes(journal, settlements)
@@ -149,7 +149,7 @@ async def edge() -> Dict[str, Any]:
     from kalshi_toolbox.agent.edge import edge_report
 
     today = _date.today().isoformat()
-    raw = await _with_client(lambda c: fetch_settlements(c, limit=300))
+    raw = await _with_client(lambda c: fetch_settlements(c))
     settlements = [s for s in (settlement_pnl(r) for r in raw) if s]
     journal = load_journal()
     reconciled, _ = reconcile_outcomes(journal, settlements)  # in-memory only
@@ -173,7 +173,7 @@ async def policy() -> Dict[str, Any]:
     from kalshi_toolbox.agent.policy import build_settled_records, derive_policy
 
     today = _date.today().isoformat()
-    raw = await _with_client(lambda c: fetch_settlements(c, limit=300))
+    raw = await _with_client(lambda c: fetch_settlements(c))
     settlements = [s for s in (settlement_pnl(r) for r in raw) if s]
     journal = load_journal()
     records = build_settled_records(journal, settlements)

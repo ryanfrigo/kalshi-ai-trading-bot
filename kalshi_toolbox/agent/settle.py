@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 
 from kalshi_toolbox.agent import journal_store
 from kalshi_toolbox.agent.runtime import record_path
+from kalshi_toolbox.utils.account_pages import fetch_all_pages
 
 DEFAULT_SETTLEMENTS_PATH = "data/runtime/settlements.jsonl"
 
@@ -111,20 +112,15 @@ def settlement_to_record(settlement: Dict[str, Any]) -> Optional[Dict[str, Any]]
     }
 
 
-async def fetch_settlements(kalshi_client, limit: int = 200) -> List[Dict[str, Any]]:
-    out: List[Dict[str, Any]] = []
-    cursor = None
-    for _ in range(10):
-        params = {"limit": min(limit, 200)}
+async def fetch_settlements(kalshi_client) -> List[Dict[str, Any]]:
+    """Every settlement on the account. Raises when the full list cannot be read."""
+    async def page(cursor=None, **params):
         if cursor:
             params["cursor"] = cursor
-        resp = await kalshi_client._make_authenticated_request(
+        return await kalshi_client._make_authenticated_request(
             "GET", "/trade-api/v2/portfolio/settlements", params=params)
-        out.extend(resp.get("settlements", []))
-        cursor = resp.get("cursor")
-        if not cursor or len(out) >= limit:
-            break
-    return out
+
+    return await fetch_all_pages(page, "settlements")
 
 
 def load_settlements(path: str = DEFAULT_SETTLEMENTS_PATH) -> List[Dict[str, Any]]:
