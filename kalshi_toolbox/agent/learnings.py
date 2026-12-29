@@ -37,7 +37,8 @@ DEFAULT_LEARNINGS_PATH = "data/runtime/learnings.jsonl"
 # Calibration bucket edges. A record with est_prob p lands in the bucket whose
 # half-open range [lo, hi) contains p; the final bucket is closed [.., 1.0] so a
 # perfect 1.0 prediction is not dropped.
-DEFAULT_CALIBRATION_EDGES: Tuple[float, ...] = (0.5, 0.85, 0.9, 0.95, 0.99, 1.0)
+DEFAULT_CALIBRATION_EDGES: Tuple[float, ...] = (
+    0.0, 0.1, 0.25, 0.5, 0.85, 0.9, 0.95, 0.99, 1.0)
 
 # Sample-size thresholds for both confidence scaling and the n>=5 emit gate.
 _MIN_N = 5

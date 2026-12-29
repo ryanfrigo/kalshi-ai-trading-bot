@@ -16,6 +16,7 @@ from kalshi_toolbox.agent.learnings import (
     load_learnings,
     _confidence,
 )
+from kalshi_toolbox.agent.policy import apply_policy, derive_policy
 
 
 # ---------------------------------------------------------------------------
@@ -406,3 +407,17 @@ def test_load_learnings_skips_a_corrupt_line_and_keeps_the_rest(tmp_path):
 
 def test_confidence_bands_at_their_edges():
     assert [_confidence(n) for n in (4, 5, 14, 15)] == ["low", "med", "med", "high"]
+
+
+def test_estimates_below_a_half_are_calibrated_and_can_earn_a_haircut():
+    recs = [_journal(f"L-{i}", "yes", est_prob=0.40, price=0.20, outcome={"won": False, "pnl": -2.0})
+            for i in range(20)]
+    (bucket,) = calibration_table(recs)
+    assert (bucket["bucket"], bucket["n"], bucket["predicted"], bucket["actual"]) == ("[0.25,0.50]", 20, 0.4, 0.0)
+    policy = derive_policy(edge_breakdown(recs), [bucket], date="2026-06-25")
+    assert apply_policy(dict(policy, blocks=[]), {"side": "yes", "est_prob": 0.40})["verdict"] == "HAIRCUT"
+
+
+def test_every_probability_lands_in_exactly_one_default_bucket():
+    recs = [_journal(f"P-{i}", "yes", est_prob=i / 100, outcome={"won": True, "pnl": 1.0}) for i in range(101)]
+    assert sum(b["n"] for b in calibration_table(recs)) == 101
