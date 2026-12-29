@@ -649,6 +649,26 @@ def test_allocation_blocked_when_positions_read_is_unreliable(db, kw):
     cap.execute.assert_not_awaited()
 
 
+@pytest.mark.parametrize("status, orders", [("closed", 0), ("open", 0), ("voided", 1)])
+@pytest.mark.parametrize("side", ["YES", "NO"])
+def test_allocation_does_not_reenter_a_market_it_already_traded(db, status, orders, side):
+    """After a stop-out the row is closed and the exchange is flat. The immediate path skips it too."""
+    pos = Position(market_id="MKT-1", side=side, entry_price=0.41, quantity=1, timestamp=datetime.now())
+    run(db.add_position(pos))
+    run(_set_status(db, status))
+    s = make_system(db, FakeKalshi(legacy_market(40, 60)))
+    with Captured() as cap:
+        run(s._execute_portfolio_allocations(alloc(), [make_opp(0.40, 0.60)]))
+    assert cap.execute.await_count == orders
+
+
+async def _set_status(db, status):
+    import aiosqlite
+    async with aiosqlite.connect(db.db_path) as conn:
+        await conn.execute("UPDATE positions SET status = ?", (status,))
+        await conn.commit()
+
+
 def test_allocation_flat_positions_read_is_not_held(db):
     kalshi = FakeKalshi(legacy_market(67, 33))
     kalshi.position_rows = []

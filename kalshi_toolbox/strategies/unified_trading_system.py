@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Dict, List, Optional
 
+import aiosqlite
+
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
 from kalshi_toolbox.clients.xai_client import XAIClient
 from kalshi_toolbox.utils.database import DatabaseManager, Market, Position
@@ -332,11 +334,17 @@ class UnifiedAdvancedTradingSystem:
                     # Determine the intended side based on edge direction
                     intended_side = "YES" if opportunity.edge > 0 else "NO"
                     
-                    # 🚨 ONLY SKIP if we already have a position on the EXACT same market_id AND side
-                    existing_position = await self.db_manager.get_position_by_market_and_side(market_id, intended_side)
-                    
-                    if existing_position:
-                        self.logger.info(f"⏭️ SKIPPING {market_id} {intended_side} - exact position already exists (likely from immediate trade)")
+                    # Same guard as the immediate path: any non-voided row bars the market,
+                    # so a closed position (such as a stop-out) is not bought back.
+                    async with aiosqlite.connect(self.db_manager.db_path) as db:
+                        cursor = await db.execute(
+                            "SELECT 1 FROM positions WHERE market_id = ? AND status != 'voided' LIMIT 1",
+                            (market_id,)
+                        )
+                        already_traded = await cursor.fetchone()
+
+                    if already_traded:
+                        self.logger.info(f"⏭️ SKIPPING {market_id} {intended_side} - this market already has a position record")
                         continue
                     
                     # Never open the opposite side of a market we hold or rest: YES + NO
