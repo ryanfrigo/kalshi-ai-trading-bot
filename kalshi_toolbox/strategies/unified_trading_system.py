@@ -16,7 +16,7 @@ from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.strategies.market_making import AdvancedMarketMaker
 from kalshi_toolbox.strategies.portfolio.directional_quote import directional_quote
 from kalshi_toolbox.strategies.portfolio.models import DirectionalActivity
-from kalshi_toolbox.strategies.portfolio.immediate import holds_or_rests_opposite_side
+from kalshi_toolbox.strategies.portfolio.immediate import clears_exit_stop, holds_or_rests_opposite_side
 from kalshi_toolbox.strategies.portfolio_optimization import (
     AdvancedPortfolioOptimizer, 
     MarketOpportunity, 
@@ -455,6 +455,11 @@ class UnifiedAdvancedTradingSystem:
                         target_confidence_change=exit_levels['target_confidence_change']
                     )
                     
+                    if not await clears_exit_stop(position, market_data):
+                        self.logger.info(f"Skipping {market_id} {intended_side}: the bid is missing or too close to the stop")
+                        results['failed_executions'] += 1
+                        continue
+
                     live_mode = getattr(settings.trading, "live_trading_enabled", False)
                     hold = entries.reserve(self.directional_capital, quantity, price)
                     if not hold:

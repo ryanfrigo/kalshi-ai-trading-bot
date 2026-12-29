@@ -94,6 +94,26 @@ class TestStopLossLevelsConfidenceTiers:
         assert result["take_profit_pct"] == pytest.approx(15.0)
 
 
+class TestStopRoundsDown:
+    @pytest.mark.parametrize("confidence", [0.5, 0.65, 0.7, 0.85])
+    def test_stop_is_a_whole_cent_at_or_below_the_exact_level(self, confidence):
+        # Nearest-cent rounding put the 7% stop of a 5c to 7c entry at the entry price.
+        pct = {0.5: 0.10, 0.65: 0.07, 0.7: 0.07, 0.85: 0.05}[confidence]
+        for cents in range(2, 100):
+            stop = calculate_stop_loss_levels(cents / 100, "YES", confidence)["stop_loss_price"]
+            exact = cents * (1 - pct)
+            assert stop == round(stop, 2) < cents / 100
+            assert stop * 100 <= exact + 1e-6 and stop * 100 > exact - 1 - 1e-6
+
+    def test_float_error_does_not_lower_an_exact_cent(self):
+        assert calculate_stop_loss_levels(0.80, "YES", 0.85)["stop_loss_price"] == 0.76
+        assert calculate_stop_loss_levels(0.70, "NO", 0.5)["stop_loss_price"] == 0.63
+
+    def test_one_cent_entry_keeps_a_nonzero_stop(self):
+        # 0 is falsy in track.py and would switch to the emergency stop.
+        assert calculate_stop_loss_levels(0.01, "YES", 0.7)["stop_loss_price"] == 0.01
+
+
 class TestStopLossLevelsVolatility:
     ENTRY = 0.40
 
@@ -268,8 +288,8 @@ class TestStopLossLevelsShape:
         result = StopLossCalculator.calculate_stop_loss_levels(
             0.80, "YES", confidence=0.7, market_volatility=0.5
         )
-        # raw stop = 0.80 * (1 - 0.091) = 0.7272 -> 0.73
-        assert result["stop_loss_price"] == pytest.approx(0.73)
+        # raw stop = 0.80 * (1 - 0.091) = 0.7272, rounded down
+        assert result["stop_loss_price"] == pytest.approx(0.72)
         assert result["stop_loss_price"] == round(result["stop_loss_price"], 2)
 
     def test_target_confidence_change_is_fixed(self):

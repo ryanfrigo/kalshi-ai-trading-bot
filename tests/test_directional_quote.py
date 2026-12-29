@@ -34,9 +34,12 @@ def preview(request, db):
 
 
 def book(**changes):
-    data = v2_market(0.40, 0.50, 0.49, 0.60)
+    data = v2_market(0.49, 0.50, 0.50, 0.51)
     data["market"].update({"ticker": "MKT-1", **changes})
     return data
+
+
+NO_60 = {"yes_bid_dollars": 0.40, "yes_ask_dollars": 0.41, "no_bid_dollars": 0.59, "no_ask_dollars": 0.60}
 
 
 @pytest.mark.parametrize("mid, forecast, side, expected", [
@@ -45,7 +48,7 @@ def book(**changes):
 def test_ten_point_boundary_on_either_side_keeps_the_fee_inside_thirty_dollars(
     preview, mid, forecast, side, expected,
 ):
-    position, debit = preview(mid, forecast, book())
+    position, debit = preview(mid, forecast, book(**(NO_60 if side == "NO" else {})))
     assert position.side == side and position.quantity == expected
     price = 50 if side == "YES" else 60
     assert position.entry_price == price / 100
@@ -56,9 +59,9 @@ def test_ten_point_boundary_on_either_side_keeps_the_fee_inside_thirty_dollars(
 
 @pytest.mark.parametrize("mid, forecast, changes", [
     (0.4, 0.5999999999999999, {}),
-    (0.7, 0.3000000000000001, {}),
+    (0.7, 0.3000000000000001, NO_60),
     (0.4, 0.51, {}),
-    (0.7, 0.41, {"no_ask_dollars": "0.5900", "yes_bid_dollars": "0.4100"}),
+    (0.7, 0.41, {**NO_60, "no_ask_dollars": "0.5900", "yes_bid_dollars": "0.4100"}),
 ])
 def test_one_point_equal_no_and_just_below_floor_never_pass(preview, mid, forecast, changes):
     assert preview(mid, forecast, book(**changes)) is None
@@ -110,3 +113,57 @@ def test_malformed_forecasts_never_make_a_quote(bad):
 
     with pytest.raises(ValueError):
         directional_quote(book(), ticker="MKT-1", side="YES", yes_forecast=bad, budget_dollars=10)
+
+
+def stop_book(side, bid, ask):
+    """A quote whose held side has this bid and ask, in cents."""
+    held, other = (bid, ask), (100 - ask, 100 - bid)
+    yes, no = (held, other) if side == "YES" else (other, held)
+    return book(yes_bid_dollars=f"{yes[0] / 100:.2f}", yes_ask_dollars=f"{yes[1] / 100:.2f}",
+                no_bid_dollars=f"{no[0] / 100:.2f}", no_ask_dollars=f"{no[1] / 100:.2f}")
+
+
+@pytest.mark.parametrize("side", ["YES", "NO"])
+@pytest.mark.parametrize("bid, ask, traded", [
+    (49, 50, True), (48, 50, True), (46, 50, False), (40, 50, False),
+    (20, 21, True), (19, 21, False), (0, 50, False),
+])
+def test_entry_requires_a_bid_above_the_first_tracking_stop(preview, side, bid, ask, traded):
+    from kalshi_toolbox.jobs.track import should_exit_position
+
+    mid, forecast = (ask / 100, ask / 100 + 0.25) if side == "YES" else (1 - ask / 100, 0.75 - ask / 100)
+    result = preview(mid, forecast, stop_book(side, bid, ask))
+    assert (result is not None) is traded
+    if traded:
+        prices = (bid / 100, None) if side == "YES" else (None, bid / 100)
+        assert run(should_exit_position(result[0], *prices, "active"))[0] is False
+
+
+def test_no_entry_uses_the_tighter_stop_that_tracking_recomputes(db):
+    """Volatility 0.5 stores a NO stop of 45c. Tracking ignores it and uses 46c."""
+    opp = make_opp(0.50, 0.25)
+    opp.volatility = 0.5
+    opp.confidence = 0.7
+    client = FakeKalshi(stop_book("NO", 46, 50))
+    with Captured() as capture:
+        run(_evaluate_immediate_trade(opp, db, client, 1000))
+    capture.execute.assert_not_awaited()
+
+
+@pytest.mark.parametrize("side", ["YES", "NO"])
+def test_subpenny_bid_within_one_cent_of_the_stop_is_not_an_entry(side):
+    """A 2.1c bid under a 3c entry is a 30% loss, past the 15% stop order job."""
+    from kalshi_toolbox.strategies.portfolio.immediate import clears_exit_stop
+    from kalshi_toolbox.utils.database import Position
+    from datetime import datetime
+
+    leg, other = ("yes", "no") if side == "YES" else ("no", "yes")
+    reply = {"market": {"ticker": "MKT-1", "status": "active",
+                        f"{leg}_bid_dollars": "0.0210", f"{other}_bid_dollars": "0.9700"}}
+    position = Position(market_id="MKT-1", side=side, entry_price=0.03, quantity=1,
+                        timestamp=datetime.now(), stop_loss_price=0.02)
+    assert run(clears_exit_stop(position, reply)) is False
+    reply["market"][f"{leg}_bid_dollars"] = "0.0300"
+    assert run(clears_exit_stop(position, reply)) is True
+    del reply["market"][f"{leg}_bid_dollars"]
+    assert run(clears_exit_stop(position, reply)) is False

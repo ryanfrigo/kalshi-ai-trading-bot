@@ -108,6 +108,10 @@ class StopLossCalculator:
         stop_loss_price = entry_price * (1 - adjusted_stop_loss_pct)
         take_profit_price = entry_price * (1 + take_profit_pct)
             
+        # Round the stop down: the nearest cent can equal a low entry price.
+        # The epsilon keeps an exact cent such as 0.80 * 0.95 from losing a cent.
+        stop_loss_price = math.floor(stop_loss_price * 100 + 1e-6) / 100
+
         # Ensure prices are within valid bounds (1¢ to 99¢)
         stop_loss_price = max(0.01, min(0.99, stop_loss_price))
         take_profit_price = max(0.01, min(0.99, take_profit_price))
@@ -118,7 +122,7 @@ class StopLossCalculator:
         max_hold_hours = max(6, max_hold_hours)  # Minimum 6 hours
         
         return {
-            'stop_loss_price': round(stop_loss_price, 2),
+            'stop_loss_price': stop_loss_price,
             'take_profit_price': round(take_profit_price, 2),
             'max_hold_hours': int(max_hold_hours),
             'stop_loss_pct': round(adjusted_stop_loss_pct * 100, 1),
