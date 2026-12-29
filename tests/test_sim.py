@@ -104,6 +104,11 @@ async def test_orderbook_round_trips_through_best_book():
     assert (book["yes_bid"], book["yes_ask"], book["no_bid"], book["no_ask"]) == (0.38, 0.40, 0.60, 0.62)
 
 
+def test_best_book_keeps_sub_cent_asks():
+    book = best_book({"orderbook_fp": {"yes_dollars": [["0.9500", "5"]], "no_dollars": [["0.0460", "5"]]}})
+    assert (book["yes_ask"], book["no_ask"]) == (0.954, 0.05)
+
+
 @pytest.mark.parametrize("side,yes_value,payout_cents", [
     ("yes", 1.0, 1000), ("yes", 0.0, 0), ("no", 0.0, 1000), ("no", 1.0, 0), ("yes", 0.25, 250),
 ])

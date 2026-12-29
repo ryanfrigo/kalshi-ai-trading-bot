@@ -98,6 +98,13 @@ def test_no_ask_comes_from_the_best_yes_bid_in_any_order(tmp_path, capsys):
     assert FakeKalshi.closed == 1
 
 
+def test_a_sub_cent_bid_does_not_round_the_ask_down(tmp_path, capsys):
+    # YES bid 0.0460: the NO ask is 0.954. Rounded to 0.95 the edge would reach the 5 point gate.
+    FakeKalshi.book = {"orderbook_fp": {"yes_dollars": [["0.0460", "5"]]}}
+    research = _research_file(tmp_path, {**RESEARCH, "true_yes_pct": 0.0}, {**SKEPTIC, "adjusted_true_yes_pct": 0.0})
+    assert _verdict(capsys, research_file=research)["edge_pts"] == 4
+
+
 @pytest.mark.parametrize("book", [
     {}, {"orderbook_fp": None}, {"orderbook_fp": {}}, {"orderbook_fp": {"yes_dollars": None}},
     {"orderbook_fp": {"yes_dollars": []}}, {"orderbook_fp": {"no_dollars": [["0.90", "5"]]}},
