@@ -346,6 +346,12 @@ async def close(
 def main() -> None:
     """Run the MCP server over stdio (the transport MCP clients launch)."""
     mcp.run()
+    import sys
+
+    import structlog
+
+    # stdout carries the protocol; structlog prints there unless told otherwise.
+    structlog.configure(logger_factory=structlog.PrintLoggerFactory(file=sys.stderr))
 
 
 if __name__ == "__main__":
