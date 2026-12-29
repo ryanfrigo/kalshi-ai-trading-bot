@@ -12,6 +12,7 @@ import pytest
 
 from tests.entry_fakes import enable_fixture_mode
 
+from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.strategies.portfolio.immediate import (
     _calculate_simple_kelly,
     _coerce_volume,
@@ -661,7 +662,8 @@ def test_market_making_stops_at_no_opportunities(db):
     assert s.market_maker.execute_market_making_strategy.call_count == 0
 
 
-def test_market_making_takes_one_opportunity_per_hundred_dollars(db):
+def test_market_making_takes_one_opportunity_per_hundred_dollars(db, monkeypatch):
+    monkeypatch.setattr(settings.trading, "enable_market_making", True)
     s = make_system(db, FakeKalshi(None))
     s.market_making_capital = 250.0
     execute = AsyncMock(return_value={"orders_placed": 4, "expected_profit": 2.0})

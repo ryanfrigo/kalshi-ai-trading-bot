@@ -31,7 +31,7 @@ from kalshi_toolbox.strategies.portfolio_optimization import (
 class TradingSystemConfig:
     """Configuration for the unified trading system."""
     # Capital allocation across strategies
-    market_making_allocation: float = 0.30  # 30% for market making
+    market_making_allocation: float = 0.0  # Market making is disabled
     directional_trading_allocation: float = 0.70  # 70% for directional positions (LLM-driven)
     arbitrage_allocation: float = 0.00      # 0% for arbitrage opportunities
     
@@ -103,8 +103,10 @@ class UnifiedAdvancedTradingSystem:
     """
     Runs the example strategies together under one capital budget.
     
-    Default allocation as passed by `jobs/trade.py`: 40% market making,
-    50% directional, 10% reserved for arbitrage (not implemented).
+    Default allocation as passed by `jobs/trade.py`: 50% directional,
+    10% reserved for arbitrage (not implemented), 40% unassigned.
+    Market making is disabled: its allocation is 0 and
+    `settings.trading.enable_market_making` is False.
 
     Features:
     - No time restrictions (trade any deadline)
@@ -241,7 +243,7 @@ class UnifiedAdvancedTradingSystem:
         Execute market making strategy for spread profits.
         """
         try:
-            if not budget_cents(self.market_making_capital):
+            if settings.trading.enable_market_making is not True or not budget_cents(self.market_making_capital):
                 return {"orders_placed": 0, "expected_profit": 0.0}
             self.logger.info(f"Evaluating {len(markets)} markets for quotes")
             
@@ -651,7 +653,7 @@ async def run_unified_trading_system(
     """
     Main entry point for the unified advanced trading system.
     
-    Runs market making and directional trading under one capital budget.
+    Runs directional trading, and market making if it is enabled, under one capital budget.
     """
     logger = get_trading_logger("unified_trading_main")
     

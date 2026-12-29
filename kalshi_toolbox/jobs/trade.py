@@ -5,6 +5,7 @@ from typing import Optional
 
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
 from kalshi_toolbox.clients.xai_client import XAIClient
+from kalshi_toolbox.config import settings as settings_module
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.config.trading_mode import entry_mode, trading_scope
 from kalshi_toolbox.strategies.unified_trading_system import (
@@ -19,19 +20,19 @@ from kalshi_toolbox.utils.logging_setup import get_trading_logger
 def _config() -> TradingSystemConfig:
     return TradingSystemConfig(
         # Capital allocation (can be adjusted based on market conditions)
-        market_making_allocation=getattr(settings.trading, 'market_making_allocation', 0.40),
-        directional_trading_allocation=getattr(settings.trading, 'directional_allocation', 0.50),
-        arbitrage_allocation=getattr(settings.trading, 'arbitrage_allocation', 0.10),
+        market_making_allocation=settings.trading.market_making_allocation,
+        directional_trading_allocation=settings.trading.directional_allocation,
+        arbitrage_allocation=settings.trading.arbitrage_allocation,
 
         # Risk management
-        max_portfolio_volatility=getattr(settings.trading, 'max_volatility', 0.20),
-        max_correlation_exposure=getattr(settings.trading, 'max_correlation', 0.70),
+        max_portfolio_volatility=settings.trading.max_volatility,
+        max_correlation_exposure=settings.trading.max_correlation,
         max_single_position=getattr(settings.trading, 'max_single_position', 0.15),
 
         # Performance targets
         target_sharpe_ratio=getattr(settings.trading, 'target_sharpe', 2.0),
         target_annual_return=getattr(settings.trading, 'target_return', 0.30),
-        max_drawdown_limit=getattr(settings.trading, 'max_drawdown', 0.15),
+        max_drawdown_limit=settings_module.max_drawdown,
 
         # Rebalancing
         rebalance_frequency_hours=getattr(settings.trading, 'rebalance_hours', 6),

@@ -31,7 +31,7 @@ from kalshi_toolbox.strategies.portfolio.immediate import (
     create_market_opportunities_from_markets,
 )
 from kalshi_toolbox.strategies.portfolio.models import MarketOpportunity, PortfolioAllocation
-from kalshi_toolbox.strategies.unified_trading_system import UnifiedAdvancedTradingSystem
+from kalshi_toolbox.strategies.unified_trading_system import TradingSystemConfig, UnifiedAdvancedTradingSystem
 from kalshi_toolbox.utils.database import DatabaseManager, Position
 
 
@@ -788,7 +788,8 @@ def test_unreadable_balance_does_not_invent_capital(db):
 
 def test_initialize_splits_capital_by_config(db):
     kalshi = FakeKalshi(legacy_market(40, 60), balance_cents=8000, portfolio_cents=2000)
-    s = UnifiedAdvancedTradingSystem(db, kalshi, MagicMock())
+    config = TradingSystemConfig(market_making_allocation=0.3, directional_trading_allocation=0.7)
+    s = UnifiedAdvancedTradingSystem(db, kalshi, MagicMock(), config)
     run(s.async_initialize())
     assert s.total_capital == pytest.approx(100.0)
     assert s.directional_capital == pytest.approx(56.0)
@@ -938,7 +939,8 @@ def test_mm_results_do_not_count_refused_orders():
     assert res["orders_placed"] == 0
 
 
-def test_mm_unified_orders_fit_market_making_allotment(db):
+def test_mm_unified_orders_fit_market_making_allotment(db, monkeypatch):
+    monkeypatch.setattr(settings.trading, "enable_market_making", True)
     s = make_system(db, FakeKalshi(None))
     s.market_making_capital = 120.0
     s.market_maker = _mm()
@@ -949,7 +951,8 @@ def test_mm_unified_orders_fit_market_making_allotment(db):
     assert res["total_exposure"] == 0
 
 
-def test_mm_unified_small_account_places_nothing(db):
+def test_mm_unified_small_account_places_nothing(db, monkeypatch):
+    monkeypatch.setattr(settings.trading, "enable_market_making", True)
     s = make_system(db, FakeKalshi(None))
     s.market_making_capital = 30.0  # int(30/100) == 0 opportunities allowed
     s.market_maker = _mm()

@@ -102,6 +102,10 @@ class MarketMakingOpportunity:
 class AdvancedMarketMaker:
     """
     Advanced market making strategy that provides liquidity while capturing edge.
+
+    Disabled by default: its allocation is 0 and enable_market_making is False.
+    It also skips every market, because it reads prices from the wrong level of
+    the get_market reply.
     
     This implements cutting-edge market making techniques:
     - Dynamic spread calculation based on volatility and edge
