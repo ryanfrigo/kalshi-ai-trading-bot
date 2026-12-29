@@ -124,7 +124,7 @@ async def test_settlement_pays_the_held_side(side, yes_value, payout_cents):
     assert ex.cash_cents == cash_after_buy + payout_cents
     assert ex.positions == {}
     assert trade["pnl"] == pytest.approx((payout_cents - 100_000 + cash_after_buy) / 100)
-    assert trade["won"] is (payout_cents >= 500)
+    assert trade["won"] is {1000: True, 0: False}.get(payout_cents)  # a fractional payout is neither
 
 
 async def test_sell_closes_at_the_bid_and_charges_a_second_fee():
@@ -167,6 +167,19 @@ async def test_replay_accounts_for_one_winning_trade_to_the_cent(tmp_path):
     assert s["brier_model"] == pytest.approx(0.16) and s["brier_book"] == pytest.approx(0.36)
     assert s["enough_to_judge"] is False
     assert "too few to judge" in format_report(s)
+
+
+async def test_a_fractional_payout_is_not_a_win_and_is_not_scored(tmp_path):
+    days = [(T0 + timedelta(days=d), [row("M-1", day=d), row("M-2", day=d)] if d < 5 else []) for d in range(7)]
+    outcomes = {"M-1": outcome(1.0), "M-2": outcome(0.5)}
+    s = summarize(await replay(days, buy_yes, outcomes, workdir=str(tmp_path / "a")))
+    assert (s["settled"], s["win_rate"]) == (2, 1.0)
+    assert s["closed_pnl"] == pytest.approx(5.83 + 0.83)
+    assert sum(c["wins"] for c in s["by_category"].values()) == 1
+    assert s["brier_model"] == pytest.approx(0.16) and s["brier_book"] == pytest.approx(0.36)
+    only = summarize(await replay(days, buy_yes, {"M-2": outcome(0.5)}, workdir=str(tmp_path / "b")))
+    assert only["win_rate"] is None and "brier_model" not in only
+    assert "win rate n/a" in format_report(only)
 
 
 async def test_replay_writes_its_state_under_the_workdir_only(tmp_path, monkeypatch):

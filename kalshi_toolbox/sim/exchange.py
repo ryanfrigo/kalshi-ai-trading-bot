@@ -96,7 +96,8 @@ class SimExchange:
             payout = int(round(pos["count"] * per_contract * 100))
             self.cash_cents += payout
             trade = self._closed_trade(ticker, pos, payout, "settled", outcome["settled_ts"])
-            trade["won"] = per_contract >= 0.5
+            # A fractional payout is neither a win nor a loss.
+            trade["won"] = per_contract == 1.0 if per_contract in (0.0, 1.0) else None
             done.append(trade)
         return done
 

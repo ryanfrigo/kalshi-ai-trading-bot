@@ -192,7 +192,10 @@ def max_drawdown_pct(curve: List[Tuple[str, float]]) -> float:
 
 
 def summarize(result: ReplayResult) -> Dict[str, Any]:
-    """Plain numbers from a replay. Settled figures cover settled trades only."""
+    """Plain numbers from a replay. Settled figures cover settled trades only.
+
+    A fractional payout counts in the P&L but not in the win rate or Brier scores.
+    """
     settled = [t for t in result.trades if t["how"] == "settled"]
     pnl = sum(t["pnl"] for t in result.trades)
     out: Dict[str, Any] = {
@@ -212,8 +215,9 @@ def summarize(result: ReplayResult) -> Dict[str, Any]:
     }
     if settled:
         wins = sum(1 for t in settled if t["won"])
-        scored = [t for t in settled if t.get("est_prob") is not None]
-        out["win_rate"] = round(wins / len(settled), 3)
+        binary = [t for t in settled if t["won"] is not None]
+        scored = [t for t in binary if t.get("est_prob") is not None]
+        out["win_rate"] = round(wins / len(binary), 3) if binary else None
         out["avg_price"] = round(sum(t["price"] for t in settled) / len(settled), 3)
         if scored:
             won = [1.0 if t["won"] else 0.0 for t in scored]
@@ -244,7 +248,8 @@ def format_report(summary: Dict[str, Any], title: str = "Replay report") -> str:
         lines.append(f"open positions cost ${s['open_cost']:,.2f}; they are marked at the last bid "
                      "and are not in the closed P&L")
     if s["settled"]:
-        lines.append(f"win rate {s['win_rate']:.1%} at an average entry price of {s['avg_price']:.2f}")
+        win_rate = f"{s['win_rate']:.1%}" if s["win_rate"] is not None else "n/a"
+        lines.append(f"win rate {win_rate} at an average entry price of {s['avg_price']:.2f}")
         if "brier_model" in s:
             better = "beats" if s["brier_model"] < s["brier_book"] else "does not beat"
             lines.append(f"Brier score: your est_prob {s['brier_model']:.4f} vs the entry price "
