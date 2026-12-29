@@ -547,6 +547,70 @@ async def test_unexpected_exception_in_loop_triggers_reconnect(ws, transport, de
     assert len(transport.calls) == 2
 
 
+async def test_reconnect_moves_on_when_the_new_socket_drops_during_resubscribe(ws, transport, delays):
+    first = await _connected(ws, transport, FakeWS())
+    await ws.subscribe(["A"], [CHANNEL_TICKER])
+    dead, healthy = FakeWS(), FakeWS([json.dumps({"type": "ticker"})])
+    states = []
+
+    async def drop(data):
+        if len(delays) > 5:
+            await ws.close()  # stop the endless retry so a regression fails instead of hanging
+        raise _closed()
+
+    async def dead_close():
+        dead.closed = True
+        states.append(ws.state)
+        raise OSError("already dead")
+
+    dead.send, dead.close = drop, dead_close
+    transport.sockets.extend([dead, healthy])
+
+    async def cb(m):
+        await ws.close()
+
+    ws.on_ticker(cb)
+    first.inbox.put_nowait(_closed())
+    await asyncio.wait_for(ws.run(), 5)
+    assert len(transport.calls) == 3
+    assert delays == [1.0]
+    assert healthy.sent[0]["params"]["market_tickers"] == ["A"]
+    assert dead.closed and states == [ConnectionState.RECONNECTING]
+
+
+async def test_close_during_failed_resubscribe_is_not_overwritten(ws, transport, delays):
+    first = await _connected(ws, transport, FakeWS())
+    await ws.subscribe(["A"], [CHANNEL_TICKER])
+    second = FakeWS()
+
+    async def close_then_drop(data):
+        await ws.close()
+        raise _closed()
+
+    second.send = close_then_drop
+    transport.sockets.append(second)
+    first.inbox.put_nowait(_closed())
+    await asyncio.wait_for(ws.run(), 5)
+    assert ws.state is ConnectionState.DISCONNECTED
+    assert len(transport.calls) == 2
+
+
+async def test_close_during_reconnect_handshake_closes_the_new_socket(ws, transport, delays, monkeypatch):
+    first = await _connected(ws, transport, FakeWS())
+    await ws.subscribe(["A"], [CHANNEL_TICKER])
+    late = FakeWS()
+
+    async def slow_connect(url, **kw):
+        await ws.close()  # the caller closes while the handshake is in flight
+        return late
+
+    monkeypatch.setattr(kalshi_ws.websockets, "connect", slow_connect)
+    first.inbox.put_nowait(_closed())
+    await asyncio.wait_for(ws.run(), 5)
+    assert late.closed and late.sent == []
+    assert ws.state is ConnectionState.DISCONNECTED
+
+
 # ------------------------------------------------- sequence gaps / resubscribe
 
 

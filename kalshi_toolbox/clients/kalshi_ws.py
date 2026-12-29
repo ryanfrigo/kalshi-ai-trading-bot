@@ -273,6 +273,10 @@ class KalshiWebSocket(TradingLoggerMixin):
             self.logger.info("Attempting reconnect", backoff_s=backoff)
             try:
                 await self.connect()
+                if not self._should_run:
+                    # close() ran during the handshake and only saw the old socket.
+                    await self.close()
+                    return
 
                 # New connection => new sids and fresh snapshots.
                 self._last_seq.clear()
@@ -296,6 +300,15 @@ class KalshiWebSocket(TradingLoggerMixin):
                     error=str(exc),
                     next_backoff_s=min(backoff * _BACKOFF_MULTIPLIER, _MAX_BACKOFF_S),
                 )
+                # The new socket can drop during resubscribe. Leave CONNECTED, or
+                # the next connect() returns early and keeps the dead socket.
+                if self._should_run:
+                    self._state = ConnectionState.RECONNECTING
+                if self._ws:
+                    try:
+                        await self._ws.close()
+                    except Exception as close_exc:
+                        self.logger.debug("Error closing abandoned WebSocket", error=str(close_exc))
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * _BACKOFF_MULTIPLIER, _MAX_BACKOFF_S)
 
