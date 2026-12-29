@@ -208,6 +208,25 @@ def reconcile_outcomes(
     return updated_rows(journal_records, out), newly
 
 
+def settled_view(
+    journal_records: List[Dict[str, Any]],
+    settlements: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """The records to measure: every outcome recomputed from its settlement.
+
+    Older releases stored the P&L of the whole position on each of its orders,
+    and won=False on void markets. The stored rows stay as they are, because the
+    saved policy keeps their fingerprints. A row without a matching settlement
+    keeps its stored outcome. Do not write the result to the journal. PURE.
+    """
+    index = _index_settlements(settlements)
+    return reconcile_outcomes([
+        dict(r, outcome=None)
+        if r.get("outcome") and index.get(r.get("ticker"), {}).get("result") is not None else r
+        for r in journal_records
+    ], settlements)[0]
+
+
 def distinct_markets(records: List[Dict[str, Any]]) -> int:
     """Sample size for the honesty gates: several orders on one market settle on
     one event, so they are one observation."""

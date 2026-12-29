@@ -100,7 +100,7 @@ async def learnings(dry: StrictBool = True) -> Dict[str, Any]:
     from kalshi_toolbox.agent.settle import fetch_settlements, settlement_pnl
     from kalshi_toolbox.agent.journal import load_journal, write_journal, DEFAULT_JOURNAL_PATH
     from kalshi_toolbox.agent.learnings import (
-        reconcile_outcomes, calibration_table, edge_breakdown,
+        reconcile_outcomes, settled_view, calibration_table, edge_breakdown,
         flag_rules, append_learnings, load_learnings, DEFAULT_LEARNINGS_PATH,
     )
 
@@ -113,6 +113,7 @@ async def learnings(dry: StrictBool = True) -> Dict[str, Any]:
     reconciled, newly = reconcile_outcomes(journal, settlements)
     if not dry and newly:
         write_journal(reconciled, DEFAULT_JOURNAL_PATH)
+    reconciled = settled_view(reconciled, settlements)
 
     calibration = calibration_table(reconciled)
     edges = edge_breakdown(reconciled)
@@ -145,15 +146,14 @@ async def edge() -> Dict[str, Any]:
 
     from kalshi_toolbox.agent.settle import fetch_settlements, settlement_pnl
     from kalshi_toolbox.agent.journal import load_journal
-    from kalshi_toolbox.agent.learnings import reconcile_outcomes
+    from kalshi_toolbox.agent.learnings import settled_view
     from kalshi_toolbox.agent.edge import edge_report
 
     today = _date.today().isoformat()
     raw = await _with_client(lambda c: fetch_settlements(c))
     settlements = [s for s in (settlement_pnl(r) for r in raw) if s]
     journal = load_journal()
-    reconciled, _ = reconcile_outcomes(journal, settlements)  # in-memory only
-    return edge_report(reconciled, today)
+    return edge_report(settled_view(journal, settlements), today)  # in-memory only
 
 
 @mcp.tool(annotations=_READ_ONLY)
