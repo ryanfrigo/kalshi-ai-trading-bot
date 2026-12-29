@@ -198,6 +198,22 @@ def test_every_measure_reads_older_outcomes_from_the_settlement(edge, monkeypatc
     assert load_journal() == stored
 
 
+def test_an_order_resolved_after_its_market_settled_adds_no_second_loss(improve):
+    raws = [dict(_raw("KXL-0"), no_count_fp="20", no_total_cost_dollars="18"), *LOSSES[1:]]
+    late = _buy("KXL-0", order_id=None, status="pending")
+    write_journal([*JOURNAL, late])
+    improve(FakeKalshi(raws))
+    assert [b["pnl"] for b in load_policy()["blocks"]] == [-54.0]  # the whole position, before `fills` runs
+    rows = load_journal()
+    del rows[-1]["status"]
+    write_journal(rows)
+    out, _ = improve(FakeKalshi(raws), as_json=True)
+    assert (out["gate_kept"], out["reconciled"]) == (False, 1)
+    assert [(b["n"], b["pnl"]) for b in load_policy()["blocks"]] == [(6, -54.0)]
+    stored = [r["outcome"] for r in load_journal()]
+    assert sum(o["pnl"] for o in stored) == -54.0 and not any(o["won"] for o in stored)
+
+
 # ---------------------------------------------------------------- improve: normal run
 
 def test_improve_writes_settlements_journal_and_gate_and_closes_client(improve):

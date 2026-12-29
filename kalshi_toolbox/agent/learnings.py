@@ -168,6 +168,9 @@ def reconcile_outcomes(
     """
     index = _index_settlements(settlements)
     bought = _bought_counts(journal_records)
+    # An order resolved after its market settled: the stored outcomes on the same
+    # ticker and side already hold the P&L of the whole position.
+    booked = {(r.get("ticker"), r.get("side")) for r in journal_records if r.get("outcome")}
     out: List[Dict[str, Any]] = []
     newly = 0
     for rec in journal_records:
@@ -196,8 +199,10 @@ def reconcile_outcomes(
         if not settlement:
             out.append(rec)  # no matching settlement yet
             continue
-        total = bought[(rec.get("ticker"), rec.get("side"))]
-        outcome = _outcome_for_record(rec, settlement, _filled_count(rec) / total if total else 1.0)
+        key = (rec.get("ticker"), rec.get("side"))
+        total = bought[key]
+        share = 0.0 if key in booked else _filled_count(rec) / total if total else 1.0
+        outcome = _outcome_for_record(rec, settlement, share)
         if outcome is None:
             out.append(rec)
             continue
