@@ -27,7 +27,7 @@ Before you update from 3.4.2, read [Find existing records before upgrading](docs
 - The safe compounder sizes from cash plus positions, so an all-cash account can trade. One run never plans more than the cash available after estimated fees.
 - The directional bot skips an entry when the bid is missing or less than 1 cent above the stop-loss. This rules out most entries below about 15 to 20 cents.
 - `edge` shows P&L per contract after fees. It says BEATING THE BOOK only when the record is profitable after fees and has less than a 5% chance of being luck at break-even prices.
-- Several orders on one market share its P&L and count as one market toward the sample minimums. Sell orders get no win or loss. Outcomes already saved in a journal are not recomputed.
+- Several orders on one market share its P&L and count as one market toward the sample minimums. Sell orders get no win or loss. Saved journal rows stay as they are, and the reports recompute them when the settlement is available.
 - `cryptography` 50 or newer and `python-dotenv` 1.2.2 or newer are required. The old pins had published advisories.
 
 ### Fixed
@@ -35,15 +35,15 @@ Before you update from 3.4.2, read [Find existing records before upgrading](docs
 - Position, order and balance reads stop on an incomplete or malformed page. Fractional holdings are counted.
 - Processes that share a working folder share the OpenRouter client's daily budget, and it refuses new calls while an earlier charge is unconfirmed.
 - An order that the risk checks or Kalshi definitely refuse no longer blocks later entries, exits or guarded orders. Timeouts and unclear replies stay on hold.
-- The position cap applies to a sell that would open a short.
+- The position cap applies to a sell that would open a short, after contracts in resting sells are taken off the holding.
 - `close-all` gives the reason when a sell was not sent.
 - Closed markets no longer fill the bot's shortlist, and the bot no longer buys back a market after it closed a position there.
 - The safe compounder no longer counts a rise in the YES bid since the last trade as edge. With the default 3 cent minimum it finds no trades in markets that close more than 72 hours away.
-- The bot resumes the day after it reaches the daily AI limit.
-- The WebSocket client reconnects when a connection stops answering pings or drops during resubscribe, and an `ok` reply no longer causes a false order book gap.
+- The bot resumes the day after it reaches the daily AI limit, and it tries again next cycle when another process holds the AI ledger.
+- The WebSocket client reconnects when a connection stops answering pings or drops during resubscribe, and replies from Kalshi no longer cause a false order book gap. Snapshot requests name their markets, as Kalshi requires.
 - Trades journaled without a category count under their Kalshi series in the Edge Policy. Run `improve` to rebuild a saved policy.
 - Void and scalar settlements no longer count as losses in win rates, calibration or forecast scores. Calibration covers estimates below 50%.
-- Settlement commands read the full account history and stop on an incomplete download.
+- Settlement commands read the full account history and stop on an incomplete download. An order resolved after its market settled no longer adds the P&L twice.
 - `best_book` and `verify` keep sub-cent prices.
 - News sentiment uses a listed model and working feeds in place of a retired model ID and two dead Reuters feeds. The cost that OpenRouter reports is booked even when the reply is empty. Three retired IDs in the model fallback list are replaced too.
 - `setup` and the commands after it use the same `.env` and database after an install outside a checkout, and `setup` removes duplicate key lines from `.env`.
