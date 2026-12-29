@@ -59,8 +59,9 @@ def _now() -> float:
     return time.monotonic()
 
 
-# Keepalive interval
+# Keepalive: ping this often, and drop the connection if no pong arrives in time
 _PING_INTERVAL_S = 10.0
+_PING_TIMEOUT_S = 10.0
 
 
 class ConnectionState(str, Enum):
@@ -103,7 +104,8 @@ class KalshiWebSocket(TradingLoggerMixin):
         * Subscribe / unsubscribe to orderbook_delta, ticker, trade, fill channels.
         * Per-channel callback registration (``on_ticker``, ``on_orderbook``, etc.).
         * Automatic reconnection with exponential backoff.
-        * Periodic ping/pong keepalive (every 10 s).
+        * Ping/pong keepalive (every 10 s); no pong within 10 s fails the
+          connection, and ``run()`` reconnects.
         * Graceful shutdown via ``close()``.
         * Publishes events to the global :class:`EventBus` for system-wide consumption.
 
@@ -251,8 +253,11 @@ class KalshiWebSocket(TradingLoggerMixin):
             self._ws = await websockets.connect(
                 ws_url,
                 additional_headers=headers,
-                ping_interval=None,   # we handle pings ourselves
-                ping_timeout=None,
+                ping_interval=_PING_INTERVAL_S,
+                ping_timeout=_PING_TIMEOUT_S,
+                # A full receive queue stops the library reading, so slow
+                # callbacks would hide the pong and drop a healthy connection.
+                max_queue=None,
                 close_timeout=5,
             )
             self._state = ConnectionState.CONNECTED
@@ -271,6 +276,10 @@ class KalshiWebSocket(TradingLoggerMixin):
             self.logger.info("Attempting reconnect", backoff_s=backoff)
             try:
                 await self.connect()
+                if not self._should_run:
+                    # close() ran during the handshake and only saw the old socket.
+                    await self.close()
+                    return
 
                 # New connection => new sids and fresh snapshots.
                 self._last_seq.clear()
@@ -294,6 +303,15 @@ class KalshiWebSocket(TradingLoggerMixin):
                     error=str(exc),
                     next_backoff_s=min(backoff * _BACKOFF_MULTIPLIER, _MAX_BACKOFF_S),
                 )
+                # The new socket can drop during resubscribe. Leave CONNECTED, or
+                # the next connect() returns early and keeps the dead socket.
+                if self._should_run:
+                    self._state = ConnectionState.RECONNECTING
+                if self._ws:
+                    try:
+                        await self._ws.close()
+                    except Exception as close_exc:
+                        self.logger.debug("Error closing abandoned WebSocket", error=str(close_exc))
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * _BACKOFF_MULTIPLIER, _MAX_BACKOFF_S)
 
@@ -451,8 +469,7 @@ class KalshiWebSocket(TradingLoggerMixin):
         snapshot ("Always replace your local book with a received snapshot
         before applying subsequent deltas"). A repeated ``subscribe`` alone does
         not resync, so we request ``update_subscription`` / ``get_snapshot``
-        (https://docs.kalshi.com/websockets/websocket-connection, which lists
-        the action but gives no example; the payload below follows its schema).
+        with the sid's market tickers (https://docs.kalshi.com/asyncapi.yaml).
 
         Duplicate or older seq -> dropped. Gap -> the out-of-order message is
         dropped, a snapshot is requested, and deltas for that sid stay dropped
@@ -494,11 +511,16 @@ class KalshiWebSocket(TradingLoggerMixin):
 
     async def _request_snapshot(self, sid: int) -> None:
         """Ask the server to resend an orderbook_snapshot for every market on ``sid``."""
+        params: Dict[str, Any] = {"sid": sid, "action": "get_snapshot"}
+        # Without a market the exchange refuses the request with error code 14.
+        tickers = self._sid_info.get(sid, (None, set()))[1]
+        if tickers:
+            params["market_tickers"] = sorted(tickers)
         try:
             await self._ws.send(json.dumps({
                 "id": self._next_msg_id(),
                 "cmd": "update_subscription",
-                "params": {"sid": sid, "action": "get_snapshot"},
+                "params": params,
             }))
             self._awaiting_snapshot[sid].requested = True
         except Exception as exc:
@@ -567,6 +589,26 @@ class KalshiWebSocket(TradingLoggerMixin):
         # a repeated subscribe on a channel returns the same sid: union the tickers
         self._sid_info.setdefault(sid, (channel, set()))[1].update(tickers)
 
+    def _record_ok(self, msg: Dict[str, Any]) -> None:
+        """
+        Apply an 'ok' reply to update_subscription or to a repeated subscribe.
+
+        It takes a place in the sid's ``seq`` count, and ``msg.market_tickers`` is
+        the full ticker list after the update
+        (https://docs.kalshi.com/websockets/websocket-connection). A seq that is
+        not the next one is left alone, so the next delta still shows the gap.
+        """
+        sid, seq = msg.get("sid"), msg.get("seq")
+        if not isinstance(sid, int) or isinstance(sid, bool):
+            return
+        if isinstance(seq, int) and not isinstance(seq, bool) and sid not in self._awaiting_snapshot:
+            if seq == self._last_seq.get(sid, seq) + 1:
+                self._last_seq[sid] = seq
+        body = msg.get("msg")
+        tickers = body.get("market_tickers") if isinstance(body, dict) else None
+        if sid in self._sid_info and isinstance(tickers, list):
+            self._sid_info[sid] = (self._sid_info[sid][0], set(tickers))
+
     async def _on_unsubscribed(self, msg: Dict[str, Any]) -> None:
         sid = msg.get("sid")
         state = self._awaiting_snapshot.get(sid)
@@ -617,10 +659,27 @@ class KalshiWebSocket(TradingLoggerMixin):
         if msg_type == "unsubscribed":
             await self._on_unsubscribed(msg)
             return
+        if msg_type == "ok":
+            self._record_ok(msg)
+            return
+        if msg_type == "error":
+            body = msg.get("msg")
+            code = body.get("code") if isinstance(body, dict) else None
+            # A sequenced error takes a place in the count too. Code 25 means the
+            # exchange dropped messages, so leave that gap to force a resync.
+            if code != 25:
+                self._record_ok(msg)
+            self.logger.warning(
+                "Kalshi WebSocket error",
+                sid=msg.get("sid"),
+                code=code,
+                error=body.get("msg") if isinstance(body, dict) else body,
+            )
+            return
 
         channel = channel_map.get(msg_type)
         if channel is None:
-            # Subscription confirmations, errors, etc. -- log and skip
+            # Log and skip
             self.logger.debug("Unhandled message type", msg_type=msg_type)
             return
 
@@ -669,9 +728,6 @@ class KalshiWebSocket(TradingLoggerMixin):
         self._should_run = True
         self.logger.info("WebSocket event loop started")
 
-        # Start the keepalive ping task
-        ping_task = asyncio.create_task(self._keepalive_loop())
-
         try:
             while self._should_run:
                 try:
@@ -681,8 +737,8 @@ class KalshiWebSocket(TradingLoggerMixin):
                     raw = await asyncio.wait_for(self._ws.recv(), timeout=wait)
                     await self._dispatch(raw)
                 except asyncio.TimeoutError:
-                    # No message received within 30s -- normal, the ping keeps
-                    # the connection alive.
+                    # No message received within 30s -- normal. A dead connection
+                    # fails its keepalive ping and raises ConnectionClosed.
                     continue
                 except websockets.exceptions.ConnectionClosed as exc:
                     if not self._should_run:
@@ -705,25 +761,7 @@ class KalshiWebSocket(TradingLoggerMixin):
                     self._state = ConnectionState.DISCONNECTED
                     await self._reconnect()
         finally:
-            ping_task.cancel()
-            try:
-                await ping_task
-            except asyncio.CancelledError:
-                pass
             self.logger.info("WebSocket event loop stopped")
-
-    async def _keepalive_loop(self) -> None:
-        """Send periodic WebSocket pings to keep the connection alive."""
-        while self._should_run:
-            try:
-                await asyncio.sleep(_PING_INTERVAL_S)
-                if self._ws and self.is_connected:
-                    await self._ws.ping()
-                    self.logger.debug("Keepalive ping sent")
-            except asyncio.CancelledError:
-                break
-            except Exception as exc:
-                self.logger.warning("Keepalive ping failed", error=str(exc))
 
     # ------------------------------------------------------------------
     # Shutdown

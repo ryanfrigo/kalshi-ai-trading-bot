@@ -123,6 +123,15 @@ def test_update_env_round_trips_awkward_paths_through_dotenv(tmp_path, value):
     assert dotenv_values(env)["KALSHI_PRIVATE_KEY_PATH"] == value
 
 
+def test_update_env_drops_later_duplicates_of_a_replaced_name(tmp_path):
+    # dotenv uses the last line, so a leftover duplicate would keep the old key active.
+    env = tmp_path / ".env"
+    env.write_text("KALSHI_API_KEY=old\nX=1\n# KALSHI_API_KEY=note\nKALSHI_API_KEY=old2\n")
+    sw.update_env(env, {"KALSHI_API_KEY": KEY_ID})
+    assert sw.read_env(env)["KALSHI_API_KEY"] == KEY_ID
+    assert env.read_text() == f"KALSHI_API_KEY={KEY_ID}\nX=1\n# KALSHI_API_KEY=note\n"
+
+
 def test_update_env_refuses_a_value_with_a_line_break(tmp_path):
     with pytest.raises(sw.SetupError):
         sw.update_env(tmp_path / ".env", {"KALSHI_API_KEY": "a\nEVIL=1"})

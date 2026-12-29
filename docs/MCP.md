@@ -55,40 +55,37 @@ well-behaved MCP client can warn before invoking the mutating ones.
 
 ## Client config
 
-Add this to your MCP client's `mcpServers` config (e.g. Claude Desktop's
-`claude_desktop_config.json`, or a Claude Code `.mcp.json`). Point `cwd` at your clone so
-the server finds your `.env` / private key, and set `KALSHI_API_KEY` (and
-`KALSHI_PRIVATE_KEY_PATH` if your key file isn't the default `kalshi_private_key.pem`).
+Run `python cli.py setup` in your clone first. It writes the key ID and the absolute path
+of the key file to `.env`, and the server reads that file from any working directory. Then
+add this to your MCP client's `mcpServers` config (e.g. Claude Desktop's
+`claude_desktop_config.json`, or a Claude Code `.mcp.json`):
 
 ```json
 {
   "mcpServers": {
     "kalshi": {
       "command": "/path/to/kalshi-ai-trading-bot/.venv/bin/python",
-      "args": ["-m", "kalshi_toolbox.mcp_server"],
-      "cwd": "/path/to/kalshi-ai-trading-bot",
-      "env": {
-        "KALSHI_API_KEY": "your_kalshi_api_key_id",
-        "KALSHI_PRIVATE_KEY_PATH": "kalshi_private_key.pem"
-      }
+      "args": ["-m", "kalshi_toolbox.mcp_server"]
     }
   }
 }
 ```
 
-Once the console script is installed (`pip install -e '.[mcp]'`), you can instead use:
+Once the console script is installed (`pip install -e '.[mcp]'`), you can instead use the
+script. Give its full path, because a desktop app may not have the environment on its `PATH`:
 
 ```json
 {
   "mcpServers": {
     "kalshi": {
-      "command": "kalshi-mcp",
-      "cwd": "/path/to/kalshi-ai-trading-bot",
-      "env": { "KALSHI_API_KEY": "your_kalshi_api_key_id" }
+      "command": "/path/to/kalshi-ai-trading-bot/.venv/bin/kalshi-mcp"
     }
   }
 }
 ```
+
+An `env` block is optional. Its values win over `.env`, so give
+`KALSHI_PRIVATE_KEY_PATH` as an absolute path if you set it there.
 
 ## Safety reminders
 

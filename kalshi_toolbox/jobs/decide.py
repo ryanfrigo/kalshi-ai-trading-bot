@@ -10,7 +10,7 @@ on error.
 import asyncio
 import time
 import numpy as np
-from typing import Optional, Dict, Any
+from typing import Optional, Any
 from datetime import datetime
 
 from kalshi_toolbox.utils.database import DatabaseManager, Market, Position
@@ -546,67 +546,6 @@ async def make_decision_for_market(
             # that would swallow asyncio.CancelledError and block shutdown.
             pass
         return None
-
-
-def calculate_dynamic_exit_strategy(
-    confidence: float,
-    market_volatility: float,
-    time_to_expiry: float,
-    current_price: float,
-    edge_magnitude: float
-) -> Dict:
-    """
-    Calculate dynamic exit strategy based on market conditions.
-    
-    This implements sophisticated exit logic that adapts to:
-    - Market volatility (higher vol = tighter stops)
-    - Time to expiry (longer time = looser stops)
-    - Confidence level (higher confidence = wider stops)
-    - Edge magnitude (bigger edge = longer hold time)
-    """
-    try:
-        # Base parameters
-        base_stop_loss_distance = 0.15  # 15 cents default
-        base_take_profit_distance = 0.25  # 25 cents default
-        base_max_hold_hours = 72  # 3 days default
-        
-        # Adjust based on volatility
-        vol_multiplier = max(0.5, min(2.0, market_volatility / 0.1))  # Scale around 10% vol
-        stop_loss_distance = base_stop_loss_distance * vol_multiplier
-        take_profit_distance = base_take_profit_distance * vol_multiplier
-        
-        # Adjust based on confidence
-        confidence_factor = max(0.5, min(2.0, confidence / 0.75))  # Scale around 75% confidence
-        stop_loss_distance /= confidence_factor  # Higher confidence = tighter stops
-        take_profit_distance *= confidence_factor  # Higher confidence = wider targets
-        
-        # Adjust based on time to expiry
-        time_factor = max(0.3, min(3.0, time_to_expiry / 7))  # Scale around 7 days
-        max_hold_hours = min(base_max_hold_hours * time_factor, time_to_expiry * 24 * 0.8)  # Max 80% of time to expiry
-        
-        # Calculate actual prices
-        stop_loss_price = max(0.01, current_price - stop_loss_distance)
-        take_profit_price = min(0.99, current_price + take_profit_distance)
-        
-        # Confidence change threshold (exit if confidence drops significantly)
-        target_confidence_change = max(0.1, 0.3 - (edge_magnitude * 0.5))  # Bigger edge = more tolerance
-        
-        return {
-            'stop_loss_price': round(stop_loss_price, 2),
-            'take_profit_price': round(take_profit_price, 2),
-            'max_hold_hours': int(max_hold_hours),
-            'target_confidence_change': round(target_confidence_change, 2)
-        }
-        
-    except Exception as e:
-        logger.error(f"Error calculating exit strategy: {e}")
-        # Return conservative defaults
-        return {
-            'stop_loss_price': max(0.01, current_price - 0.10),
-            'take_profit_price': min(0.99, current_price + 0.20),
-            'max_hold_hours': 48,
-            'target_confidence_change': 0.2
-        }
 
 
 def estimate_market_volatility(market: Market) -> float:

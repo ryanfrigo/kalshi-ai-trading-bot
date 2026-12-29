@@ -15,6 +15,7 @@ The inputs mirror the real shapes emitted by ``learnings.edge_breakdown`` and
 """
 import json
 
+from kalshi_toolbox.agent.learnings import edge_breakdown
 from kalshi_toolbox.agent.policy import (
     derive_policy, apply_policy, diff_policy, build_settled_records, policy_is_well_formed,
 )
@@ -307,3 +308,42 @@ def test_diff_policy_reports_haircuts_that_moved_appeared_or_disappeared():
         {"band": "d", "was": None, "now": 0.2},
     ]
     assert d["added_blocks"] == [] and d["removed_blocks"] == []
+
+
+# ---------------------------------------------------------------------------
+# journaled trades and their settlements must reach the gate under the same label
+# ---------------------------------------------------------------------------
+
+def _cpi_losses(n=5):
+    return [{"ticker": f"KXCPI-26JUN-{i}", "held_side": "yes", "count": 10, "result": "no",
+             "won": False, "cost": 9.0, "revenue": 0.0, "fee": 0.0, "pnl": -9.0,
+             "settled_time": "2026-06-20T00:00:00Z"} for i in range(n)]
+
+
+def _cpi_journal(n=5, **extra):
+    return [{"ts": "2026-06-01T00:00:00Z", "ticker": f"KXCPI-26JUN-{i}", "side": "yes", "action": "buy",
+             "count": 10, "price": 0.9, "est_prob": None, "edge": None, "category": "",
+             "order_id": f"o{i}", "outcome": None, **extra} for i in range(n)]
+
+
+def _cpi_verdict(journal, settlements):
+    records = build_settled_records(journal, settlements)
+    policy = derive_policy(edge_breakdown(records), [], date=DATE)
+    return policy, apply_policy(policy, {"side": "yes", "category": "KXCPI"})["verdict"]
+
+
+def test_trades_journaled_without_a_category_block_their_series():
+    policy, verdict = _cpi_verdict(_cpi_journal(), _cpi_losses())
+    assert [(b["label"], b["pnl"]) for b in policy["blocks"]] == [("KXCPI", -45.0)]
+    assert verdict == "BLOCK"
+
+
+def test_a_voided_record_does_not_hide_the_settlement_on_its_ticker():
+    policy, verdict = _cpi_verdict(_cpi_journal(voided=True), _cpi_losses())
+    assert policy["meta"]["settled_n"] == 5 and verdict == "BLOCK"
+
+
+def test_a_voided_record_beside_a_filled_one_counts_the_settlement_once():
+    journal = _cpi_journal(voided=True) + _cpi_journal()
+    policy, _ = _cpi_verdict(journal, _cpi_losses())
+    assert policy["meta"]["settled_n"] == 5 and policy["blocks"][0]["pnl"] == -45.0

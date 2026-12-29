@@ -297,7 +297,7 @@ def test_a_governor_with_no_reasons_key_still_publishes_its_figures():
 
 def test_a_policy_with_no_blocks_says_so():
     md = _render(policy={"meta": {"settled_n": 3, "generated_date": "2026-07-02"}})
-    assert "_No blocks — no n≥5 group is net-negative._" in md
+    assert "_No blocks — no group with ≥5 markets is net-negative._" in md
     assert "| Blocked | n | P&L |" not in md
 
 
@@ -316,3 +316,10 @@ def test_a_later_high_after_rebase_is_the_larger_peak():
     md = _account_md(equity=15, governor=gov, rebase=rebase)
     assert "| Drawdown from all-time peak ($20.00) | 25.0% |" in md
     assert "all-time peak" not in _account_md(equity=15, governor=gov, rebase={**rebase, "prior_peak_cents": 0})
+
+
+def test_side_win_rates_leave_out_undecided_markets():
+    md = _render(settle_summary={"n": 3, "wins": 1, "win_rate": 1.0, "pnl": 1.0, "by_side": {
+        "no": {"n": 2, "wins": 1, "pnl": 1.0, "undecided": 1},
+        "yes": {"n": 1, "wins": 0, "pnl": 0.0, "undecided": 1}}})
+    assert "| NO | 2 | 100% |" in md and "| YES | 1 | n/a |" in md

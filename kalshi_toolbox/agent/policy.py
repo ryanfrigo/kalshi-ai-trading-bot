@@ -18,7 +18,7 @@ next decision.
 
 Design contract (identical to ``edge.py`` / ``learnings.py``): these functions
 are PURE — no ``datetime.now``, no file IO. ``date`` is injected. The honesty
-rule is absolute: a group with fewer than ``min_n`` settled trades earns **no
+rule is absolute: a group with fewer than ``min_n`` settled markets earns **no
 opinion** — the policy never asserts a constraint the sample can't support.
 
 IO (load/save ``data/runtime/edge_policy.json``) lives in the CLI layer.
@@ -29,9 +29,8 @@ import json
 import math
 from typing import Any, Dict, List, Optional
 
-from kalshi_toolbox.agent.journal import is_pending
 from kalshi_toolbox.agent.journal_store import unique_fields
-from kalshi_toolbox.agent.learnings import reconcile_outcomes
+from kalshi_toolbox.agent.learnings import settled_view
 from kalshi_toolbox.agent.policy_history import valid_history
 from kalshi_toolbox.agent.runtime import record_path
 from kalshi_toolbox.agent.settle import settlement_to_record
@@ -54,12 +53,12 @@ _OVERCONFIDENCE_GAP = 0.10
 def _losing_blocks(
     table: Dict[str, Dict[str, Any]], dimension: str, min_n: int,
 ) -> List[Dict[str, Any]]:
-    """Every group in ``table`` with n>=min_n and realized pnl<0."""
+    """Every group in ``table`` with >=min_n distinct markets and realized pnl<0."""
     out: List[Dict[str, Any]] = []
     for label, stats in table.items():
         n = stats.get("n", 0)
         pnl = float(stats.get("pnl", 0.0) or 0.0)
-        if n >= min_n and pnl < 0:
+        if stats.get("markets", n) >= min_n and pnl < 0:
             out.append({
                 "dimension": dimension,
                 "label": label,
@@ -113,7 +112,7 @@ def derive_policy(
         n = b.get("n", 0)
         predicted = b.get("predicted")
         actual = b.get("actual")
-        if n < min_n or predicted is None or actual is None:
+        if b.get("markets", n) < min_n or predicted is None or actual is None:
             continue
         gap = float(predicted) - float(actual)
         if gap >= _OVERCONFIDENCE_GAP:
@@ -317,14 +316,13 @@ def merge_settlement_records(
 ) -> List[Dict[str, Any]]:
     """Union an ALREADY-reconciled journal with settlement-derived records.
 
-    A ticker present in the reconciled journal is NOT re-added from settlements,
-    so nothing is double-counted. Callers that have already reconciled (e.g.
-    ``cli improve``, which reconciles once for the journal write-back) pass their
-    reconciled list here to avoid reconciling twice. PURE.
+    A ticker whose settlement already gave a journal record its outcome is NOT
+    re-added from settlements, so nothing is double-counted. ``cli improve``
+    passes the outcomes as stored to fingerprint them. PURE.
     """
-    # A pending record (order outcome unknown) holds no settled result, so it must
-    # not hide the authoritative settlement on its ticker.
-    journaled = {r.get("ticker") for r in reconciled if not is_pending(r)}
+    # A record without an outcome (pending, voided) holds no settled result, so it
+    # must not hide the authoritative settlement on its ticker.
+    journaled = {r.get("ticker") for r in reconciled if r.get("outcome")}
     extra: List[Dict[str, Any]] = []
     for s in settlements:
         rec = settlement_to_record(s)
@@ -346,8 +344,7 @@ def build_settled_records(
     side-warnings. Delegates to already-tested pure functions; ``settlements``
     must be in ``settlement_pnl`` (normalized) shape.
     """
-    reconciled, _ = reconcile_outcomes(journal_records, settlements)
-    return merge_settlement_records(reconciled, settlements)
+    return merge_settlement_records(settled_view(journal_records, settlements), settlements)
 
 
 # ---------------------------------------------------------------------------

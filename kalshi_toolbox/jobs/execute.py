@@ -12,7 +12,9 @@ from typing import Optional, Dict
 
 from kalshi_toolbox.utils.database import DatabaseManager, Position, TradeLog, owner_managed, entry_candidate
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
-from kalshi_toolbox.clients.kalshi_client import KalshiClient, KalshiAPIError, KalshiOrderOutcomeUnknown
+from kalshi_toolbox.clients.kalshi_client import (
+    KalshiClient, KalshiAPIError, KalshiOrderNotSent, KalshiOrderOutcomeUnknown,
+)
 from kalshi_toolbox.utils.market_evidence import exit_bids, market_for_ticker
 from kalshi_toolbox.utils.account_pages import (
     clean_response, complete_rows, hundredths, position_units, remaining_units,
@@ -24,6 +26,11 @@ from kalshi_toolbox.utils.entry_receipts import EntryReceipt, entry_ask
 from kalshi_toolbox.utils.order_receipts import sale_price, sale_quantities
 from kalshi_toolbox.utils.funding import cash_cents, estimate_entry_cents
 from kalshi_toolbox.config.trading_mode import entry_mode, stop_current_run, trading_scope
+
+
+def _definitely_refused(exc: KalshiAPIError) -> bool:
+    """True only if no order can exist: refused before the POST or by a definitive 4xx."""
+    return isinstance(exc, KalshiOrderNotSent) or exc.status_code in (400, 401, 403, 404, 422)
 
 
 async def _untouched_market(client: KalshiClient, ticker: str) -> bool:
@@ -118,6 +125,23 @@ async def execute_position(
     except asyncio.CancelledError:
         stop_current_run()
         raise
+    except KalshiAPIError as exc:
+        if _definitely_refused(exc):
+            try:
+                released = await db_manager.reject_entry(snapshot, request_id, cents)
+            except Exception:
+                released = False
+            # Later candidates may continue only if the refusal concerns this order alone.
+            if released is not True or not (
+                exc.status_code in (400, 404, 422) or str(exc).startswith("POSITION_CAP")
+            ):
+                stop_current_run()
+            if released is True:
+                logger.error(f"Entry refused. No order exists. {exc}")
+            else:
+                logger.error("Entry refused, but the claim was not released. Entries stay blocked.")
+            return False
+        reply = None
     except Exception:
         reply = None
     try:
@@ -301,8 +325,8 @@ async def place_sell_limit_order(
             logger.error("The exit outcome is unknown. The request remains pending.")
             return False
         except KalshiAPIError as exc:
-            # Only definitive rejection responses release this exact claim.
-            if exc.status_code in (400, 401, 403, 404, 422):
+            # Only a local refusal or a definitive rejection releases this exact claim.
+            if _definitely_refused(exc):
                 await db_manager.set_exit_order(claimed.id, None, None, expected=claimed)
             return False
         if position != claimed:
@@ -613,8 +637,9 @@ async def reconcile_resting_exit(position: Position, kalshi_client: KalshiClient
             await db_manager.set_exit_order(position.id, oid, position.exit_order_filled,
                                             expected=position)
         return "unchanged"
-    log = TradeLog(market_id=ticker, side=position.side, entry_price=position.entry_price,
-                   exit_price=price, quantity=new, pnl=(price - position.entry_price) * new,
+    log = TradeLog(market_id=ticker, side=position.side, strategy=position.strategy,
+                   entry_price=position.entry_price, exit_price=price, quantity=new,
+                   pnl=(price - position.entry_price) * new,
                    entry_timestamp=position.timestamp, exit_timestamp=datetime.now(),
                    rationale=f"{position.rationale} | EXIT: resting exit {oid} filled later")
     if new >= round(position.quantity, 2):

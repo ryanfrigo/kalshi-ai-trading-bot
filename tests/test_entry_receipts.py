@@ -7,9 +7,11 @@ from unittest.mock import AsyncMock
 import aiosqlite
 import pytest
 
+from kalshi_toolbox.clients.kalshi_client import KalshiAPIError, KalshiOrderNotSent, KalshiOrderOutcomeUnknown
 from kalshi_toolbox.config.settings import settings
+from kalshi_toolbox.config.trading_mode import entry_mode, trading_scope
 from kalshi_toolbox.jobs.execute import execute_position, process_candidate, reconcile_stale_failed_rows
-from kalshi_toolbox.utils.database import DatabaseManager, Position
+from kalshi_toolbox.utils.database import DatabaseManager, Market, Position
 
 
 @pytest.fixture
@@ -334,3 +336,89 @@ async def test_cleanup_skips_reassigned_or_claimed_entries(db, phase):
         assert row.strategy == "manual_sync"
     exchange.place_order.assert_not_awaited()
     exchange.cancel_order.assert_not_awaited()
+
+
+async def _statuses(db):
+    async with aiosqlite.connect(db.db_path) as conn:
+        return ([row[0] for row in await conn.execute_fetchall("SELECT status FROM positions ORDER BY id")],
+                [row[0] for row in await conn.execute_fetchall("SELECT has_position FROM markets")])
+
+
+async def _add_market(db):
+    await db.upsert_markets([Market("SAMPLE-A", "t", 0.42, 0.58, 1, 1, "c", "active", datetime.now())])
+
+
+@pytest.mark.parametrize("error,run_continues", [
+    (KalshiOrderNotSent("POSITION_CAP: above cap"), True),
+    (KalshiOrderNotSent("RISK_HALT: MANUAL_HALT: stop"), False),
+    (KalshiOrderNotSent("RISK_GATE_UNAVAILABLE: balance"), False),
+    *((KalshiAPIError(f"HTTP {code}", status_code=code), code not in (401, 403))
+      for code in (400, 401, 403, 404, 422)),
+])
+async def test_definite_refusal_frees_the_reservation(db, error, run_continues):
+    await _add_market(db)
+    exchange = Exchange()
+    exchange.place_order.side_effect = error
+    with trading_scope(True):
+        assert await process_candidate(proposal(), True, db, exchange) is False
+        assert (entry_mode() is True) is run_continues
+    assert [row[0] for row in await ledger(db)] == ["rejected"]
+    assert await _statuses(db) == (["voided"], [0])
+    # A later run can buy again, in this market or in another one.
+    exchange.place_order.side_effect = lambda **args: response(args)
+    assert await process_candidate(proposal(), True, db, exchange)
+    assert [row[0] for row in await ledger(db)] == ["rejected", "filled"]
+
+
+@pytest.mark.parametrize("error", [
+    KalshiOrderOutcomeUnknown("unknown"), KalshiAPIError("retries exhausted"), RuntimeError("bug"),
+    asyncio.TimeoutError(), *(KalshiAPIError("x", status_code=code) for code in (409, 429, 500, 503)),
+])
+async def test_ambiguous_entry_error_keeps_the_hold(db, error):
+    await _add_market(db)
+    exchange = Exchange()
+    exchange.place_order.side_effect = error
+    with trading_scope(True):
+        assert await process_candidate(proposal(), True, db, exchange) is False
+        assert entry_mode() is None
+    assert [row[0] for row in await ledger(db)] == ["review"]
+    assert await _statuses(db) == (["pending"], [1])
+    assert await process_candidate(proposal(), True, db, exchange) is None
+    exchange.place_order.assert_awaited_once()
+
+
+@pytest.mark.parametrize("change", [
+    "UPDATE positions SET strategy = 'manual_sync'", "UPDATE entry_receipts SET state = 'review'",
+    "UPDATE entry_receipts SET client_order_id = 'another'",
+])
+async def test_refusal_of_a_changed_claim_changes_nothing(db, change):
+    await _add_market(db)
+    exchange = Exchange()
+
+    async def refused(**args):
+        async with aiosqlite.connect(db.db_path) as conn:
+            await conn.execute(change)
+            await conn.commit()
+        raise KalshiOrderNotSent("POSITION_CAP: above cap")
+
+    exchange.place_order.side_effect = refused
+    with trading_scope(True):
+        assert await process_candidate(proposal(), True, db, exchange) is False
+        assert entry_mode() is None
+    assert (await ledger(db))[0][0] in ("pending", "review")
+    assert await _statuses(db) == (["pending"], [1])
+
+
+async def test_failed_refusal_write_rolls_back_and_holds(db):
+    await _add_market(db)
+    async with aiosqlite.connect(db.db_path) as conn:
+        await conn.execute("CREATE TRIGGER broken BEFORE UPDATE OF has_position ON markets "
+                           "WHEN NEW.has_position = 0 BEGIN SELECT RAISE(ABORT, 'disk'); END")
+        await conn.commit()
+    exchange = Exchange()
+    exchange.place_order.side_effect = KalshiOrderNotSent("POSITION_CAP: above cap")
+    with trading_scope(True):
+        assert await process_candidate(proposal(), True, db, exchange) is False
+        assert entry_mode() is None
+    assert [row[0] for row in await ledger(db)] == ["pending"]
+    assert await _statuses(db) == (["pending"], [1])

@@ -8,7 +8,11 @@ from typing import Dict, List, Optional
 from dataclasses import dataclass, field
 from dotenv import load_dotenv
 
-# Load environment variables
+from kalshi_toolbox.utils.paths import project_root
+
+# Load environment variables: first the .env that `kalshi-bot setup` writes, then any .env
+# found upward from this file. Neither call replaces a variable that is already set.
+load_dotenv(project_root() / ".env")
 load_dotenv()
 
 
@@ -30,12 +34,12 @@ class SentimentConfig:
     """News and sentiment analysis configuration."""
     enabled: bool = True
     rss_feeds: List[str] = field(default_factory=lambda: [
-        "https://feeds.reuters.com/reuters/topNews",
-        "https://feeds.reuters.com/reuters/businessNews",
+        "https://feeds.bbci.co.uk/news/rss.xml",
+        "https://feeds.bbci.co.uk/news/world/rss.xml",
         "https://rss.nytimes.com/services/xml/rss/nyt/Business.xml",
         "https://feeds.bbci.co.uk/news/business/rss.xml",
     ])
-    sentiment_model: str = "google/gemini-3.1-flash-lite-preview"  # Fast/cheap for sentiment ($0.25/M)
+    sentiment_model: str = "google/gemini-3.1-flash-lite"  # Fast/cheap for sentiment ($0.25/M in, $1.50/M out)
     cache_ttl_minutes: int = 30
     max_articles_per_source: int = 10
     relevance_threshold: float = 0.3
@@ -131,6 +135,18 @@ class TradingConfig:
     skip_news_for_low_volume: bool = True   # Skip expensive searches for low volume
     news_search_volume_threshold: float = 1000.0  # News threshold
 
+    # Share of available cash per strategy (read in kalshi_toolbox/jobs/trade.py).
+    # The shares must not add up to more than 1. Unassigned cash stays idle.
+    enable_market_making: bool = False      # Market making is disabled. It also needs an allocation above 0.
+    market_making_allocation: float = 0.0
+    directional_allocation: float = 0.50    # LLM directional trades
+    arbitrage_allocation: float = 0.10      # Reserved. No arbitrage strategy is implemented.
+
+    # Portfolio optimizer limits
+    min_position_size: float = 5.0          # Minimum position size in dollars
+    max_volatility: float = 0.20            # 20% portfolio volatility
+    max_correlation: float = 0.70           # 70% correlation
+
 
 @dataclass
 class LoggingConfig:
@@ -144,77 +160,14 @@ class LoggingConfig:
     backup_count: int = 5
 
 
-# UNIFIED TRADING SYSTEM CONFIGURATION
-# These settings control the multi-strategy example trading system
-
-# === CAPITAL ALLOCATION ACROSS STRATEGIES ===
-# Allocate capital across different trading approaches
-market_making_allocation: float = 0.40  # 40% for market making (spread profits)
-directional_allocation: float = 0.50    # 50% for directional trading (AI predictions) 
-arbitrage_allocation: float = 0.10      # 10% for arbitrage opportunities
-
-  # === PORTFOLIO OPTIMIZATION SETTINGS ===
-# Kelly Criterion is now the PRIMARY position sizing method (moved to TradingConfig)
-# total_capital: DYNAMICALLY FETCHED from Kalshi balance - never hardcoded!
-use_risk_parity: bool = True            # Equal risk allocation vs equal capital
-rebalance_hours: int = 6                # Rebalance portfolio every 6 hours
-min_position_size: float = 5.0          # Minimum position size ($5 vs $10)
-max_opportunities_per_batch: int = 50   # Limit opportunities to prevent optimization issues
-
-# === RISK MANAGEMENT LIMITS ===
-# Portfolio-level risk constraints: conservative defaults.
-max_volatility: float = 0.40            # 40% volatility max
-max_correlation: float = 0.70           # 70% correlation max
+# MODULE-LEVEL LIMITS
+# The risk governor reads max_drawdown from this module, and cli.py assigns
+# max_drawdown and max_sector_exposure here. Strategy settings belong in TradingConfig.
 max_drawdown: float = 0.15              # 15% peak-to-trough limit (risk governor)
-max_family_exposure: float = 0.15       # 15% correlated-family cap
 max_sector_exposure: float = 0.30       # 30% sector concentration
 
-# === PERFORMANCE TARGETS ===
-# System performance objectives - MORE AGGRESSIVE FOR MORE TRADES
-target_sharpe: float = 0.3              # Lower Sharpe requirement
-target_return: float = 0.15             # Higher return target
-min_trade_edge: float = 0.08           # Lower edge requirement
-min_confidence_for_large_size: float = 0.50  # Lower confidence requirement
-
-# === DYNAMIC EXIT STRATEGIES ===
-# Enhanced exit strategy settings - MORE AGGRESSIVE
-use_dynamic_exits: bool = True
-profit_threshold: float = 0.20          # Take profits sooner
-loss_threshold: float = 0.15            # Allow larger losses
-confidence_decay_threshold: float = 0.25  # Allow more confidence decay
-max_hold_time_hours: int = 240          # Hold longer
-volatility_adjustment: bool = True      # Adjust exits based on volatility
-
-# === MARKET MAKING STRATEGY ===
-# Settings for limit order market making - MORE AGGRESSIVE
-enable_market_making: bool = True       # Enable market making strategy
-min_spread_for_making: float = 0.01     # Accept smaller spreads
-max_inventory_risk: float = 0.15        # Allow higher inventory risk
-order_refresh_minutes: int = 15         # Refresh orders every 15 minutes
-max_orders_per_market: int = 4          # Maximum orders per market (2 each side)
-
-# === MARKET SELECTION (ENHANCED FOR MORE OPPORTUNITIES) ===
-# Removed time restrictions - trade ANY deadline with dynamic exits!
-# max_time_to_expiry_days: REMOVED      # No longer used - trade any timeline!
-min_volume_for_analysis: float = 200.0  # Much lower minimum volume
-min_volume_for_market_making: float = 500.0  # Lower volume for market making
-min_price_movement: float = 0.02        # Lower minimum range
-max_bid_ask_spread: float = 0.15        # Allow wider spreads
-min_confidence_long_term: float = 0.45  # Lower confidence for distant expiries
-
-# === SYSTEM BEHAVIOR ===
-# Overall system behavior settings
-unified_system_enabled: bool = True     # Enable the unified example system
-fallback_to_legacy: bool = True         # Fallback to legacy system if needed
-log_level: str = "INFO"                 # Logging level
-performance_monitoring: bool = True     # Enable performance monitoring
-
-# === OPTIONAL FEATURES ===
-cross_market_arbitrage: bool = False    # Enable when arbitrage module ready
+min_trade_edge: float = 0.08           # Not read by the edge filter (see tests/test_edge_filter_more.py)
 sentiment_analysis: bool = True         # News sentiment analysis (ENABLED)
-websocket_streaming: bool = True        # WebSocket real-time data (ENABLED)
-options_strategies: bool = False        # Complex options strategies (future)
-algorithmic_execution: bool = False     # Smart order execution (future)
 
 
 @dataclass

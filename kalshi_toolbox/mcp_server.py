@@ -79,7 +79,7 @@ async def settle() -> Dict[str, Any]:
     )
 
     async def _run(c):
-        raw = await fetch_settlements(c, limit=300)
+        raw = await fetch_settlements(c)
         mine = [s for s in (settlement_pnl(r) for r in raw) if s]
         new = record_settlements(mine)
         summary = summarize_settlements(load_settlements())
@@ -100,19 +100,20 @@ async def learnings(dry: StrictBool = True) -> Dict[str, Any]:
     from kalshi_toolbox.agent.settle import fetch_settlements, settlement_pnl
     from kalshi_toolbox.agent.journal import load_journal, write_journal, DEFAULT_JOURNAL_PATH
     from kalshi_toolbox.agent.learnings import (
-        reconcile_outcomes, calibration_table, edge_breakdown,
+        reconcile_outcomes, settled_view, calibration_table, edge_breakdown,
         flag_rules, append_learnings, load_learnings, DEFAULT_LEARNINGS_PATH,
     )
 
     if type(dry) is not bool:
         return {"ok": False, "reason": "invalid dry flag"}
     today = _date.today().isoformat()
-    raw = await _with_client(lambda c: fetch_settlements(c, limit=300))
+    raw = await _with_client(lambda c: fetch_settlements(c))
     settlements = [s for s in (settlement_pnl(r) for r in raw) if s]
     journal = load_journal()
     reconciled, newly = reconcile_outcomes(journal, settlements)
     if not dry and newly:
         write_journal(reconciled, DEFAULT_JOURNAL_PATH)
+    reconciled = settled_view(reconciled, settlements)
 
     calibration = calibration_table(reconciled)
     edges = edge_breakdown(reconciled)
@@ -139,30 +140,29 @@ async def learnings(dry: StrictBool = True) -> Dict[str, Any]:
 async def edge() -> Dict[str, Any]:
     """THE headline: prove (or disprove) edge vs. the sharp Kalshi book. Brier /
     log-loss, realized edge-vs-book, calibration, forward-only honesty split, and a
-    gated VERDICT that refuses to claim edge on thin (n<10) or non-forward data.
+    gated VERDICT that refuses to claim edge on thin (<10 markets) or non-forward data.
     Read-only — measures, never trades or writes. Mirrors ``cli.py edge --json``."""
     from datetime import date as _date
 
     from kalshi_toolbox.agent.settle import fetch_settlements, settlement_pnl
     from kalshi_toolbox.agent.journal import load_journal
-    from kalshi_toolbox.agent.learnings import reconcile_outcomes
+    from kalshi_toolbox.agent.learnings import settled_view
     from kalshi_toolbox.agent.edge import edge_report
 
     today = _date.today().isoformat()
-    raw = await _with_client(lambda c: fetch_settlements(c, limit=300))
+    raw = await _with_client(lambda c: fetch_settlements(c))
     settlements = [s for s in (settlement_pnl(r) for r in raw) if s]
     journal = load_journal()
-    reconciled, _ = reconcile_outcomes(journal, settlements)  # in-memory only
-    return edge_report(reconciled, today)
+    return edge_report(settled_view(journal, settlements), today)  # in-memory only
 
 
 @mcp.tool(annotations=_READ_ONLY)
 async def policy() -> Dict[str, Any]:
     """The data-driven Edge Policy your settled record earns — the pre-trade gate
     that closes the self-improvement loop. Returns category/method BLOCKS (groups
-    with >=5 settled trades and negative realized P&L), side WARNINGS (advisory —
+    with >=5 settled markets and negative realized P&L), side WARNINGS (advisory —
     a losing side never disables the strategy), and est_prob HAIRCUTS
-    (overconfident bands). Honest gating: a group with n<5 earns no rule.
+    (overconfident bands). Honest gating: a group with <5 markets earns no rule.
     Read-only — derives fresh in memory and writes nothing (persisting the active
     gate is ``cli improve``). Mirrors ``cli.py policy --json``."""
     from datetime import date as _date
@@ -173,7 +173,7 @@ async def policy() -> Dict[str, Any]:
     from kalshi_toolbox.agent.policy import build_settled_records, derive_policy
 
     today = _date.today().isoformat()
-    raw = await _with_client(lambda c: fetch_settlements(c, limit=300))
+    raw = await _with_client(lambda c: fetch_settlements(c))
     settlements = [s for s in (settlement_pnl(r) for r in raw) if s]
     journal = load_journal()
     records = build_settled_records(journal, settlements)
@@ -195,8 +195,9 @@ async def scores() -> List[Dict[str, Any]]:
     """Current category scores, win rates, ROI, and allocation limits from the
     scoring system (score < 30 = BLOCKED). Read-only. Mirrors ``cli.py scores``."""
     from kalshi_toolbox.strategies.category_scorer import CategoryScorer
+    from kalshi_toolbox.utils.paths import project_root
 
-    scorer = CategoryScorer()
+    scorer = CategoryScorer(db_path=str(project_root() / "trading_system.db"))
     await scorer.initialize()
     return await scorer.get_all_scores()
 
@@ -205,11 +206,11 @@ async def scores() -> List[Dict[str, Any]]:
 async def history(limit: int = 50) -> Dict[str, Any]:
     """Closed-trade history: overall win-rate/P&L plus recent trades from the local
     trading database. Read-only. Mirrors ``cli.py history``."""
-    from pathlib import Path
-
     import aiosqlite
 
-    db_path = Path(__file__).resolve().parent.parent / "trading_system.db"
+    from kalshi_toolbox.utils.paths import project_root
+
+    db_path = project_root() / "trading_system.db"
     if not db_path.exists():
         return {"error": "no trading database found", "trades": []}
 
@@ -345,6 +346,12 @@ async def close(
 
 def main() -> None:
     """Run the MCP server over stdio (the transport MCP clients launch)."""
+    import sys
+
+    import structlog
+
+    # stdout carries the protocol; structlog prints there unless told otherwise.
+    structlog.configure(logger_factory=structlog.PrintLoggerFactory(file=sys.stderr))
     mcp.run()
 
 

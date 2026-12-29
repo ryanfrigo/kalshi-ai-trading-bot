@@ -307,7 +307,7 @@ def cmd_settle(args: argparse.Namespace) -> None:
 
         client = KalshiClient()
         try:
-            raw = await fetch_settlements(client, limit=300)
+            raw = await fetch_settlements(client)
             mine = [s for s in (settlement_pnl(r) for r in raw) if s]
             new = record_settlements(mine)
             summary = summarize_settlements(load_settlements())
@@ -420,13 +420,13 @@ def cmd_learnings(args: argparse.Namespace) -> None:
         from kalshi_toolbox.agent.settle import fetch_settlements, settlement_pnl
         from kalshi_toolbox.agent.journal import load_journal, write_journal, DEFAULT_JOURNAL_PATH
         from kalshi_toolbox.agent.learnings import (
-            reconcile_outcomes, calibration_table, edge_breakdown,
+            reconcile_outcomes, settled_view, calibration_table, edge_breakdown,
             flag_rules, append_learnings, load_learnings, DEFAULT_LEARNINGS_PATH,
         )
 
         client = KalshiClient()
         try:
-            raw = await fetch_settlements(client, limit=300)
+            raw = await fetch_settlements(client)
         finally:
             await client.close()
 
@@ -435,6 +435,7 @@ def cmd_learnings(args: argparse.Namespace) -> None:
         reconciled, newly = reconcile_outcomes(journal, settlements)
         if not dry and newly:
             write_journal(reconciled, DEFAULT_JOURNAL_PATH)
+        reconciled = settled_view(reconciled, settlements)
 
         calibration = calibration_table(reconciled)
         edges = edge_breakdown(reconciled)
@@ -492,7 +493,7 @@ def cmd_learnings(args: argparse.Namespace) -> None:
 
         print("  CANDIDATE LEARNINGS")
         if not candidates:
-            print("  (none flagged — no n>=5 group is losing and no band is overconfident)")
+            print("  (none flagged — no group with >=5 markets is losing and no band is overconfident)")
         for c in candidates:
             is_new = c in new_learnings
             tag = "NEW" if is_new else "seen"
@@ -514,7 +515,7 @@ def _render_policy(policy: dict) -> None:
     print("=" * 64)
     if meta.get("fictional"):
         print("  Fictional example. No account data or saved policy used.")
-    print("  Groups with fewer than 5 settled trades get no rule.")
+    print("  Groups with fewer than 5 settled markets get no rule.")
     print()
 
     print("  BLOCKS — categories or methods with losses in this sample")
@@ -524,7 +525,7 @@ def _render_policy(policy: dict) -> None:
             print(f"    {b['dimension']}={b['label'][:22]:<22} "
                   f"n={b['n']:>3}   pnl=${b['pnl']:>9.2f}")
     else:
-        print("    (none — no n>=5 category/method is net-negative)")
+        print("    (none — no category/method with >=5 markets is net-negative)")
     print()
 
     print("  SIDE WARNINGS — advisory only")
@@ -573,7 +574,7 @@ def cmd_policy(args: argparse.Namespace) -> None:
     Derives the policy LIVE from your local settled data (the authoritative
     settlements log + your decision journal) and prints it: which category/method
     groups to BLOCK, which sides to warn on, which est_prob bands to haircut. This
-    is the honest gate — it never asserts a rule a thin (n<5) sample can't support.
+    is the honest gate — it never asserts a rule a thin (<5 markets) sample can't support.
 
     Pass --demo to compare three fictional decisions offline. Pass --json for
     machine output. Only `cli improve` pulls settlements and saves the policy.
@@ -657,7 +658,7 @@ def cmd_improve(args: argparse.Namespace) -> None:
         from kalshi_toolbox.agent.journal import load_journal, DEFAULT_JOURNAL_PATH
         from kalshi_toolbox.agent.learnings import reconcile_outcomes, edge_breakdown, calibration_table
         from kalshi_toolbox.agent.policy import (
-            merge_settlement_records, derive_policy, diff_policy,
+            build_settled_records, merge_settlement_records, derive_policy, diff_policy,
             fictional_policy, load_policy, policy_is_well_formed, DEFAULT_POLICY_PATH,
         )
         from kalshi_toolbox.agent.policy_history import history, hold_reason, rules, save_improvement
@@ -692,7 +693,7 @@ def cmd_improve(args: argparse.Namespace) -> None:
             from kalshi_toolbox.clients.kalshi_client import KalshiClient
             client = KalshiClient()
             try:
-                raw = await fetch_settlements(client, limit=300)
+                raw = await fetch_settlements(client)
             finally:
                 await client.close()
             mine = [s for s in (settlement_pnl(r) for r in raw) if s]
@@ -706,15 +707,18 @@ def cmd_improve(args: argparse.Namespace) -> None:
         # 2. RECONCILE — join settlements back into the journal.
         reconciled, newly = reconcile_outcomes(journal, settlements)
 
-        # 3. DERIVE — re-derive the policy from the whole settled record. Reuse
-        # the reconciled list from step 2 (single reconciliation per run).
-        records = merge_settlement_records(reconciled, settlements)
+        # 3. DERIVE — re-derive the policy from the whole settled record, with
+        # each outcome recomputed from its settlement.
+        records = build_settled_records(reconciled, settlements)
         new_policy = derive_policy(
             edge_breakdown(records), calibration_table(records), date=today)
 
         # 4. DIFF — what did the newest settlements change?
         old_policy = loaded or {"meta": {}, "blocks": [], "warnings": [], "haircuts": []}
-        new_policy["_history"] = history(records, settlements)
+        # The fingerprints and their count cover the outcomes as stored, so a
+        # recomputed one does not read as changed evidence.
+        new_policy["_history"] = history(merge_settlement_records(reconciled, settlements), settlements)
+        new_policy["meta"]["settled_n"] = len(new_policy["_history"]["settled"])
         reason = hold_reason(old_policy, new_policy)
         gate_kept = reason is not None
         if gate_kept:
@@ -784,7 +788,7 @@ def cmd_edge(args: argparse.Namespace) -> None:
     settled trades: Brier / log-loss calibration, realized edge-vs-book
     attribution (did my fills beat the price the book charged?), the calibration
     curve, and an out-of-sample (forward-only) honesty split. Prints an honest,
-    gated verdict that refuses to claim edge on thin (n<10) or non-forward data.
+    gated verdict that refuses to claim edge on thin (<10 markets) or non-forward data.
 
     Read-only: it MEASURES, it never trades or writes. Pass --json for machine
     output instead of the human table.
@@ -802,20 +806,19 @@ def cmd_edge(args: argparse.Namespace) -> None:
         from kalshi_toolbox.clients.kalshi_client import KalshiClient
         from kalshi_toolbox.agent.settle import fetch_settlements, settlement_pnl
         from kalshi_toolbox.agent.journal import load_journal
-        from kalshi_toolbox.agent.learnings import reconcile_outcomes
+        from kalshi_toolbox.agent.learnings import settled_view
         from kalshi_toolbox.agent.edge import edge_report
 
         client = KalshiClient()
         try:
-            raw = await fetch_settlements(client, limit=300)
+            raw = await fetch_settlements(client)
         finally:
             await client.close()
 
         settlements = [s for s in (settlement_pnl(r) for r in raw) if s]
         journal = load_journal()
         # Read-only: reconcile in memory only; we never persist here.
-        reconciled, _ = reconcile_outcomes(journal, settlements)
-        report = edge_report(reconciled, today)
+        report = edge_report(settled_view(journal, settlements), today)
         _print_edge_report(report, as_json)
 
     asyncio.run(_e())
@@ -856,7 +859,8 @@ def _print_edge_report(report: dict, as_json: bool) -> None:
             f"    overall: n={overall['n']}  won={overall['realized_winrate']:.0%}  "
             f"implied={overall['mean_implied']:.0%}  "
             f"edge={overall['edge_vs_book']:+.4f}  "
-            f"pnl/contract=${overall['pnl_per_contract']:+.3f}"
+            f"pnl/contract=${overall['pnl_per_contract']:+.3f} before fees, "
+            f"${overall['net_pnl_per_contract']:+.3f} after"
         )
     else:
         print("    (no forward-settled trades with a fill price yet)")
@@ -866,12 +870,12 @@ def _print_edge_report(report: dict, as_json: bool) -> None:
         if not table:
             continue
         print(f"    {dim_label}:")
-        print(f"      {'group':<18} {'n':>4} {'won':>6} {'implied':>8} {'edge':>9} {'pnl/ct':>9}")
+        print(f"      {'group':<18} {'n':>4} {'won':>6} {'implied':>8} {'edge':>9} {'pnl/ct':>9} {'net/ct':>9}")
         for label, s in sorted(table.items()):
             print(
                 f"      {label[:18]:<18} {s['n']:>4} {s['realized_winrate']:>5.0%} "
                 f"{s['mean_implied']:>7.0%} {s['edge_vs_book']:>+9.4f} "
-                f"${s['pnl_per_contract']:>+7.3f}"
+                f"${s['pnl_per_contract']:>+7.3f} ${s['net_pnl_per_contract']:>+8.3f}"
             )
     print()
 
@@ -906,7 +910,7 @@ def cmd_report(args: argparse.Namespace) -> None:
 
     from kalshi_toolbox.agent.edge import edge_report
     from kalshi_toolbox.agent.journal import load_journal
-    from kalshi_toolbox.agent.learnings import reconcile_outcomes
+    from kalshi_toolbox.agent.learnings import settled_view
     from kalshi_toolbox.agent.policy import load_policy
     from kalshi_toolbox.agent.report import render_report
     from kalshi_toolbox.agent.settle import load_settlements, summarize_settlements
@@ -914,7 +918,7 @@ def cmd_report(args: argparse.Namespace) -> None:
     settlements = load_settlements()
     journal = load_journal()
     # In-memory only — this command never writes journal or settlement state.
-    reconciled, _ = reconcile_outcomes(journal, settlements)
+    reconciled = settled_view(journal, settlements)
 
     equity = None
     try:
@@ -994,7 +998,7 @@ def cmd_verify(args: argparse.Namespace) -> None:
             o = ob.get("orderbook_fp", {}) or {}
             yes = [(float(p), float(s)) for p, s in (o.get("yes_dollars") or [])]
             yb = max((p for p, _s in yes), default=None)  # best yes bid
-            no_ask = round(1 - yb, 2) if yb is not None else None
+            no_ask = round(1 - yb, 4) if yb is not None else None
             if no_ask is None or no_ask <= 0:
                 raise RuntimeError(
                     f"no executable NO ask for {ticker} (empty/one-sided book) — nothing to fade"
@@ -1140,8 +1144,9 @@ def cmd_history(args: argparse.Namespace) -> None:
 
     async def _history():
         import aiosqlite
+        from kalshi_toolbox.utils.paths import project_root
 
-        db_path = Path(__file__).parent.parent / "trading_system.db"
+        db_path = project_root() / "trading_system.db"
         if not db_path.exists():
             print("No trading database found.")
             return
@@ -1332,7 +1337,7 @@ def cmd_close_all(args: argparse.Namespace) -> None:
 
     async def _close() -> int:
         """Returns how many positions it could not sell or could not read."""
-        from kalshi_toolbox.clients.kalshi_client import KalshiClient
+        from kalshi_toolbox.clients.kalshi_client import KalshiClient, KalshiOrderNotSent
         from kalshi_toolbox.jobs.execute import _order_outcome, _sellable_contracts
         from kalshi_toolbox.utils.account_pages import clean_response, fetch_all_pages, iter_account_pages
         from kalshi_toolbox.utils.order_receipts import check_resting_page, exit_acknowledgment
@@ -1442,6 +1447,10 @@ def cmd_close_all(args: argparse.Namespace) -> None:
 
                 try:
                     resp = await client.place_order(**order_params)
+                except KalshiOrderNotSent as exc:
+                    print(f"  ❌ {ticker}: not sent, {exc}")
+                    failed += 1
+                    continue
                 except Exception:
                     print(f"  ❌ {ticker}: sell unconfirmed. Check order status before retrying.")
                     failed += 1
@@ -1526,7 +1535,8 @@ def cmd_health(args: argparse.Namespace) -> None:
     print()
 
     # 1. .env file
-    env_path = Path(__file__).parent.parent / ".env"
+    from kalshi_toolbox.utils.paths import project_root
+    env_path = project_root() / ".env"
     if env_path.exists():
         ok(".env file exists")
     else:
@@ -1534,6 +1544,7 @@ def cmd_health(args: argparse.Namespace) -> None:
 
     # 2. Required environment variables
     from dotenv import load_dotenv
+    load_dotenv(env_path)
     load_dotenv()
 
     for var, placeholder in (
@@ -1870,7 +1881,7 @@ def build_parser() -> argparse.ArgumentParser:
             "attribution (did my fills beat the price the book charged?), the "
             "calibration curve, and an out-of-sample (forward-only) honesty "
             "split. Prints an honest, gated verdict that refuses to claim edge "
-            "on thin (n<10) or non-forward data. Read-only. Pass --json for "
+            "on thin (<10 markets) or non-forward data. Read-only. Pass --json for "
             "machine output."
         ),
     )
@@ -1945,11 +1956,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Show the data-driven Edge Policy your settled record earns (blocks/warnings/haircuts). Read-only.",
         description=(
             "Derive and display the Edge Policy your OWN settled record earns: "
-            "which category/method groups to BLOCK (they lose money over n>=5 "
-            "settled trades), which sides to warn on, and which est_prob bands to "
+            "which category/method groups to BLOCK (they lose money over >=5 "
+            "settled markets), which sides to warn on, and which est_prob bands to "
             "haircut (you're overconfident there). This is the pre-trade gate that "
             "closes the self-improvement loop — it never asserts a rule a thin "
-            "(n<5) sample can't support. Reads local files; needs no keys. Pass "
+            "(<5 markets) sample can't support. Reads local files; needs no keys. Pass "
             "--demo to run against the shipped fixture, --json for machine output."
         ),
     )

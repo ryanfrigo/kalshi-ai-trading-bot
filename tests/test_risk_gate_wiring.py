@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
-from kalshi_toolbox.clients.kalshi_client import KalshiAPIError, KalshiClient
+from kalshi_toolbox.clients.kalshi_client import KalshiAPIError, KalshiClient, KalshiOrderNotSent
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.risk import risk_governor as rg
 from kalshi_toolbox.risk.risk_governor import GovernorDecision, RiskGovernor, roll_state
@@ -17,7 +17,7 @@ from kalshi_toolbox.risk.risk_governor import GovernorDecision, RiskGovernor, ro
 TICKER = "KXTEST-26OCT30"
 
 
-def _client(equity_cents=100_000, positions=None):
+def _client(equity_cents=100_000, positions=None, orders=None):
     """Client whose balance feeds the real governor; POSTs are recorded."""
     client = KalshiClient.__new__(KalshiClient)
     client.posts = []
@@ -28,7 +28,9 @@ def _client(equity_cents=100_000, positions=None):
             return {"order_id": "abc"}
         if path.endswith("/portfolio/balance"):
             return {"balance": equity_cents, "portfolio_value": 0}
-        return {"market_positions": positions or []}
+        if path.endswith("/portfolio/orders"):
+            return {"orders": orders or [], "cursor": ""}
+        return {"market_positions": positions or [], "cursor": ""}
 
     client._make_authenticated_request = fake
     return client
@@ -138,12 +140,53 @@ def test_buy_cost_exactly_at_cap_passes_and_one_cent_over_blocks():
     assert len(c.posts) == 1
 
 
-def test_position_cap_does_not_apply_to_sells():
+@pytest.mark.parametrize("side,held", [("yes", "500.00"), ("no", "-500.00")])
+def test_position_cap_does_not_apply_to_sells_of_held_contracts(side, held):
     from unittest.mock import AsyncMock
-    c = _client()
+    c = _client(positions=[{"ticker": TICKER, "position_fp": held}])
     with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor.check", new=AsyncMock(return_value=_ok(1_000))):
-        _place(c, action="sell", count=500, price=90)  # huge vs $10 equity; not a buy
+        _place(c, action="sell", side=side, count=500, price=50)  # $250 vs $10 equity
     assert len(c.posts) == 1
+
+
+@pytest.mark.parametrize("side", ["yes", "no"])
+@pytest.mark.parametrize("held", [None, "wrong side", "499.00", "unreadable"])
+def test_position_cap_applies_to_a_sell_that_opens_a_short(side, held):
+    from unittest.mock import AsyncMock
+    fp = {"wrong side": "-500.00" if side == "yes" else "500.00",
+          "499.00": "499.00" if side == "yes" else "-499.00"}.get(held, held)
+    c = _client(positions=[{"ticker": TICKER, "position_fp": fp}] if held else [])
+    with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor.check", new=AsyncMock(return_value=_ok(1_000))):
+        with pytest.raises(KalshiOrderNotSent, match="POSITION_CAP"):
+            _place(c, action="sell", side=side, count=500, price=50)
+    assert c.posts == []
+
+
+@pytest.mark.parametrize("side,held", [("yes", "500.00"), ("no", "-500.00")])
+def test_position_cap_counts_resting_sells_against_the_holding(side, held):
+    from unittest.mock import AsyncMock
+    resting = {"ticker": TICKER, "status": "resting", "remaining_count_fp": "1.00",
+               "outcome_side": "no" if side == "yes" else "yes"}
+    c = _client(positions=[{"ticker": TICKER, "position_fp": held}], orders=[resting])
+    with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor.check", new=AsyncMock(return_value=_ok(1_000))):
+        with pytest.raises(KalshiOrderNotSent, match="POSITION_CAP"):
+            _place(c, action="sell", side=side, count=500, price=50)
+        _place(c, action="sell", side=side, count=499, price=50)
+    assert len(c.posts) == 1
+
+
+def test_short_sale_meets_the_same_cap_boundary_as_the_equivalent_buy():
+    from unittest.mock import AsyncMock
+    cap = settings.trading.max_position_size_pct  # $1,000 equity: 10 * cap dollars
+    at_cap = int(10 * cap / 0.50)
+    for action, side in (("buy", "no"), ("sell", "yes"), ("buy", "yes"), ("sell", "no")):
+        c = _client()
+        with patch("kalshi_toolbox.risk.risk_governor.RiskGovernor.check",
+                   new=AsyncMock(return_value=_ok(100_000))):
+            _place(c, action=action, side=side, count=at_cap, price=50)
+            with pytest.raises(KalshiOrderNotSent, match="POSITION_CAP"):
+                _place(c, action=action, side=side, count=at_cap + 1, price=50)
+        assert len(c.posts) == 1
 
 
 # ---- governor unit edges -----------------------------------------------------

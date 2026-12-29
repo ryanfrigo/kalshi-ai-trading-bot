@@ -371,6 +371,9 @@ class DatabaseManager(TradingLoggerMixin):
         """
         now_ts = int(datetime.now().timestamp())
         max_expiry_ts = now_ts + (max_days_to_expiry * 24 * 60 * 60)
+        # Ingestion refreshes active markets only. A row it stopped refreshing has
+        # probably closed. One pass can take 16+ minutes, plus the wait between passes.
+        refreshed_after = (datetime.now() - timedelta(minutes=60)).isoformat()
 
         async with aiosqlite.connect(self.db_path) as db:
             db.row_factory = aiosqlite.Row
@@ -381,8 +384,9 @@ class DatabaseManager(TradingLoggerMixin):
                     expiration_ts > ? AND
                     expiration_ts <= ? AND
                     status = 'active' AND
-                    has_position = 0
-            """, (volume_min, now_ts, max_expiry_ts))
+                    has_position = 0 AND
+                    last_updated >= ?
+            """, (volume_min, now_ts, max_expiry_ts, refreshed_after))
             rows = await cursor.fetchall()
             
             markets = []
@@ -1101,6 +1105,27 @@ class DatabaseManager(TradingLoggerMixin):
                                  (position.market_id,))
             await db.commit()
             return receipt
+
+    async def reject_entry(self, position: Position, request_id: str, limit_cents: int) -> bool:
+        """Release a pending claim whose order was definitely refused, or change nothing."""
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("BEGIN IMMEDIATE")
+            if not await self._entry_matches(db, position, "pending"):
+                return False
+            cursor = await db.execute("""
+                UPDATE entry_receipts SET state = 'rejected', updated_at = CURRENT_TIMESTAMP
+                WHERE position_id = ? AND client_order_id = ? AND market_id = ?
+                    AND side = ? AND requested_count = ? AND limit_cents = ?
+                    AND state = 'pending' AND order_id IS NULL AND fill_count IS NULL
+            """, (position.id, request_id, position.market_id, position.side,
+                  position.quantity, limit_cents))
+            if cursor.rowcount != 1:
+                return False
+            await db.execute("UPDATE positions SET status = 'voided' WHERE id = ?", (position.id,))
+            await db.execute("UPDATE markets SET has_position = 0 WHERE market_id = ?",
+                             (position.market_id,))
+            await db.commit()
+            return True
 
     async def update_position_to_live(self, position_id: int, entry_price: float):
         """

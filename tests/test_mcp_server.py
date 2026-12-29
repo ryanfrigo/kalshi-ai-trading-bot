@@ -12,6 +12,8 @@ MCP layer adds no bypass.
 from __future__ import annotations
 
 import asyncio
+import subprocess
+import sys
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -210,3 +212,17 @@ async def test_status_raises_on_an_unreadable_reply(patched_client, reply):
 
     with pytest.raises(RuntimeError, match="malformed event_positions page"):
         await server.status()
+
+
+def test_main_keeps_log_lines_off_stdout():
+    """stdout is the JSON-RPC channel, so a log line there corrupts the protocol."""
+    code = (
+        "import structlog\n"
+        "import kalshi_toolbox.mcp_server as server\n"
+        "server.mcp.run = lambda: structlog.get_logger('t').info('sentinel line')\n"
+        "server.main()\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout == ""
+    assert "sentinel line" in out.stderr

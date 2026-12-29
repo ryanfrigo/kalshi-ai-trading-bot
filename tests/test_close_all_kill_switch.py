@@ -529,3 +529,18 @@ def test_later_null_resting_page_is_not_the_end_of_verified_orders(run, monkeypa
     code, out = run(_rows(("A", "1.00")), live=False)
     assert code == 1 and Fake.placed == []
     assert "Would place: 1 | Failed: 1" in out
+
+
+def test_a_local_refusal_is_reported_as_not_sent_with_its_reason(run):
+    Fake.place_reply = kc.KalshiOrderNotSent("RISK_HALT: MANUAL_HALT: operator stop")
+    code, out = run(_rows(("A", "1.00"), ("B", "1.00")))
+    assert code == 1 and len(Fake.placed) == 2
+    for ticker in ("A", "B"):
+        assert f"{ticker}: not sent, RISK_HALT: MANUAL_HALT: operator stop" in out
+    assert "unconfirmed" not in out and "Failed: 2" in out
+
+
+def test_an_unknown_outcome_is_still_reported_as_unconfirmed(run):
+    Fake.place_reply = kc.KalshiOrderOutcomeUnknown("timeout")
+    code, out = run(_rows(("A", "1.00")))
+    assert code == 1 and "A: sell unconfirmed. Check order status" in out and "not sent" not in out

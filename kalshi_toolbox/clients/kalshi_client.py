@@ -59,7 +59,10 @@ class KalshiOrderOutcomeUnknown(KalshiAPIError):
 
 
 def _buy_within_cap(payload: dict, equity_cents: int, cap_pct: float) -> bool:
-    """Compare the serialized principal to the exact percent of whole-cent equity."""
+    """Compare the serialized principal to the exact percent of whole-cent equity.
+
+    A sell is priced as the opposite-side buy, its cost if it opens a short.
+    """
     if (type(equity_cents) is not int or not 0 < equity_cents < 2**53
             or type(cap_pct) not in (int, float) or not 0 < cap_pct <= 100):
         return False
@@ -688,10 +691,16 @@ class KalshiClient(TradingLoggerMixin):
                         # held is not net of resting orders; reduce_only is the backstop.
                         gate_error = None
                         reduce_only = True
-            elif action.lower() == "buy" and not _buy_within_cap(
+            elif not _buy_within_cap(
                 payload, decision.current_equity_cents, settings.trading.max_position_size_pct
             ):
-                gate_error = "POSITION_CAP: invalid limit or order principal above cap"
+                # A sell above the cap passes only within a confirmed holding that
+                # resting sells do not already use.
+                from kalshi_toolbox.jobs.execute import _sellable_contracts
+                if action.lower() == "buy" or not self._within_held(
+                    count, await _sellable_contracts(self, ticker, side)
+                ):
+                    gate_error = "POSITION_CAP: invalid limit or order principal above cap"
         except Exception as gate_exc:  # governor infra failure: fail closed
             gate_error = f"RISK_GATE_UNAVAILABLE: {gate_exc}"
             try:

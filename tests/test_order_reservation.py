@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+import httpx
 import pytest
 
 from kalshi_toolbox import mcp_server as server
@@ -277,3 +278,36 @@ os._exit(42)
                 p.wait()
     pending, = journal.load_journal(str(tmp_path / "j.jsonl"))
     assert journal.is_pending(pending) and pending["client_order_id"] in ("0", "1")
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 422, 409, 429, 500])
+@pytest.mark.parametrize("action", ["buy", "sell"])
+async def test_only_a_definite_rejection_releases_the_reservation(ex, monkeypatch, action, status):
+    real = ex.handle
+
+    def refuse(request):
+        if request.method == "POST":
+            ex.posts.append(None)
+            return httpx.Response(status, json={"error": "refused"})
+        return real(request)
+
+    monkeypatch.setattr(ex, "handle", refuse)
+    definite = status in (400, 401, 403, 404, 422)
+    if definite or status == 429:
+        with pytest.raises(KalshiAPIError):
+            await send(ex, action)
+    else:
+        assert (await send(ex, action))["order_state"] == "review"
+    assert ex.posts
+    row, = journal.load_journal()
+    assert journal.is_pending(row) is not definite
+    if definite:
+        assert row["voided"] is True and row["voided_reason"] == "exchange rejected"
+        assert row["client_order_id"]
+    monkeypatch.setattr(ex, "handle", real)
+    ex.markets["T-B"] = dict(ex.markets["T-A"])
+    ex.positions["T-B"] = "10.00"
+    after = await server.close("T-B", count=1, price=0.49, confirm=True)
+    assert after["ok"] is definite
+    if not definite:
+        assert after["reason"] == "pending_order"

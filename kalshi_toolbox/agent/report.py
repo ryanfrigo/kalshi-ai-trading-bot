@@ -157,9 +157,10 @@ def _settlements_section(summary: Dict[str, Any]) -> List[str]:
         lines += ["| Side held | n | Win rate | P&L |", "|---|---|---|---|"]
         for side, d in sorted(by_side.items()):
             side_n = d.get("n", 0)
-            side_wr = (d.get("wins", 0) / side_n) if side_n else 0
+            decided = side_n - d.get("undecided", 0)
+            side_wr = _pct(d.get("wins", 0) / decided) if decided else "n/a"
             lines.append(
-                f"| {side.upper()} | {side_n} | {_pct(side_wr)} | {_money(d.get('pnl', 0))} |"
+                f"| {side.upper()} | {side_n} | {side_wr} | {_money(d.get('pnl', 0))} |"
             )
         lines.append("")
     return lines
@@ -219,7 +220,7 @@ def _policy_section(policy: Optional[Dict[str, Any]]) -> List[str]:
                 f"{_money(b.get('pnl', 0))} |"
             )
     else:
-        lines.append("_No blocks — no n≥5 group is net-negative._")
+        lines.append("_No blocks — no group with ≥5 markets is net-negative._")
     lines.append("")
     haircuts = policy.get("haircuts") or []
     if haircuts:

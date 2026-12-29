@@ -306,12 +306,13 @@ async def test_exit_reason_classification_and_precedence(db):
     await trade(db, 5.0, now, "closed via market_resolution")
     await trade(db, -3.0, now, "hit stop_loss")
     await trade(db, 4.0, now, "take_profit reached")
+    await trade(db, 6.0, now, "r | EXIT: profit_take")       # place_profit_taking_orders
     await trade(db, 1.0, now, "time_based exit")
     await trade(db, 2.0, now, "stop_loss then take_profit")  # first CASE arm wins -> stop_loss
     await trade(db, 9.0, now, None)                          # NULL rationale -> other
     r = await ev.analyze_trading_performance(db)
     got = {name: (n, round(avg, 6)) for name, n, avg in r["exit_reasons"]}
-    assert got == {"market_resolution": (1, 5.0), "stop_loss": (2, -0.5), "take_profit": (1, 4.0),
+    assert got == {"market_resolution": (1, 5.0), "stop_loss": (2, -0.5), "take_profit": (2, 5.0),
                    "time_based": (1, 1.0), "other": (1, 9.0)}
 
 

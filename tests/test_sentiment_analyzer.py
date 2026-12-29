@@ -273,7 +273,7 @@ async def test_cost_is_tokens_times_rate_and_counts_requests(make):
     await analyzer.analyze_sentiment("a")
     await analyzer.analyze_sentiment("b")
     assert analyzer.request_count == 2
-    assert analyzer.total_cost == pytest.approx(2 * (1000 * 1e-7 + 500 * 4e-7))
+    assert analyzer.total_cost == pytest.approx(2 * (1000 * 2.5e-7 + 500 * 1.5e-6))
 
 
 async def test_cache_hit_costs_nothing(make):
@@ -295,8 +295,37 @@ async def test_spend_is_recorded_even_when_the_reply_cannot_be_parsed(make):
     analyzer, _ = make([completion("garbage", prompt_tokens=2000, completion_tokens=100)])
     with pytest.raises(ValueError):
         await analyzer.analyze_sentiment("a")
-    assert analyzer.total_cost == pytest.approx(2000 * 1e-7 + 100 * 4e-7)
+    assert analyzer.total_cost == pytest.approx(2000 * 2.5e-7 + 100 * 1.5e-6)
     assert analyzer.request_count == 1
+
+
+@pytest.mark.parametrize("content,error", [(reply(), None), (None, AttributeError)])
+async def test_the_charge_openrouter_reports_is_booked_before_the_reply_is_read(make, content, error):
+    billed = completion(content)
+    billed.usage.cost = 0.25
+    analyzer, _ = make([billed])
+    if error:
+        with pytest.raises(error):
+            await analyzer.analyze_sentiment("a")
+    else:
+        await analyzer.analyze_sentiment("a")
+    assert analyzer.total_cost == 0.25 and analyzer.request_count == 1
+
+
+@pytest.mark.parametrize("reported", [None, -1.0, float("nan"), "0.1", True])
+async def test_an_invalid_reported_charge_falls_back_to_the_token_price(make, reported):
+    billed = completion(reply(), prompt_tokens=1000, completion_tokens=100)
+    billed.usage.cost = reported
+    analyzer, _ = make([billed])
+    await analyzer.analyze_sentiment("a")
+    assert analyzer.total_cost == pytest.approx(1000 * 2.5e-7 + 100 * 1.5e-6)
+
+
+def test_the_sdk_does_not_retry_a_call_that_may_have_been_billed(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(sa, "AsyncOpenAI", lambda **kw: seen.update(kw))
+    SentimentAnalyzer(news_aggregator=FakeNews())
+    assert seen["max_retries"] == 0
 
 
 async def test_failed_api_call_records_no_cost(make):

@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Dict, List, Optional
 
+import aiosqlite
+
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
 from kalshi_toolbox.clients.xai_client import XAIClient
 from kalshi_toolbox.utils.database import DatabaseManager, Market, Position
@@ -16,7 +18,7 @@ from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.strategies.market_making import AdvancedMarketMaker
 from kalshi_toolbox.strategies.portfolio.directional_quote import directional_quote
 from kalshi_toolbox.strategies.portfolio.models import DirectionalActivity
-from kalshi_toolbox.strategies.portfolio.immediate import holds_or_rests_opposite_side
+from kalshi_toolbox.strategies.portfolio.immediate import clears_exit_stop, holds_or_rests_opposite_side
 from kalshi_toolbox.strategies.portfolio_optimization import (
     AdvancedPortfolioOptimizer, 
     MarketOpportunity, 
@@ -29,7 +31,7 @@ from kalshi_toolbox.strategies.portfolio_optimization import (
 class TradingSystemConfig:
     """Configuration for the unified trading system."""
     # Capital allocation across strategies
-    market_making_allocation: float = 0.30  # 30% for market making
+    market_making_allocation: float = 0.0  # Market making is disabled
     directional_trading_allocation: float = 0.70  # 70% for directional positions (LLM-driven)
     arbitrage_allocation: float = 0.00      # 0% for arbitrage opportunities
     
@@ -101,8 +103,10 @@ class UnifiedAdvancedTradingSystem:
     """
     Runs the example strategies together under one capital budget.
     
-    Default allocation as passed by `jobs/trade.py`: 40% market making,
-    50% directional, 10% reserved for arbitrage (not implemented).
+    Default allocation as passed by `jobs/trade.py`: 50% directional,
+    10% reserved for arbitrage (not implemented), 40% unassigned.
+    Market making is disabled: its allocation is 0 and
+    `settings.trading.enable_market_making` is False.
 
     Features:
     - No time restrictions (trade any deadline)
@@ -239,7 +243,7 @@ class UnifiedAdvancedTradingSystem:
         Execute market making strategy for spread profits.
         """
         try:
-            if not budget_cents(self.market_making_capital):
+            if settings.trading.enable_market_making is not True or not budget_cents(self.market_making_capital):
                 return {"orders_placed": 0, "expected_profit": 0.0}
             self.logger.info(f"Evaluating {len(markets)} markets for quotes")
             
@@ -332,11 +336,17 @@ class UnifiedAdvancedTradingSystem:
                     # Determine the intended side based on edge direction
                     intended_side = "YES" if opportunity.edge > 0 else "NO"
                     
-                    # 🚨 ONLY SKIP if we already have a position on the EXACT same market_id AND side
-                    existing_position = await self.db_manager.get_position_by_market_and_side(market_id, intended_side)
-                    
-                    if existing_position:
-                        self.logger.info(f"⏭️ SKIPPING {market_id} {intended_side} - exact position already exists (likely from immediate trade)")
+                    # Same guard as the immediate path: any non-voided row bars the market,
+                    # so a closed position (such as a stop-out) is not bought back.
+                    async with aiosqlite.connect(self.db_manager.db_path) as db:
+                        cursor = await db.execute(
+                            "SELECT 1 FROM positions WHERE market_id = ? AND status != 'voided' LIMIT 1",
+                            (market_id,)
+                        )
+                        already_traded = await cursor.fetchone()
+
+                    if already_traded:
+                        self.logger.info(f"⏭️ SKIPPING {market_id} {intended_side} - this market already has a position record")
                         continue
                     
                     # Never open the opposite side of a market we hold or rest: YES + NO
@@ -455,6 +465,11 @@ class UnifiedAdvancedTradingSystem:
                         target_confidence_change=exit_levels['target_confidence_change']
                     )
                     
+                    if not await clears_exit_stop(position, market_data):
+                        self.logger.info(f"Skipping {market_id} {intended_side}: the bid is missing or too close to the stop")
+                        results['failed_executions'] += 1
+                        continue
+
                     live_mode = getattr(settings.trading, "live_trading_enabled", False)
                     hold = entries.reserve(self.directional_capital, quantity, price)
                     if not hold:
@@ -638,7 +653,7 @@ async def run_unified_trading_system(
     """
     Main entry point for the unified advanced trading system.
     
-    Runs market making and directional trading under one capital budget.
+    Runs directional trading, and market making if it is enabled, under one capital budget.
     """
     logger = get_trading_logger("unified_trading_main")
     

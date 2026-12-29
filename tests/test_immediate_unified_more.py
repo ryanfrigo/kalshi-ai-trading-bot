@@ -12,6 +12,7 @@ import pytest
 
 from tests.entry_fakes import enable_fixture_mode
 
+from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.strategies.portfolio.immediate import (
     _calculate_simple_kelly,
     _coerce_volume,
@@ -120,9 +121,9 @@ def test_opposite_check_fails_closed_on_a_junk_orders_response(db, response):
 
 
 def test_immediate_one_side_at_99_is_not_a_collection_ticker(db):
-    # Wide book with a real NO edge: only both sides at 99c marks a collection ticker.
+    # A real NO edge: only both sides at 99c marks a collection ticker.
     with Captured() as cap:
-        immediate(db, FakeKalshi(v2_market(0.95, 0.99, 0.01, 0.05)), make_opp(0.60, 0.30))
+        immediate(db, FakeKalshi(v2_market(0.95, 0.99, 0.05, 0.05)), make_opp(0.60, 0.30))
     assert cap.execute.await_count == 1
     assert cap.position.side == "NO"
 
@@ -132,7 +133,7 @@ def test_immediate_one_side_at_99_is_not_a_collection_ticker(db):
 @pytest.mark.parametrize("predicted, book", [
     (0.70, (0.30, 0.80, 0.20, 0.70)),  # mid .55 looks like edge; the ask is above the estimate
     (0.60, (0.01, 0.99, 0.01, 0.99)),
-    (0.60, (0.40, 0.60, 0.40, 0.60)),  # paying exactly the estimate has no edge
+    (0.60, (0.59, 0.60, 0.40, 0.41)),  # paying exactly the estimate has no edge
 ])
 def test_allocation_refuses_yes_at_or_above_own_estimate(db, predicted, book):
     with Captured() as cap:
@@ -144,20 +145,20 @@ def test_allocation_refuses_yes_at_or_above_own_estimate(db, predicted, book):
 def test_allocation_refuses_no_at_or_above_own_estimate(db):
     # Estimate .30 YES means .70 NO; the NO ask is .75.
     with Captured() as cap:
-        result = allocate(db, FakeKalshi(v2_market(0.20, 0.30, 0.70, 0.75)), make_opp(0.60, 0.30))
+        result = allocate(db, FakeKalshi(v2_market(0.20, 0.26, 0.74, 0.75)), make_opp(0.60, 0.30))
     assert cap.execute.await_count == 0
     assert result["failed_executions"] == 1
 
 
 def test_allocation_refuses_no_only_five_points_below_forecast(db):
     with Captured() as cap:
-        allocate(db, FakeKalshi(v2_market(0.35, 0.40, 0.60, 0.65)), make_opp(0.60, 0.30))
+        allocate(db, FakeKalshi(v2_market(0.35, 0.36, 0.64, 0.65)), make_opp(0.60, 0.30))
     cap.execute.assert_not_awaited()
 
 
 def test_allocation_refuses_yes_one_cent_below_own_estimate(db):
     with Captured() as cap:
-        allocate(db, FakeKalshi(v2_market(0.40, 0.59, 0.41, 0.60)), make_opp(0.40, 0.60))
+        allocate(db, FakeKalshi(v2_market(0.58, 0.59, 0.41, 0.42)), make_opp(0.40, 0.60))
     cap.execute.assert_not_awaited()
 
 
@@ -198,7 +199,7 @@ def test_allocation_without_a_matching_opportunity_trades_nothing(db):
 
 
 def test_allocation_shrinks_to_the_first_size_the_limits_allow(db):
-    kalshi = FakeKalshi(v2_market(0.40, 0.50, 0.50, 0.60))
+    kalshi = FakeKalshi(v2_market(0.49, 0.50, 0.50, 0.51))
     limits = AsyncMock(side_effect=[(False, "big"), (False, "big"), (True, "ok")])
     with Captured() as cap, patch("kalshi_toolbox.utils.position_limits.check_can_add_position", limits):
         allocate(db, kalshi, make_opp(0.40, 0.70))
@@ -208,7 +209,7 @@ def test_allocation_shrinks_to_the_first_size_the_limits_allow(db):
 
 @pytest.mark.parametrize("count", [50, 1])
 def test_allocation_refuses_when_no_size_fits(db, count):
-    kalshi = FakeKalshi(v2_market(0.40, 0.50, 0.50, 0.60))
+    kalshi = FakeKalshi(v2_market(0.49, 0.50, 0.50, 0.51))
     manager = MagicMock(max_positions=10, _get_position_count=AsyncMock(return_value=count))
     with Captured() as cap, \
             patch("kalshi_toolbox.utils.position_limits.check_can_add_position", AsyncMock(return_value=(False, "no"))), \
@@ -219,7 +220,7 @@ def test_allocation_refuses_when_no_size_fits(db, count):
 
 
 def test_allocation_refuses_when_cash_reserves_say_no(db):
-    kalshi = FakeKalshi(v2_market(0.40, 0.50, 0.50, 0.60))
+    kalshi = FakeKalshi(v2_market(0.49, 0.50, 0.50, 0.51))
     with Captured() as cap, \
             patch("kalshi_toolbox.utils.cash_reserves.check_can_trade_with_cash_reserves", AsyncMock(return_value=(False, "low"))):
         result = allocate(db, kalshi, make_opp(0.40, 0.70))
@@ -235,7 +236,7 @@ def test_allocation_without_market_data_trades_nothing(db):
 
 def test_allocation_allotment_below_one_contract_trades_nothing(db):
     with Captured() as cap:
-        allocate(db, FakeKalshi(v2_market(0.40, 0.50, 0.50, 0.60)), make_opp(0.40, 0.70), directional=4.0)
+        allocate(db, FakeKalshi(v2_market(0.49, 0.50, 0.50, 0.51)), make_opp(0.40, 0.70), directional=4.0)
     assert cap.execute.await_count == 0
 
 
@@ -243,20 +244,20 @@ def test_allocation_row_that_cannot_be_added_is_not_executed(db, monkeypatch):
     enable_fixture_mode(monkeypatch)
     db.add_position = AsyncMock(return_value=None)
     with Captured() as cap:
-        allocate(db, FakeKalshi(v2_market(0.40, 0.50, 0.50, 0.60)), make_opp(0.40, 0.70))
+        allocate(db, FakeKalshi(v2_market(0.49, 0.50, 0.50, 0.51)), make_opp(0.40, 0.70))
     assert cap.execute.await_count == 0
 
 
 def test_allocation_counts_a_failed_execution(db, monkeypatch):
     enable_fixture_mode(monkeypatch)
     with Captured(execute_result=False):
-        result = allocate(db, FakeKalshi(v2_market(0.40, 0.50, 0.50, 0.60)), make_opp(0.40, 0.70))
+        result = allocate(db, FakeKalshi(v2_market(0.49, 0.50, 0.50, 0.51)), make_opp(0.40, 0.70))
     assert result == {"positions_created": 0, "paper_previews": 0, "total_capital_used": 0.0,
                       "successful_executions": 0, "failed_executions": 1}
 
 
 def test_allocation_error_on_one_market_is_counted_and_trades_nothing(db):
-    kalshi = FakeKalshi(v2_market(0.40, 0.50, 0.50, 0.60))
+    kalshi = FakeKalshi(v2_market(0.49, 0.50, 0.50, 0.51))
     kalshi.get_market = AsyncMock(side_effect=RuntimeError("boom"))
     with Captured() as cap:
         result = allocate(db, kalshi, make_opp(0.40, 0.70))
@@ -661,7 +662,8 @@ def test_market_making_stops_at_no_opportunities(db):
     assert s.market_maker.execute_market_making_strategy.call_count == 0
 
 
-def test_market_making_takes_one_opportunity_per_hundred_dollars(db):
+def test_market_making_takes_one_opportunity_per_hundred_dollars(db, monkeypatch):
+    monkeypatch.setattr(settings.trading, "enable_market_making", True)
     s = make_system(db, FakeKalshi(None))
     s.market_making_capital = 250.0
     execute = AsyncMock(return_value={"orders_placed": 4, "expected_profit": 2.0})

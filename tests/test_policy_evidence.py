@@ -195,3 +195,10 @@ def test_repeated_page_does_not_manufacture_extra_evidence(improve):
     wet, _ = improve(FakeKalshi(rows), as_json=True)
     assert dry["policy"] == wet["policy"] and wet["policy"]["meta"]["settled_n"] == 5
     assert len(Path(DEFAULT_SETTLEMENTS_PATH).read_text().splitlines()) == 5
+
+
+def test_a_void_recorded_as_a_loss_by_an_earlier_release_keeps_its_fingerprint():
+    from kalshi_toolbox.agent.policy_history import history
+
+    old, new = ({"ticker": "V", "outcome": {"won": won, "pnl": 0.0}} for won in (False, None))
+    assert history([old], []) == history([new], [])

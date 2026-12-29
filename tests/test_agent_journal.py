@@ -68,3 +68,9 @@ def test_summarize_ignores_unsettled_in_winrate():
     s = summarize_journal(recs)
     assert s["settled"] == 0
     assert s["win_rate"] is None  # undefined, not a crash
+
+
+def test_an_undecided_outcome_counts_in_pnl_and_not_in_the_win_rate():
+    records = [{"outcome": {"won": True, "pnl": 1.0}}, {"outcome": {"won": None, "pnl": -0.5}}]
+    s = summarize_journal(records)
+    assert (s["settled"], s["wins"], s["win_rate"], s["pnl"]) == (2, 1, 1.0, 0.5)

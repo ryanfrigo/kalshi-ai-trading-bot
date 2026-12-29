@@ -20,7 +20,7 @@ from typing import Any, Dict, Optional, Tuple
 from kalshi_toolbox.agent import journal, journal_store
 from kalshi_toolbox.agent.brief import account_brief as account_brief
 from kalshi_toolbox.agent.runtime import RuntimeConflict, record_path
-from kalshi_toolbox.clients.kalshi_client import KalshiOrderNotSent, KalshiOrderOutcomeUnknown
+from kalshi_toolbox.clients.kalshi_client import KalshiAPIError, KalshiOrderNotSent, KalshiOrderOutcomeUnknown
 from kalshi_toolbox.utils.account_pages import (
     filtered_page, hundredths, position_row_units, position_units, remaining_units,
 )
@@ -225,6 +225,16 @@ async def _submit_once(
         raise
     except KalshiOrderOutcomeUnknown:
         reply = None
+    except KalshiAPIError as exc:
+        # Only a definitive rejection releases the hold. Any other status stays pending.
+        if exc.status_code in (400, 401, 403, 404, 422):
+            try:
+                journal_store.finish_order(reservation, dict(
+                    record, client_order_id=request_id, voided=True, voided_reason="exchange rejected",
+                ))
+            except Exception:
+                logger.warning("Could not record a rejection. Check pending orders before resuming.")
+        raise
     receipt = direct_receipt(
         reply, client_order_id=request_id, side=side.upper(), requested=request["count"],
         limit_cents=request[side + "_price"], action=request["action"],
