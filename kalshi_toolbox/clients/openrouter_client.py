@@ -62,18 +62,22 @@ MODEL_PRICING: Dict[str, Dict[str, float]] = {
         "input_per_1k": 0.002,
         "output_per_1k": 0.012,
     },
+    "google/gemini-3.1-pro-preview": {
+        "input_per_1k": 0.002,
+        "output_per_1k": 0.012,
+    },
     "deepseek/deepseek-v3.2": {
-        "input_per_1k": 0.00014,
-        "output_per_1k": 0.00028,
+        "input_per_1k": 0.00026,
+        "output_per_1k": 0.00038,
     },
 }
 
 # Ordered fallback chain -- if the requested model fails, try the next one.
 DEFAULT_FALLBACK_ORDER: List[str] = [
-    "anthropic/claude-sonnet-4",
+    "anthropic/claude-sonnet-4.5",
     "openai/gpt-4.1",
-    "google/gemini-2.5-pro-preview",
-    "deepseek/deepseek-r1",
+    "google/gemini-3.1-pro-preview",
+    "deepseek/deepseek-v3.2",
 ]
 
 
@@ -121,7 +125,7 @@ class OpenRouterClient(DailyBudget, TradingLoggerMixin):
     def __init__(
         self,
         api_key: Optional[str] = None,
-        default_model: str = "anthropic/claude-sonnet-4",
+        default_model: str = "anthropic/claude-sonnet-4.5",
         db_manager: Any = None,
     ):
         self.api_key = api_key or settings.api.openrouter_api_key
