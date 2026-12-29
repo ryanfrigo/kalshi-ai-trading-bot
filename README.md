@@ -311,7 +311,7 @@ tests/          the suite
 
 ```bash
 pytest -q                          # no credentials needed; live tests are skipped
-black kalshi_toolbox tests
+black <files you changed>          # leave unrelated reformatting out
 ```
 
 Tests marked `live` talk to the real API and stay skipped unless you set `RUN_LIVE_TESTS=1` and pass `-m live`. See [CONTRIBUTING.md](CONTRIBUTING.md).
