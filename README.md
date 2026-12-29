@@ -41,7 +41,7 @@ Then see it work, with no account:
 
 `demo` runs two bots on 30 days of fictional markets with $1,000 each. The first uses a synthetic forecast and gains $53.41. The second requests 100,000 YES contracts on every market and loses $485.69. Each order is capped at 10% of equity including estimated fees. The risk governor blocks new buys on 19 days, but existing positions can still lose money. Try a different seed to see how the result changes.
 
-Seed 6 is the default because it shows both halves. Across seeds 1 to 40 the good bot made money in 31 runs and the reckless one lost in 28; try `--seed 2` to watch the reckless bot get lucky.
+Seed 6 is the default because it shows both halves. Across seeds 1 to 40 the good bot made money in 31 runs and the reckless one lost in 30; try `--seed 2` to watch the reckless bot get lucky.
 
 ## What's in the box
 
@@ -145,7 +145,7 @@ async def main():
 asyncio.run(main())
 ```
 
-The [examples](examples/) include nine runnable scripts.
+The [examples](examples/) include ten runnable scripts.
 
 | Script | Shows |
 |---|---|
@@ -158,6 +158,7 @@ The [examples](examples/) include nine runnable scripts.
 | `07_backtest_strategy.py` | A strategy file for `cli.py backtest`: the follow-the-book baseline |
 | `08_compare_strategies.py` | Test two rules on later events and at worse prices, offline |
 | [`09_forward_check.py`](examples/09_forward_check.py) | [Record decisions before close](docs/PAPER_STUDY.md#record-decisions-before-settlement), then score the same fills without rerunning a strategy or model |
+| [`10_settlement_delay.py`](examples/10_settlement_delay.py) | [Test whether delayed payouts block later entries](docs/PAPER_STUDY.md), offline |
 
 ## Use it from the command line
 
