@@ -510,3 +510,19 @@ def test_mismatched_envelope_cannot_confirm_the_nested_order(tmp_path, changes):
         tmp_path, AsyncMock(return_value={**_order(10, "executed"), **changes})
     )
     assert result == "unchanged" and row[2] == "o1" and not logs
+
+
+@pytest.mark.parametrize("fill,status", [(10, "executed"), (4, "resting")])
+def test_late_fill_keeps_the_strategy_for_the_performance_report(tmp_path, fill, status):
+    async def go():
+        db = await _db(tmp_path)
+        async with aiosqlite.connect(db.db_path) as conn:
+            await conn.execute("UPDATE positions SET strategy = 'S'")
+            await conn.commit()
+        (pos,) = await db.get_open_live_positions()
+        client = AsyncMock()
+        client.get_order = AsyncMock(return_value=_order(fill, status))
+        await reconcile_resting_exit(pos, client, db)
+        return await db.get_all_trade_logs(), await db.get_performance_by_strategy()
+    (log,), report = asyncio.run(go())
+    assert log.strategy == "S" and list(report) == ["S"]

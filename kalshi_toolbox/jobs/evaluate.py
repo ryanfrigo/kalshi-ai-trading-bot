@@ -205,7 +205,7 @@ async def analyze_trading_performance(db_manager: DatabaseManager) -> Dict:
                 CASE 
                     WHEN rationale LIKE '%market_resolution%' THEN 'market_resolution'
                     WHEN rationale LIKE '%stop_loss%' THEN 'stop_loss'
-                    WHEN rationale LIKE '%take_profit%' THEN 'take_profit'
+                    WHEN rationale LIKE '%take_profit%' OR rationale LIKE '%profit_take%' THEN 'take_profit'
                     WHEN rationale LIKE '%time_based%' THEN 'time_based'
                     ELSE 'other'
                 END as exit_reason,

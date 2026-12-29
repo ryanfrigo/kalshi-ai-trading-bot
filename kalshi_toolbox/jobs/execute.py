@@ -637,8 +637,9 @@ async def reconcile_resting_exit(position: Position, kalshi_client: KalshiClient
             await db_manager.set_exit_order(position.id, oid, position.exit_order_filled,
                                             expected=position)
         return "unchanged"
-    log = TradeLog(market_id=ticker, side=position.side, entry_price=position.entry_price,
-                   exit_price=price, quantity=new, pnl=(price - position.entry_price) * new,
+    log = TradeLog(market_id=ticker, side=position.side, strategy=position.strategy,
+                   entry_price=position.entry_price, exit_price=price, quantity=new,
+                   pnl=(price - position.entry_price) * new,
                    entry_timestamp=position.timestamp, exit_timestamp=datetime.now(),
                    rationale=f"{position.rationale} | EXIT: resting exit {oid} filled later")
     if new >= round(position.quantity, 2):
