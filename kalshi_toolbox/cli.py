@@ -1332,7 +1332,7 @@ def cmd_close_all(args: argparse.Namespace) -> None:
 
     async def _close() -> int:
         """Returns how many positions it could not sell or could not read."""
-        from kalshi_toolbox.clients.kalshi_client import KalshiClient
+        from kalshi_toolbox.clients.kalshi_client import KalshiClient, KalshiOrderNotSent
         from kalshi_toolbox.jobs.execute import _order_outcome, _sellable_contracts
         from kalshi_toolbox.utils.account_pages import clean_response, fetch_all_pages, iter_account_pages
         from kalshi_toolbox.utils.order_receipts import check_resting_page, exit_acknowledgment
@@ -1442,6 +1442,10 @@ def cmd_close_all(args: argparse.Namespace) -> None:
 
                 try:
                     resp = await client.place_order(**order_params)
+                except KalshiOrderNotSent as exc:
+                    print(f"  ❌ {ticker}: not sent, {exc}")
+                    failed += 1
+                    continue
                 except Exception:
                     print(f"  ❌ {ticker}: sell unconfirmed. Check order status before retrying.")
                     failed += 1
