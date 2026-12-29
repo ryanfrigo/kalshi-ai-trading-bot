@@ -121,6 +121,8 @@ def update_env(env_path: Path, values: dict[str, str]) -> None:
         name = line.split("=", 1)[0].strip()
         if "=" in line and name in remaining:
             out.append(_env_line(name, remaining.pop(name)))
+        elif "=" in line and name in values:
+            continue  # dotenv uses the last line, so a duplicate would undo the new value
         else:
             out.append(line)
     out.extend(_env_line(name, value) for name, value in remaining.items())
