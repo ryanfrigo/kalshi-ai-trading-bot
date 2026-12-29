@@ -20,6 +20,8 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 
+from kalshi_toolbox.utils.paths import project_root
+
 KEYS_PAGE = "https://kalshi.com/account/profile"
 SIGNUP_PAGE = "https://kalshi.com/r/2305673f-4084-4dfe-b20a-c24d8979d4f6?utm_campaign=referral&utm_medium=hub_card"
 KEY_FILE_NAME = "kalshi_private_key.pem"
@@ -34,12 +36,6 @@ KEY_ID_EXAMPLE = "a952bcbe-ec3b-4b5b-b8f9-11dae589608c"
 
 class SetupError(Exception):
     """A problem the user can fix; the message is shown as it is."""
-
-
-def project_root() -> Path:
-    """The checkout when the bot runs from one, else the current folder."""
-    pkg_parent = Path(__file__).resolve().parent.parent
-    return pkg_parent if (pkg_parent / "pyproject.toml").exists() else Path.cwd()
 
 
 def key_kind(pem: bytes) -> str:

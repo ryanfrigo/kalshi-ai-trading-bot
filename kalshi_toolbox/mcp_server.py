@@ -195,8 +195,9 @@ async def scores() -> List[Dict[str, Any]]:
     """Current category scores, win rates, ROI, and allocation limits from the
     scoring system (score < 30 = BLOCKED). Read-only. Mirrors ``cli.py scores``."""
     from kalshi_toolbox.strategies.category_scorer import CategoryScorer
+    from kalshi_toolbox.utils.paths import project_root
 
-    scorer = CategoryScorer()
+    scorer = CategoryScorer(db_path=str(project_root() / "trading_system.db"))
     await scorer.initialize()
     return await scorer.get_all_scores()
 
@@ -205,11 +206,11 @@ async def scores() -> List[Dict[str, Any]]:
 async def history(limit: int = 50) -> Dict[str, Any]:
     """Closed-trade history: overall win-rate/P&L plus recent trades from the local
     trading database. Read-only. Mirrors ``cli.py history``."""
-    from pathlib import Path
-
     import aiosqlite
 
-    db_path = Path(__file__).resolve().parent.parent / "trading_system.db"
+    from kalshi_toolbox.utils.paths import project_root
+
+    db_path = project_root() / "trading_system.db"
     if not db_path.exists():
         return {"error": "no trading database found", "trades": []}
 
@@ -345,13 +346,13 @@ async def close(
 
 def main() -> None:
     """Run the MCP server over stdio (the transport MCP clients launch)."""
-    mcp.run()
     import sys
 
     import structlog
 
     # stdout carries the protocol; structlog prints there unless told otherwise.
     structlog.configure(logger_factory=structlog.PrintLoggerFactory(file=sys.stderr))
+    mcp.run()
 
 
 if __name__ == "__main__":

@@ -1140,8 +1140,9 @@ def cmd_history(args: argparse.Namespace) -> None:
 
     async def _history():
         import aiosqlite
+        from kalshi_toolbox.utils.paths import project_root
 
-        db_path = Path(__file__).parent.parent / "trading_system.db"
+        db_path = project_root() / "trading_system.db"
         if not db_path.exists():
             print("No trading database found.")
             return
@@ -1526,7 +1527,8 @@ def cmd_health(args: argparse.Namespace) -> None:
     print()
 
     # 1. .env file
-    env_path = Path(__file__).parent.parent / ".env"
+    from kalshi_toolbox.utils.paths import project_root
+    env_path = project_root() / ".env"
     if env_path.exists():
         ok(".env file exists")
     else:
@@ -1534,6 +1536,7 @@ def cmd_health(args: argparse.Namespace) -> None:
 
     # 2. Required environment variables
     from dotenv import load_dotenv
+    load_dotenv(env_path)
     load_dotenv()
 
     for var, placeholder in (

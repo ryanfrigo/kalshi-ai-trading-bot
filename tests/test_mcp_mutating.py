@@ -593,9 +593,8 @@ def _snapshot(root: Path):
 async def test_read_only_tools_send_only_gets_and_never_touch_the_order_path(ex, tmp_path):
     import sqlite3
     ex.positions["T-A"] = "3.00"
-    # history reads <repo>/trading_system.db relative to the module file: point it at tmp
-    fake_src = tmp_path / "repo" / "kalshi_toolbox"
-    fake_src.mkdir(parents=True)
+    # history and scores use <repo>/trading_system.db: point it at tmp
+    (tmp_path / "repo").mkdir()
     db = tmp_path / "repo" / "trading_system.db"
     con = sqlite3.connect(db)
     con.execute("CREATE TABLE trade_logs (market_id, side, entry_price, exit_price, quantity, "
@@ -603,9 +602,8 @@ async def test_read_only_tools_send_only_gets_and_never_touch_the_order_path(ex,
     con.execute("INSERT INTO trade_logs VALUES ('T-A','YES',0.4,0.5,1,0.1,'2026-01-01','x')")
     con.commit()
     con.close()
-    before_db = db.read_bytes()
 
-    with patch.object(server, "__file__", str(fake_src / "mcp_server.py")), \
+    with patch("kalshi_toolbox.utils.paths.project_root", lambda: tmp_path / "repo"), \
          patch.object(KalshiClient, "place_order", AsyncMock(side_effect=AssertionError("order"))):
         before = _snapshot(tmp_path)
         out = {
@@ -624,14 +622,17 @@ async def test_read_only_tools_send_only_gets_and_never_touch_the_order_path(ex,
     assert ex.gets_only() and ex.posts == [], [r for r in ex.log if r[0] != "GET"]
     assert out["brief"]["positions"][0]["ticker"] == "T-A"
     assert out["history"]["total_trades"] == 1
-    assert db.read_bytes() == before_db
+    con = sqlite3.connect(db)
+    assert con.execute("SELECT * FROM trade_logs").fetchall() == [
+        ("T-A", "YES", 0.4, 0.5, 1, 0.1, "2026-01-01", "x")]
+    con.close()
     # Local files those tools write (none is the account, none is an order):
     # The governor persists a baseline and its empty writer lock. Scores creates the
-    # category-score tables in ./trading_system.db. settle appends to the
+    # category-score tables in <repo>/trading_system.db. settle appends to the
     # settlements log only when there are new settlements (none here).
     changed = {k for k in after if before.get(k) != after[k]}
     baseline = "data/runtime/risk_governor_state.json"
-    assert changed == {baseline, baseline + ".lock", "trading_system.db"}, changed
+    assert changed == {baseline, baseline + ".lock", "repo/trading_system.db"}, changed
     assert after[baseline + ".lock"] == b""
     assert before.keys() <= after.keys()
 

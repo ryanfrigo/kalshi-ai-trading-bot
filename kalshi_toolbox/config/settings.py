@@ -8,7 +8,11 @@ from typing import Dict, List, Optional
 from dataclasses import dataclass, field
 from dotenv import load_dotenv
 
-# Load environment variables
+from kalshi_toolbox.utils.paths import project_root
+
+# Load environment variables: first the .env that `kalshi-bot setup` writes, then any .env
+# found upward from this file. Neither call replaces a variable that is already set.
+load_dotenv(project_root() / ".env")
 load_dotenv()
 
 
