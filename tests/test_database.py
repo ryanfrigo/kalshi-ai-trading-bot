@@ -2,7 +2,7 @@ import asyncio
 import json
 import os
 import pytest
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List
 
 from kalshi_toolbox.utils.database import DatabaseManager, Market
@@ -73,3 +73,17 @@ async def test_get_eligible_markets():
         # Manual teardown
         if os.path.exists(db_path):
             os.remove(db_path) 
+
+
+async def test_markets_that_left_the_feed_stop_being_eligible(tmp_path):
+    """Ingestion refreshes active markets only, so an old row has probably closed."""
+    manager = DatabaseManager(str(tmp_path / "t.db"))
+    await manager.initialize()
+    now = datetime.now()
+    expiry = int(now.timestamp()) + 86400
+    await manager.upsert_markets([
+        Market(name, "t", 0.5, 0.5, 9000, expiry, "c", "active", now - timedelta(minutes=age))
+        for name, age in (("GONE", 1800), ("LATE", 61), ("SLOW-CYCLE", 45), ("FRESH", 0))
+    ])
+    found = await manager.get_eligible_markets(volume_min=1, max_days_to_expiry=7)
+    assert {m.market_id for m in found} == {"SLOW-CYCLE", "FRESH"}

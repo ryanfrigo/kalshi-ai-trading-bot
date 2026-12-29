@@ -371,6 +371,9 @@ class DatabaseManager(TradingLoggerMixin):
         """
         now_ts = int(datetime.now().timestamp())
         max_expiry_ts = now_ts + (max_days_to_expiry * 24 * 60 * 60)
+        # Ingestion refreshes active markets only. A row it stopped refreshing has
+        # probably closed. One pass can take 16+ minutes, plus the wait between passes.
+        refreshed_after = (datetime.now() - timedelta(minutes=60)).isoformat()
 
         async with aiosqlite.connect(self.db_path) as db:
             db.row_factory = aiosqlite.Row
@@ -381,8 +384,9 @@ class DatabaseManager(TradingLoggerMixin):
                     expiration_ts > ? AND
                     expiration_ts <= ? AND
                     status = 'active' AND
-                    has_position = 0
-            """, (volume_min, now_ts, max_expiry_ts))
+                    has_position = 0 AND
+                    last_updated >= ?
+            """, (volume_min, now_ts, max_expiry_ts, refreshed_after))
             rows = await cursor.fetchall()
             
             markets = []
