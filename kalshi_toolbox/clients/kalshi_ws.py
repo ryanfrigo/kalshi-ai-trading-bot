@@ -255,6 +255,9 @@ class KalshiWebSocket(TradingLoggerMixin):
                 additional_headers=headers,
                 ping_interval=_PING_INTERVAL_S,
                 ping_timeout=_PING_TIMEOUT_S,
+                # A full receive queue stops the library reading, so slow
+                # callbacks would hide the pong and drop a healthy connection.
+                max_queue=None,
                 close_timeout=5,
             )
             self._state = ConnectionState.CONNECTED
@@ -466,8 +469,7 @@ class KalshiWebSocket(TradingLoggerMixin):
         snapshot ("Always replace your local book with a received snapshot
         before applying subsequent deltas"). A repeated ``subscribe`` alone does
         not resync, so we request ``update_subscription`` / ``get_snapshot``
-        (https://docs.kalshi.com/websockets/websocket-connection, which lists
-        the action but gives no example; the payload below follows its schema).
+        with the sid's market tickers (https://docs.kalshi.com/asyncapi.yaml).
 
         Duplicate or older seq -> dropped. Gap -> the out-of-order message is
         dropped, a snapshot is requested, and deltas for that sid stay dropped
@@ -509,11 +511,16 @@ class KalshiWebSocket(TradingLoggerMixin):
 
     async def _request_snapshot(self, sid: int) -> None:
         """Ask the server to resend an orderbook_snapshot for every market on ``sid``."""
+        params: Dict[str, Any] = {"sid": sid, "action": "get_snapshot"}
+        # Without a market the exchange refuses the request with error code 14.
+        tickers = self._sid_info.get(sid, (None, set()))[1]
+        if tickers:
+            params["market_tickers"] = sorted(tickers)
         try:
             await self._ws.send(json.dumps({
                 "id": self._next_msg_id(),
                 "cmd": "update_subscription",
-                "params": {"sid": sid, "action": "get_snapshot"},
+                "params": params,
             }))
             self._awaiting_snapshot[sid].requested = True
         except Exception as exc:
@@ -655,10 +662,24 @@ class KalshiWebSocket(TradingLoggerMixin):
         if msg_type == "ok":
             self._record_ok(msg)
             return
+        if msg_type == "error":
+            body = msg.get("msg")
+            code = body.get("code") if isinstance(body, dict) else None
+            # A sequenced error takes a place in the count too. Code 25 means the
+            # exchange dropped messages, so leave that gap to force a resync.
+            if code != 25:
+                self._record_ok(msg)
+            self.logger.warning(
+                "Kalshi WebSocket error",
+                sid=msg.get("sid"),
+                code=code,
+                error=body.get("msg") if isinstance(body, dict) else body,
+            )
+            return
 
         channel = channel_map.get(msg_type)
         if channel is None:
-            # Errors, etc. -- log and skip
+            # Log and skip
             self.logger.debug("Unhandled message type", msg_type=msg_type)
             return
 

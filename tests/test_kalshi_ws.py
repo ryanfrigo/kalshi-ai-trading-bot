@@ -450,6 +450,35 @@ async def test_connection_that_answers_pings_is_kept(ws, monkeypatch, fast_keepa
         await asyncio.wait_for(task, 5)
 
 
+async def test_slow_callback_with_a_backlog_keeps_the_connection(ws, monkeypatch, fast_keepalive):
+    """The library must keep reading pongs while callbacks work through a backlog."""
+    connections, got, done = [], [], asyncio.Event()
+    total = 60
+
+    async def peer(conn):
+        connections.append(conn)
+        for n in range(total):
+            await conn.send(json.dumps({"type": "ticker", "n": n}))
+        await conn.wait_closed()
+
+    async def slow(msg):
+        await _REAL_SLEEP(0.03)
+        got.append(msg["n"])
+        if len(got) == total:
+            done.set()
+
+    ws.on_ticker(slow)
+    async with serve(peer, "127.0.0.1", 0, ping_interval=None) as server:
+        port = server.sockets[0].getsockname()[1]
+        monkeypatch.setattr(kalshi_ws.settings.api, "kalshi_base_url", f"http://127.0.0.1:{port}")
+        await ws.connect()
+        task = asyncio.create_task(ws.run())
+        await asyncio.wait_for(done.wait(), 15)
+        assert got == list(range(total)) and len(connections) == 1
+        await ws.close()
+        await asyncio.wait_for(task, 5)
+
+
 # ------------------------------------------------------------------- reconnect
 
 
@@ -830,7 +859,7 @@ async def test_snapshot_timeout_unsubscribes_then_resubscribes_and_tracks_new_si
     await ws._dispatch(_ob("orderbook_delta", 9, 2))
     assert [(g[0], g[1]) for g in got] == [(9, 1), (9, 2)]
     await ws._dispatch(_ob("orderbook_delta", 9, 5))  # gap on the NEW sid is detected
-    assert sock.sent[-1]["params"] == {"sid": 9, "action": "get_snapshot"}
+    assert sock.sent[-1]["params"] == {"sid": 9, "market_tickers": ["A"], "action": "get_snapshot"}
 
 
 async def test_fallback_fires_only_once_per_gap(ws, transport, clock):
@@ -937,6 +966,27 @@ async def test_ok_reply_does_not_hide_a_gap_or_end_a_resync(ws, transport):
     await ws._dispatch(_ok(7, 2))
     await ws._dispatch(_ob("orderbook_delta", 7, 3))  # still waiting for the snapshot
     assert [g[1] for g in got] == [1]
+
+
+async def test_sequenced_error_reply_does_not_open_a_gap(ws, transport):
+    """Kalshi documents ``seq`` on subscription-scoped errors too."""
+    sock = await _connected(ws, transport)
+    got = await _collecting(ws)
+    await ws._dispatch(_ob("orderbook_snapshot", 7, 1))
+    await ws._dispatch(json.dumps({"type": "error", "sid": 7, "seq": 2, "msg": {"code": 27, "msg": "Too many requests"}}))
+    await ws._dispatch(_ob("orderbook_delta", 7, 3))
+    assert [g[1] for g in got] == [1, 3]
+    assert sock.sent == []
+
+
+async def test_overflow_error_still_forces_a_resync(ws, transport):
+    sock = await _connected(ws, transport)
+    got = await _collecting(ws)
+    await ws._dispatch(_ob("orderbook_snapshot", 7, 1))
+    await ws._dispatch(json.dumps({"type": "error", "sid": 7, "seq": 2, "msg": {"code": 25, "msg": "overflow"}}))
+    await ws._dispatch(_ob("orderbook_delta", 7, 3))
+    assert [g[1] for g in got] == [1]
+    assert sock.sent[-1]["params"]["action"] == "get_snapshot"
 
 
 async def test_ok_without_a_baseline_or_sid_is_ignored(ws, transport):
