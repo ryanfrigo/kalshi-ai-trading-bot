@@ -12,10 +12,15 @@ STRATEGY:
 - Position size: max 10% of portfolio value per position (Kelly optional)
 
 KEY INSIGHT: We estimate true probability dynamically:
-- YES last price is our primary signal (lower = more certain NO wins)
+- The signal is the higher of the YES last price and the current YES bid
+  (lower = more certain NO wins). A YES bid above the last trade means the
+  market moved against NO, so it lowers the estimate.
 - Time to expiry amplifies certainty (if YES is at 3¢ with 2 days left, it's ~99%)
 - We compare our EV estimate to the actual NO ask price
-- Edge = EV - NO ask. Only trade when edge > 3¢.
+- Edge = EV - NO ask. Only trade when edge is at least 3¢.
+- Edge comes only from the time bump: at most 4¢ inside 24 hours, 3¢ inside
+  72 hours and 2¢ beyond that. With the default 3¢ minimum there are no
+  signals beyond 72 hours.
 
 Integrated with the repo's KalshiClient and DatabaseManager.
 Available via: python cli.py run --safe-compounder
@@ -623,6 +628,15 @@ class SafeCompounder:
             if lowest_no_ask < self.min_no_ask:
                 continue
 
+            yes_last_val = float(m.get("last_price_dollars", 0) or m.get("last_price", 0) or 0)
+            # Convert cents to dollars if needed
+            if yes_last_val > 1.0:
+                yes_last_val = yes_last_val / 100.0
+
+            # A YES bid above the last trade is newer evidence against NO, not edge.
+            true_no_prob = min(true_no_prob, estimate_true_no_prob(
+                max(yes_last_val, highest_yes_bid), m["_hours_to_expiry"]))
+
             edge = true_no_prob - lowest_no_ask
             if edge < self.min_edge:
                 continue
@@ -636,11 +650,6 @@ class SafeCompounder:
             days = m["_days_to_expiry"] if m["_days_to_expiry"] > 0 else 1
             annualized_roi = (profit_per_contract / our_price) * (365 / days) * 100
 
-            yes_last_val = float(m.get("last_price_dollars", 0) or m.get("last_price", 0) or 0)
-            # Convert cents to dollars if needed
-            if yes_last_val > 1.0:
-                yes_last_val = yes_last_val / 100.0
-            
             opportunities.append({
                 "ticker": ticker,
                 "title": m.get("title", "")[:70],

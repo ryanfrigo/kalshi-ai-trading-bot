@@ -235,12 +235,30 @@ def test_edge_of_exactly_three_cents_is_accepted():
     assert len(_scan(_market(last="0.05", hours=10), yes_bid="0.04")) == 1
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    f"{SRC}:601-602 edge = true - ask is float subtraction compared with `< 0.03`: a true 3c "
-    "edge computes as 0.0299999 and is rejected (14 yes_last/horizon/bid combos). "
-    "Example: yes_last .05, 400h, YES bid .08 -> est .95, ask .92, edge 2.9999c. Misses a valid trade."))
 def test_float_drift_does_not_reject_an_exact_three_cent_edge():
-    assert len(_scan(_market(last="0.05", hours=400), yes_bid="0.08")) == 1
+    # Within 24h a YES price of 6c to 10c carries a 3c bump, so each edge is exactly 3c.
+    for bid in range(6, 11):
+        assert len(_scan(_market(last="0.05", hours=10), yes_bid=f"{bid / 100:.2f}")) == 1
+
+
+@pytest.mark.parametrize("hours", [12, 48, 100, 720])
+def test_a_yes_bid_above_the_last_trade_is_not_edge(hours):
+    # YES last 5c, bid now 18c: the market moved 13c against NO since that trade.
+    assert _scan(_market(last="0.05", hours=hours), yes_bid="0.18") == []
+
+
+def test_estimate_uses_the_yes_bid_when_it_is_above_the_last_trade():
+    (opp,) = _scan(_market(last="0.02", hours=10), yes_bid="0.05")
+    assert opp["yes_last"] == pytest.approx(0.02)
+    assert opp["true_no_prob"] == pytest.approx(0.99) and opp["edge"] == pytest.approx(0.04)
+    # A last trade above the bid still lowers the estimate.
+    assert _scan(_market(last="0.10", hours=10), yes_bid="0.05") == []
+
+
+@pytest.mark.parametrize("last", [0.01, 0.03, 0.05, 0.10, 0.20])
+def test_no_signal_beyond_72_hours_at_the_default_minimum_edge(last):
+    for bid in range(1, 20):
+        assert _scan(_market(last=f"{last:.2f}", hours=100), yes_bid=f"{bid / 100:.2f}") == []
 
 
 def test_v1_cent_orderbook_keys_are_still_read():
@@ -306,7 +324,8 @@ def test_null_title_does_not_abort_candidate_filtering():
 
 
 def test_null_close_time_does_not_abort_the_opportunity_scan():
-    assert len(_scan({**_market(), "close_time": None})) == 1
+    # No close time reads as 30 days, where the estimate carries no edge of its own.
+    assert len(_scan({**_market(), "close_time": None}, min_edge=-0.01)) == 1
 
 
 def test_bad_rows_are_skipped_and_good_rows_kept_in_one_batch():
