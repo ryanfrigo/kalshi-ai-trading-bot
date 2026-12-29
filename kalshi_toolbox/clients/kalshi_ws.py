@@ -59,8 +59,9 @@ def _now() -> float:
     return time.monotonic()
 
 
-# Keepalive interval
+# Keepalive: ping this often, and drop the connection if no pong arrives in time
 _PING_INTERVAL_S = 10.0
+_PING_TIMEOUT_S = 10.0
 
 
 class ConnectionState(str, Enum):
@@ -103,7 +104,8 @@ class KalshiWebSocket(TradingLoggerMixin):
         * Subscribe / unsubscribe to orderbook_delta, ticker, trade, fill channels.
         * Per-channel callback registration (``on_ticker``, ``on_orderbook``, etc.).
         * Automatic reconnection with exponential backoff.
-        * Periodic ping/pong keepalive (every 10 s).
+        * Ping/pong keepalive (every 10 s); no pong within 10 s fails the
+          connection, and ``run()`` reconnects.
         * Graceful shutdown via ``close()``.
         * Publishes events to the global :class:`EventBus` for system-wide consumption.
 
@@ -251,8 +253,8 @@ class KalshiWebSocket(TradingLoggerMixin):
             self._ws = await websockets.connect(
                 ws_url,
                 additional_headers=headers,
-                ping_interval=None,   # we handle pings ourselves
-                ping_timeout=None,
+                ping_interval=_PING_INTERVAL_S,
+                ping_timeout=_PING_TIMEOUT_S,
                 close_timeout=5,
             )
             self._state = ConnectionState.CONNECTED
@@ -669,9 +671,6 @@ class KalshiWebSocket(TradingLoggerMixin):
         self._should_run = True
         self.logger.info("WebSocket event loop started")
 
-        # Start the keepalive ping task
-        ping_task = asyncio.create_task(self._keepalive_loop())
-
         try:
             while self._should_run:
                 try:
@@ -681,8 +680,8 @@ class KalshiWebSocket(TradingLoggerMixin):
                     raw = await asyncio.wait_for(self._ws.recv(), timeout=wait)
                     await self._dispatch(raw)
                 except asyncio.TimeoutError:
-                    # No message received within 30s -- normal, the ping keeps
-                    # the connection alive.
+                    # No message received within 30s -- normal. A dead connection
+                    # fails its keepalive ping and raises ConnectionClosed.
                     continue
                 except websockets.exceptions.ConnectionClosed as exc:
                     if not self._should_run:
@@ -705,25 +704,7 @@ class KalshiWebSocket(TradingLoggerMixin):
                     self._state = ConnectionState.DISCONNECTED
                     await self._reconnect()
         finally:
-            ping_task.cancel()
-            try:
-                await ping_task
-            except asyncio.CancelledError:
-                pass
             self.logger.info("WebSocket event loop stopped")
-
-    async def _keepalive_loop(self) -> None:
-        """Send periodic WebSocket pings to keep the connection alive."""
-        while self._should_run:
-            try:
-                await asyncio.sleep(_PING_INTERVAL_S)
-                if self._ws and self.is_connected:
-                    await self._ws.ping()
-                    self.logger.debug("Keepalive ping sent")
-            except asyncio.CancelledError:
-                break
-            except Exception as exc:
-                self.logger.warning("Keepalive ping failed", error=str(exc))
 
     # ------------------------------------------------------------------
     # Shutdown

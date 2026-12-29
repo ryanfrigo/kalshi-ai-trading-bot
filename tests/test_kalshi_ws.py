@@ -6,12 +6,14 @@ No network, no real credentials: a throwaway RSA key is generated per test and
 
 import asyncio
 import base64
+import hashlib
 import json
 
 import pytest
 import websockets.exceptions
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from websockets.asyncio.server import serve
 
 from kalshi_toolbox.clients import kalshi_ws
 from kalshi_toolbox.clients.kalshi_ws import (
@@ -53,7 +55,6 @@ class FakeWS:
         for item in inbox:
             self.inbox.put_nowait(item)
         self.sent = []
-        self.pings = 0
         self.closed = False
         self.close_raises = None
 
@@ -65,9 +66,6 @@ class FakeWS:
 
     async def send(self, data):
         self.sent.append(json.loads(data))
-
-    async def ping(self):
-        self.pings += 1
 
     async def close(self):
         self.closed = True
@@ -127,12 +125,10 @@ def bus():
 
 @pytest.fixture
 def delays(monkeypatch):
-    """Record backoff sleeps without waiting; park the keepalive loop."""
+    """Record backoff sleeps without waiting."""
     rec = []
 
     async def fake_sleep(d, *a):
-        if d == kalshi_ws._PING_INTERVAL_S:
-            await _REAL_SLEEP(3600)  # cancelled on shutdown
         rec.append(d)
         await _REAL_SLEEP(0)
 
@@ -397,36 +393,61 @@ async def test_async_context_manager_connects_and_closes(ws, transport):
     assert sock.closed and ws.state is ConnectionState.DISCONNECTED
 
 
-async def test_keepalive_pings_while_connected(ws, transport, monkeypatch):
-    sock = await _connected(ws, transport)
-    monkeypatch.setattr(kalshi_ws, "_PING_INTERVAL_S", 0.01)
-    ws._should_run = True
-    task = asyncio.create_task(ws._keepalive_loop())
-    await _REAL_SLEEP(0.1)
-    ws._should_run = False
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
-    assert sock.pings >= 2
+@pytest.fixture
+def fast_keepalive(monkeypatch):
+    monkeypatch.setattr(kalshi_ws, "_PING_INTERVAL_S", 0.05)
+    monkeypatch.setattr(kalshi_ws, "_PING_TIMEOUT_S", 0.5, raising=False)
+    monkeypatch.setattr(kalshi_ws, "_INITIAL_BACKOFF_S", 0.01)
 
 
-async def test_keepalive_survives_a_failed_ping(ws, transport, monkeypatch):
-    sock = await _connected(ws, transport)
-    monkeypatch.setattr(kalshi_ws, "_PING_INTERVAL_S", 0.01)
-    calls = {"n": 0}
+async def test_connection_that_stops_answering_pings_is_replaced(ws, monkeypatch, fast_keepalive):
+    """Real websockets client against a loopback peer that never sends a pong."""
+    handshakes = []
+    reconnected = asyncio.Event()
 
-    async def flaky():
-        calls["n"] += 1
-        if calls["n"] == 1:
-            raise OSError("ping failed")
+    async def mute_peer(reader, writer):
+        request = (await reader.readuntil(b"\r\n\r\n")).decode()
+        key = next(line.split(": ")[1] for line in request.split("\r\n") if line.lower().startswith("sec-websocket-key"))
+        accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
+        writer.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                     b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+        handshakes.append(1)
+        if len(handshakes) == 2:
+            reconnected.set()
+        while data := await reader.read(1024):
+            if data[0] == 0x88:  # close frame: drop the TCP connection, still without a pong
+                break
+        writer.close()
 
-    sock.ping = flaky
-    ws._should_run = True
-    task = asyncio.create_task(ws._keepalive_loop())
-    await _REAL_SLEEP(0.1)
-    ws._should_run = False
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
-    assert calls["n"] >= 2
+    server = await asyncio.start_server(mute_peer, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    monkeypatch.setattr(kalshi_ws.settings.api, "kalshi_base_url", f"http://127.0.0.1:{port}")
+    await ws.connect()
+    task = asyncio.create_task(ws.run())
+    try:
+        await asyncio.wait_for(reconnected.wait(), 4)
+    finally:
+        await ws.close()
+        await asyncio.wait_for(task, 5)
+        server.close()
+
+
+async def test_connection_that_answers_pings_is_kept(ws, monkeypatch, fast_keepalive):
+    connections = []
+
+    async def peer(conn):
+        connections.append(conn)
+        await conn.wait_closed()
+
+    async with serve(peer, "127.0.0.1", 0, ping_interval=None) as server:
+        port = server.sockets[0].getsockname()[1]
+        monkeypatch.setattr(kalshi_ws.settings.api, "kalshi_base_url", f"http://127.0.0.1:{port}")
+        await ws.connect()
+        task = asyncio.create_task(ws.run())
+        await _REAL_SLEEP(1.0)  # longer than one ping interval plus the pong timeout
+        assert ws.is_connected and len(connections) == 1
+        await ws.close()
+        await asyncio.wait_for(task, 5)
 
 
 # ------------------------------------------------------------------- reconnect
