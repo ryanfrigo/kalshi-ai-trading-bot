@@ -57,6 +57,42 @@ def test_it_refuses_to_unpack_over_a_git_checkout(tmp_path):
     assert sorted(p.name for p in target.iterdir()) == [".git"]
 
 
+def _run_installer(tmp_path, target):
+    env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "KALSHI_BOT_DIR": str(target),
+           "KALSHI_BOT_TARBALL": "file:///nonexistent.tar.gz"}
+    return subprocess.run(["sh", str(SCRIPT)], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+
+def test_it_refuses_a_worktree_or_submodule_where_dot_git_is_a_file(tmp_path):
+    target = tmp_path / "bot"
+    target.mkdir()
+    (target / ".git").write_text("gitdir: /elsewhere\n")
+    r = _run_installer(tmp_path, target)
+    assert r.returncode == 1 and "is a git checkout" in r.stderr
+
+
+def test_it_refuses_a_folder_with_other_files_in_it(tmp_path):
+    target = tmp_path / "bot"
+    target.mkdir()
+    (target / "README.md").write_text("MY NOTES")
+    r = _run_installer(tmp_path, target)
+    assert r.returncode == 1 and "is not empty" in r.stderr
+    assert (target / "README.md").read_text() == "MY NOTES"
+
+
+@pytest.mark.parametrize("name", [None, ".download.tar.gz", "kalshi_toolbox"])
+def test_an_empty_interrupted_or_installed_folder_goes_on_to_the_download(tmp_path, name):
+    target = tmp_path / "bot"
+    target.mkdir()
+    if name == "kalshi_toolbox":
+        (target / name).mkdir()
+        (target / ".env").write_text("X=1")
+    elif name:
+        (target / name).write_text("partial")
+    r = _run_installer(tmp_path, target)
+    assert r.returncode == 1 and "the download failed" in r.stderr
+
+
 def test_a_failed_download_stops_with_a_plain_message_and_installs_nothing(tmp_path):
     env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"],
            "KALSHI_BOT_TARBALL": "file:///nonexistent.tar.gz"}

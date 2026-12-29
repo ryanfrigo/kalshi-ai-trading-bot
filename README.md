@@ -29,7 +29,7 @@ On a Mac or Linux, paste one line into a terminal:
 curl -fsSL https://raw.githubusercontent.com/ryanfrigo/kalshi-ai-trading-bot/main/install.sh | sh
 ```
 
-It puts the bot in `~/kalshi-ai-trading-bot` with its own Python environment and writes a `bot` launcher; you don't need git, and there is no environment to activate. A machine with no Python 3.12 or 3.13 gets asked before [uv](https://docs.astral.sh/uv/) is installed to fetch one. Run the same line again to update (your keys and data stay). [`install.sh`](install.sh) is 132 lines; read it first if you don't pipe scripts into a shell.
+It puts the bot in `~/kalshi-ai-trading-bot` with its own Python environment and writes a `bot` launcher; you don't need git, and there is no environment to activate. A machine with no Python 3.12 or 3.13 gets asked before [uv](https://docs.astral.sh/uv/) is installed to fetch one. Run the same line again to update (your keys and data stay). [`install.sh`](install.sh) is 136 lines; read it first if you don't pipe scripts into a shell.
 
 I ran it on macOS and on Ubuntu 24.04. Windows isn't covered: use WSL, the [Railway button](#run-it-on-a-server) or a [git checkout](#from-a-git-checkout).
 
