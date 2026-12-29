@@ -28,7 +28,9 @@ def _page_cursor(page: dict) -> str:
     return cursor
 
 
-async def iter_account_pages(fetch, key: str, **filters) -> AsyncIterator[list]:
+async def iter_account_pages(
+    fetch, key: str, *, max_pages: int = LOOKUP_MAX_PAGES, **filters,
+) -> AsyncIterator[list]:
     """Yield batches after checking the response and cursor. Callers validate individual rows.
 
     Use fetch_all_pages for decisions that require a complete list. The interactive
@@ -36,7 +38,7 @@ async def iter_account_pages(fetch, key: str, **filters) -> AsyncIterator[list]:
     """
     cursor = None
     seen = set()
-    for _ in range(LOOKUP_MAX_PAGES):
+    for _ in range(max_pages):
         page = await fetch(limit=LOOKUP_PAGE_LIMIT, cursor=cursor, **filters)
         if not clean_response(page) or not isinstance(page.get(key), list):
             raise RuntimeError(f"malformed {key} page")
@@ -50,7 +52,7 @@ async def iter_account_pages(fetch, key: str, **filters) -> AsyncIterator[list]:
         if cursor == "":
             return
         seen.add(cursor)
-    raise RuntimeError(f"more than {LOOKUP_MAX_PAGES} pages of {key}")
+    raise RuntimeError(f"more than {max_pages} pages of {key}")
 
 
 async def fetch_all_pages(fetch, key: str, **filters) -> list[dict]:

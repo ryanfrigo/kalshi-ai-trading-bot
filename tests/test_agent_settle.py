@@ -240,15 +240,16 @@ def test_a_non_numeric_field_reads_as_zero_not_a_crash():
     assert out["pnl"] == 0.2
 
 
-async def test_fetch_settlements_reads_every_page():
+@pytest.mark.parametrize("total", [1000, 10_001])
+async def test_fetch_settlements_reads_every_page(total):
     class FakeKalshi:
         async def _make_authenticated_request(self, method, path, params=None):
             start = int(params.get("cursor") or 0)
             end = start + params["limit"]
-            rows = [{"ticker": f"T{i}"} for i in range(start, min(end, 1000))]
-            return {"settlements": rows, "cursor": str(end) if end < 1000 else ""}
+            rows = [{"ticker": f"T{i}"} for i in range(start, min(end, total))]
+            return {"settlements": rows, "cursor": str(end) if end < total else ""}
 
-    assert len(await fetch_settlements(FakeKalshi())) == 1000
+    assert len(await fetch_settlements(FakeKalshi())) == total
 
 
 @pytest.mark.parametrize("last", [
@@ -276,7 +277,7 @@ async def test_a_cursor_that_never_runs_out_raises():
             calls.append(params)
             return {"settlements": [{"ticker": "A"}], "cursor": f"c{len(calls)}"}
 
-    with pytest.raises(RuntimeError, match="more than 50 pages"):
+    with pytest.raises(RuntimeError, match="more than 5000 pages"):
         await fetch_settlements(FakeKalshi())
 
 

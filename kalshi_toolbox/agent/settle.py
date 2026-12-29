@@ -13,6 +13,9 @@ from kalshi_toolbox.utils.account_pages import fetch_all_pages
 
 DEFAULT_SETTLEMENTS_PATH = "data/runtime/settlements.jsonl"
 
+# Settlement history only grows, so the cap is far above any account: 1,000,000 rows.
+SETTLEMENT_MAX_PAGES = 5000
+
 
 def _f(rec: Dict[str, Any], k: str) -> float:
     try:
@@ -126,7 +129,7 @@ async def fetch_settlements(kalshi_client) -> List[Dict[str, Any]]:
         return await kalshi_client._make_authenticated_request(
             "GET", "/trade-api/v2/portfolio/settlements", params=params)
 
-    return await fetch_all_pages(page, "settlements")
+    return await fetch_all_pages(page, "settlements", max_pages=SETTLEMENT_MAX_PAGES)
 
 
 def load_settlements(path: str = DEFAULT_SETTLEMENTS_PATH) -> List[Dict[str, Any]]:
