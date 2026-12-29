@@ -856,7 +856,8 @@ def _print_edge_report(report: dict, as_json: bool) -> None:
             f"    overall: n={overall['n']}  won={overall['realized_winrate']:.0%}  "
             f"implied={overall['mean_implied']:.0%}  "
             f"edge={overall['edge_vs_book']:+.4f}  "
-            f"pnl/contract=${overall['pnl_per_contract']:+.3f}"
+            f"pnl/contract=${overall['pnl_per_contract']:+.3f} before fees, "
+            f"${overall['net_pnl_per_contract']:+.3f} after"
         )
     else:
         print("    (no forward-settled trades with a fill price yet)")
@@ -866,12 +867,12 @@ def _print_edge_report(report: dict, as_json: bool) -> None:
         if not table:
             continue
         print(f"    {dim_label}:")
-        print(f"      {'group':<18} {'n':>4} {'won':>6} {'implied':>8} {'edge':>9} {'pnl/ct':>9}")
+        print(f"      {'group':<18} {'n':>4} {'won':>6} {'implied':>8} {'edge':>9} {'pnl/ct':>9} {'net/ct':>9}")
         for label, s in sorted(table.items()):
             print(
                 f"      {label[:18]:<18} {s['n']:>4} {s['realized_winrate']:>5.0%} "
                 f"{s['mean_implied']:>7.0%} {s['edge_vs_book']:>+9.4f} "
-                f"${s['pnl_per_contract']:>+7.3f}"
+                f"${s['pnl_per_contract']:>+7.3f} ${s['net_pnl_per_contract']:>+8.3f}"
             )
     print()
 

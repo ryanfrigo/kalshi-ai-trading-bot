@@ -37,11 +37,15 @@ from typing import Any, Dict, List, Optional
 
 from kalshi_toolbox.agent.learnings import calibration_table, distinct_markets
 from kalshi_toolbox.agent.settle import series_category
+from kalshi_toolbox.utils.fees import taker_fee
 
 # Below this many forward-settled trades, we refuse to assert edge — the sample
 # is too small to distinguish skill from variance. Matches the niche's central
 # failure: claiming edge from a handful of lucky settlements.
 _MIN_EDGE_N = 10
+
+# Claim an edge only when luck at break-even prices explains the wins less often than this.
+_MAX_CHANCE = 0.05
 
 
 # ---------------------------------------------------------------------------
@@ -116,6 +120,20 @@ def log_loss(records: List[Dict[str, Any]], eps: float = 1e-15) -> Optional[Dict
 # 3. Edge vs. book — did my fills beat the price the book charged?
 # ---------------------------------------------------------------------------
 
+def _contracts(rec: Dict[str, Any]) -> float:
+    return float(rec.get("count") or 1)
+
+
+def _break_even(rec: Dict[str, Any]) -> float:
+    """Price plus fee per contract: the win rate at which the trade makes nothing.
+
+    Uses the fee on the fill receipt. Without one, estimates the general taker fee.
+    """
+    price, count = float(rec["price"]), _contracts(rec)
+    fee = rec.get("average_fee_paid")
+    return price + (float(fee) if fee is not None else taker_fee(count, price) / count)
+
+
 def _edge_stats(records: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """Core edge-vs-book stats over settled records carrying a ``price``.
 
@@ -125,9 +143,11 @@ def _edge_stats(records: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         mean_implied      = mean(price)
         edge_vs_book      = realized_winrate − mean_implied
         pnl_per_contract  = mean(o − price)   # $1 payout on win, price is cost
+    Those are gross. ``net_pnl_per_contract`` is the mean of o − price − fee over
+    contracts, so a large trade weighs more than a small one.
 
     Returns ``{n, realized_winrate, mean_implied, edge_vs_book,
-    pnl_per_contract}`` or ``None`` if nothing is scorable. Pure.
+    pnl_per_contract, net_pnl_per_contract}`` or ``None`` if nothing is scorable. Pure.
     """
     scorable = [r for r in _decided(records) if r.get("price") is not None]
     n = len(scorable)
@@ -142,12 +162,15 @@ def _edge_stats(records: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         price_sum += price
     realized_winrate = o_sum / n
     mean_implied = price_sum / n
+    contracts = sum(_contracts(r) for r in scorable)
+    net = sum(_contracts(r) * (_outcome_o(r) - _break_even(r)) for r in scorable)
     return {
         "n": n,
         "realized_winrate": round(realized_winrate, 4),
         "mean_implied": round(mean_implied, 4),
         "edge_vs_book": round(realized_winrate - mean_implied, 4),
         "pnl_per_contract": round((o_sum - price_sum) / n, 4),
+        "net_pnl_per_contract": round(net / contracts, 4),
     }
 
 
@@ -158,7 +181,7 @@ def edge_vs_book(records: List[Dict[str, Any]]) -> Dict[str, Any]:
 
         {
           "overall":     {n, realized_winrate, mean_implied, edge_vs_book,
-                          pnl_per_contract} | None,
+                          pnl_per_contract, net_pnl_per_contract} | None,
           "by_category": {label: {...}, ...},
           "by_side":     {label: {...}, ...},
         }
@@ -275,13 +298,37 @@ def forward_only(records: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]
 # 5. Edge report — the honest, gated verdict
 # ---------------------------------------------------------------------------
 
+def _chance_at_break_even(records: List[Dict[str, Any]]) -> float:
+    """Probability of at least this many wins if every market won at its break-even rate.
+
+    Orders on the same side of one market win or lose together, so they are one
+    draw at their average break-even price. Exact, so a short run of wins at high
+    prices or one longshot win does not look like skill.
+    """
+    draws: Dict[Any, List[Dict[str, Any]]] = {}
+    for r in records:
+        draws.setdefault((r.get("ticker"), r.get("side")), []).append(r)
+    wins = 0
+    chance = [1.0]  # chance[k] = probability of k wins so far
+    for group in draws.values():
+        wins += 1 if _outcome_o(group[0]) else 0
+        contracts = sum(_contracts(r) for r in group)
+        p = min(1.0, sum(_contracts(r) * _break_even(r) for r in group) / contracts)
+        chance = [a * (1.0 - p) + b * p for a, b in zip(chance + [0.0], [0.0] + chance)]
+    return sum(chance[wins:])
+
+
 def _verdict(forward_records: List[Dict[str, Any]]) -> str:
-    """One honest line. Claims edge ONLY on >=10 forward trades that beat book.
+    """One honest line. Claims edge ONLY on >=10 forward markets that beat the
+    book after fees by more than luck explains.
 
     Computed strictly over the FORWARD subset (the only legitimate evidence):
-      - < 10 trades or markets         -> "INSUFFICIENT DATA"
-      - n >= 10 and edge_vs_book > 0   -> "BEATING THE BOOK by X.X pts ..."
-      - n >= 10 and edge_vs_book <= 0  -> "NO MEASURED EDGE ..."
+      - < 10 trades or markets  -> "INSUFFICIENT DATA"
+      - gross edge or net P&L per contract <= 0  -> "NO MEASURED EDGE ..."
+      - at least a 5% chance of this many wins at break-even prices (price plus
+        fee)  -> "NOT DISTINGUISHABLE FROM ZERO after fees ..."
+      - otherwise  -> "BEATING THE BOOK by X.X pts ..."
+    The points are the gross gap to the book. The dollars are net of fees.
     """
     forward_records = _decided(forward_records)
     n = len(forward_records)
@@ -297,7 +344,8 @@ def _verdict(forward_records: List[Dict[str, Any]]) -> str:
             f"INSUFFICIENT DATA (n={n} forward trades but too few carry a "
             f"fill price to measure edge vs. book)"
         )
-    markets = distinct_markets([r for r in forward_records if r.get("price") is not None])
+    priced = [r for r in forward_records if r.get("price") is not None]
+    markets = distinct_markets(priced)
     if markets < _MIN_EDGE_N:
         return (
             f"INSUFFICIENT DATA (n={n} forward trades on {markets} "
@@ -305,17 +353,26 @@ def _verdict(forward_records: List[Dict[str, Any]]) -> str:
             f"to assess edge honestly)"
         )
     edge = stats["edge_vs_book"]
+    net = stats["net_pnl_per_contract"]
     pts = edge * 100.0
-    if edge > 0:
+    record = (
+        f"won {stats['realized_winrate']:.0%} vs. {stats['mean_implied']:.0%} implied"
+    )
+    if edge <= 0 or net <= 0:
         return (
-            f"BEATING THE BOOK by {pts:.1f} pts over {stats['n']} forward trades "
-            f"(won {stats['realized_winrate']:.0%} vs. {stats['mean_implied']:.0%} "
-            f"implied; ${stats['pnl_per_contract']:+.3f}/contract)"
+            f"NO MEASURED EDGE (n={stats['n']} forward trades; {record}, "
+            f"edge {pts:+.1f} pts before fees, ${net:+.3f}/contract after fees)"
+        )
+    chance = _chance_at_break_even(priced)
+    if chance >= _MAX_CHANCE:
+        return (
+            f"NOT DISTINGUISHABLE FROM ZERO after fees (n={stats['n']} forward trades; "
+            f"{record}, edge {pts:+.1f} pts before fees, ${net:+.3f}/contract after fees; "
+            f"{chance:.0%} chance of this many wins without an edge)"
         )
     return (
-        f"NO MEASURED EDGE (n={stats['n']} forward trades; won "
-        f"{stats['realized_winrate']:.0%} vs. {stats['mean_implied']:.0%} implied, "
-        f"edge {pts:+.1f} pts)"
+        f"BEATING THE BOOK by {pts:.1f} pts over {stats['n']} forward trades "
+        f"({record}; ${net:+.3f}/contract after fees)"
     )
 
 
