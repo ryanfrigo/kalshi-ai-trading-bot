@@ -198,8 +198,12 @@ class TradingBot:
             try:
                 # Check daily AI cost limits before starting cycle
                 if not await self._check_daily_ai_limits():
-                    # Sleep until next day if limits reached
-                    await self._sleep_until_next_day()
+                    if self.xai_client.daily_tracker.unavailable:
+                        # Another process may have a request in flight: try again next cycle
+                        await asyncio.sleep(settings.trading.scan_interval_seconds)
+                    else:
+                        # Sleep until next day if limits reached
+                        await self._sleep_until_next_day()
                     continue
                 
                 cycle_count += 1
@@ -230,8 +234,13 @@ class TradingBot:
 
         # Each cycle spends through its own client, so reload the saved ledger here.
         if hasattr(self, "xai_client") and self.xai_client is not None:
+            # Load first: the check refuses all day once the figures in memory are unavailable.
+            self.xai_client.daily_tracker = self.xai_client._load_daily_tracker()
             if not await self.xai_client._check_daily_limits():
                 tracker = self.xai_client.daily_tracker
+                if tracker.unavailable:
+                    self.logger.warning("AI usage file unavailable or in use - trading paused for one cycle")
+                    return False
                 self.logger.warning(
                     "🚫 Daily AI cost limit reached - trading paused",
                     daily_cost=tracker.total_cost,

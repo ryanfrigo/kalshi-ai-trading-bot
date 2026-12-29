@@ -67,3 +67,40 @@ def test_a_disabled_limit_never_pauses(bot, monkeypatch):
     monkeypatch.setattr(settings.trading, "enable_daily_cost_limiting", False)
     _save(bot.xai_client.usage_file, TODAY, settings.trading.daily_ai_cost_limit)
     assert _allowed(bot) is True
+
+
+def test_a_request_in_flight_elsewhere_pauses_one_cycle_only(bot, monkeypatch):
+    """Another process holds a reservation: wait and retry, and do not sleep to midnight."""
+    from kalshi_toolbox.clients import budget
+
+    pending = [True]
+    monkeypatch.setattr(budget, "has_pending", lambda path: pending[0])
+    assert _allowed(bot) is False
+    assert "limit reached" not in bot.logger.warning.call_args.args[0]
+    pending[0] = False
+    assert _allowed(bot) is True
+
+
+@pytest.mark.parametrize("unavailable,expected", [(True, "cycle"), (False, "midnight")])
+def test_only_a_spent_budget_sleeps_until_the_next_day(bot, monkeypatch, unavailable, expected):
+    waits = []
+    bot.shutdown_event = asyncio.Event()
+    bot.xai_client.daily_tracker.unavailable = unavailable
+
+    async def refuse():
+        return False
+
+    async def midnight():
+        waits.append("midnight")
+        bot.shutdown_event.set()
+
+    async def cycle(seconds):
+        waits.append("cycle")
+        assert seconds == settings.trading.scan_interval_seconds
+        bot.shutdown_event.set()
+
+    monkeypatch.setattr(bot, "_check_daily_ai_limits", refuse)
+    monkeypatch.setattr(bot, "_sleep_until_next_day", midnight)
+    monkeypatch.setattr(bot_module.asyncio, "sleep", cycle)
+    asyncio.run(bot._run_trading_cycles(None, None))
+    assert waits == [expected]
