@@ -582,6 +582,26 @@ class KalshiWebSocket(TradingLoggerMixin):
         # a repeated subscribe on a channel returns the same sid: union the tickers
         self._sid_info.setdefault(sid, (channel, set()))[1].update(tickers)
 
+    def _record_ok(self, msg: Dict[str, Any]) -> None:
+        """
+        Apply an 'ok' reply to update_subscription or to a repeated subscribe.
+
+        It takes a place in the sid's ``seq`` count, and ``msg.market_tickers`` is
+        the full ticker list after the update
+        (https://docs.kalshi.com/websockets/websocket-connection). A seq that is
+        not the next one is left alone, so the next delta still shows the gap.
+        """
+        sid, seq = msg.get("sid"), msg.get("seq")
+        if not isinstance(sid, int) or isinstance(sid, bool):
+            return
+        if isinstance(seq, int) and not isinstance(seq, bool) and sid not in self._awaiting_snapshot:
+            if seq == self._last_seq.get(sid, seq) + 1:
+                self._last_seq[sid] = seq
+        body = msg.get("msg")
+        tickers = body.get("market_tickers") if isinstance(body, dict) else None
+        if sid in self._sid_info and isinstance(tickers, list):
+            self._sid_info[sid] = (self._sid_info[sid][0], set(tickers))
+
     async def _on_unsubscribed(self, msg: Dict[str, Any]) -> None:
         sid = msg.get("sid")
         state = self._awaiting_snapshot.get(sid)
@@ -632,10 +652,13 @@ class KalshiWebSocket(TradingLoggerMixin):
         if msg_type == "unsubscribed":
             await self._on_unsubscribed(msg)
             return
+        if msg_type == "ok":
+            self._record_ok(msg)
+            return
 
         channel = channel_map.get(msg_type)
         if channel is None:
-            # Subscription confirmations, errors, etc. -- log and skip
+            # Errors, etc. -- log and skip
             self.logger.debug("Unhandled message type", msg_type=msg_type)
             return
 

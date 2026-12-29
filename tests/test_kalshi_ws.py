@@ -911,6 +911,53 @@ async def test_unsubscribe_some_tickers_trims_instead_of_dropping_the_sid(ws, tr
     assert ws._sid_info[3] == (CHANNEL_TICKER, {"B"})
 
 
+def _ok(sid, seq, **msg):
+    return json.dumps({"id": 99, "type": "ok", "sid": sid, "seq": seq, "msg": msg})
+
+
+async def test_ok_reply_advances_the_sequence(ws, transport):
+    sock = await _connected(ws, transport)
+    got = await _collecting(ws)
+    await ws._dispatch(_ob("orderbook_snapshot", 7, 1))
+    await ws._dispatch(_ob("orderbook_delta", 7, 2))
+    await ws._dispatch(_ok(7, 3))
+    await ws._dispatch(_ob("orderbook_delta", 7, 4))
+    await ws._dispatch(_ob("orderbook_delta", 7, 5))
+    assert [g[1] for g in got] == [1, 2, 4, 5]
+    assert sock.sent == []
+
+
+async def test_ok_reply_does_not_hide_a_gap_or_end_a_resync(ws, transport):
+    sock = await _connected(ws, transport)
+    got = await _collecting(ws)
+    await ws._dispatch(_ob("orderbook_snapshot", 7, 1))
+    await ws._dispatch(_ok(7, 3))  # 2 was lost
+    await ws._dispatch(_ob("orderbook_delta", 7, 4))
+    assert sock.sent[-1]["params"] == {"sid": 7, "action": "get_snapshot"}
+    await ws._dispatch(_ok(7, 2))
+    await ws._dispatch(_ob("orderbook_delta", 7, 3))  # still waiting for the snapshot
+    assert [g[1] for g in got] == [1]
+
+
+async def test_ok_without_a_baseline_or_sid_is_ignored(ws, transport):
+    await _connected(ws, transport)
+    await ws._dispatch(_ok(7, 3, market_tickers=["A"]))
+    await ws._dispatch(json.dumps({"type": "ok"}))
+    await ws._dispatch(json.dumps({"type": "ok", "sid": [7], "seq": 1, "msg": None}))
+    assert ws._last_seq == {} and ws._sid_info == {}
+
+
+async def test_ok_reply_to_a_repeated_subscribe_records_the_new_tickers(ws, transport):
+    sock = await _connected(ws, transport)
+    await ws.subscribe(["A"], [CHANNEL_TICKER])
+    await ws._dispatch(_ack(sock.sent[-1]["id"], CHANNEL_TICKER, 3))
+    await ws.subscribe(["B"], [CHANNEL_TICKER])  # answered with ok, no second subscribed ack
+    await ws._dispatch(json.dumps({"id": 2, "type": "ok", "sid": 3, "msg": {"market_tickers": ["A", "B"]}}))
+    await ws.unsubscribe(["B"])
+    assert sock.sent[-1]["cmd"] == "update_subscription"
+    assert sock.sent[-1]["params"] == {"sid": 3, "market_tickers": ["B"], "action": "delete_markets"}
+
+
 async def test_unsubscribe_unknown_sid_keeps_legacy_message_and_logs(ws, transport, monkeypatch):
     from unittest.mock import MagicMock
 
