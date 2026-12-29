@@ -1102,6 +1102,27 @@ class DatabaseManager(TradingLoggerMixin):
             await db.commit()
             return receipt
 
+    async def reject_entry(self, position: Position, request_id: str, limit_cents: int) -> bool:
+        """Release a pending claim whose order was definitely refused, or change nothing."""
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("BEGIN IMMEDIATE")
+            if not await self._entry_matches(db, position, "pending"):
+                return False
+            cursor = await db.execute("""
+                UPDATE entry_receipts SET state = 'rejected', updated_at = CURRENT_TIMESTAMP
+                WHERE position_id = ? AND client_order_id = ? AND market_id = ?
+                    AND side = ? AND requested_count = ? AND limit_cents = ?
+                    AND state = 'pending' AND order_id IS NULL AND fill_count IS NULL
+            """, (position.id, request_id, position.market_id, position.side,
+                  position.quantity, limit_cents))
+            if cursor.rowcount != 1:
+                return False
+            await db.execute("UPDATE positions SET status = 'voided' WHERE id = ?", (position.id,))
+            await db.execute("UPDATE markets SET has_position = 0 WHERE market_id = ?",
+                             (position.market_id,))
+            await db.commit()
+            return True
+
     async def update_position_to_live(self, position_id: int, entry_price: float):
         """
         Updates the status and entry price of a position after it has been executed.

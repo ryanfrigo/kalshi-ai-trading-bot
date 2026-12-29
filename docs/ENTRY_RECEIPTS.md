@@ -178,6 +178,7 @@ The immediate and allocated directional buy paths treat a proposed price as a ce
 | `pending` | A request was reserved. The process may have stopped before or after dispatch. | Await reconciliation |
 | `review` | Missing, malformed, recovered or contradictory evidence | Await reconciliation |
 | `unfilled` | Explicit zero filled and zero remaining | Reservation voided |
+| `rejected` | A local check refused the request before dispatch, or the exchange answered 400, 401, 403, 404 or 422. No order exists. | Reservation voided |
 | `partial` | Positive fill smaller than requested, zero remaining and a valid average price | Only the filled quantity |
 | `filled` | Requested quantity filled, zero remaining and a valid average price | Filled quantity at its average price |
 

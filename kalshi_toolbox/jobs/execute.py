@@ -125,6 +125,23 @@ async def execute_position(
     except asyncio.CancelledError:
         stop_current_run()
         raise
+    except KalshiAPIError as exc:
+        if _definitely_refused(exc):
+            try:
+                released = await db_manager.reject_entry(snapshot, request_id, cents)
+            except Exception:
+                released = False
+            # Later candidates may continue only if the refusal concerns this order alone.
+            if released is not True or not (
+                exc.status_code in (400, 404, 422) or str(exc).startswith("POSITION_CAP")
+            ):
+                stop_current_run()
+            if released is True:
+                logger.error(f"Entry refused. No order exists. {exc}")
+            else:
+                logger.error("Entry refused, but the claim was not released. Entries stay blocked.")
+            return False
+        reply = None
     except Exception:
         reply = None
     try:
