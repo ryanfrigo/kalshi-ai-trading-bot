@@ -356,3 +356,8 @@ def test_ten_forward_trades_without_ten_prices_claim_no_edge():
             "INSUFFICIENT DATA (n=10 forward trades but too few carry a "
             "fill price to measure edge vs. book)"
         )
+
+
+def test_ten_trades_on_one_market_claim_no_edge():
+    verdict = edge_report([_rec("ONE", price=0.5, won=True) for _ in range(10)], date="2026-06-25")["verdict"]
+    assert "INSUFFICIENT DATA" in verdict and "1 market" in verdict

@@ -18,7 +18,7 @@ next decision.
 
 Design contract (identical to ``edge.py`` / ``learnings.py``): these functions
 are PURE — no ``datetime.now``, no file IO. ``date`` is injected. The honesty
-rule is absolute: a group with fewer than ``min_n`` settled trades earns **no
+rule is absolute: a group with fewer than ``min_n`` settled markets earns **no
 opinion** — the policy never asserts a constraint the sample can't support.
 
 IO (load/save ``data/runtime/edge_policy.json``) lives in the CLI layer.
@@ -53,12 +53,12 @@ _OVERCONFIDENCE_GAP = 0.10
 def _losing_blocks(
     table: Dict[str, Dict[str, Any]], dimension: str, min_n: int,
 ) -> List[Dict[str, Any]]:
-    """Every group in ``table`` with n>=min_n and realized pnl<0."""
+    """Every group in ``table`` with >=min_n distinct markets and realized pnl<0."""
     out: List[Dict[str, Any]] = []
     for label, stats in table.items():
         n = stats.get("n", 0)
         pnl = float(stats.get("pnl", 0.0) or 0.0)
-        if n >= min_n and pnl < 0:
+        if stats.get("markets", n) >= min_n and pnl < 0:
             out.append({
                 "dimension": dimension,
                 "label": label,
@@ -112,7 +112,7 @@ def derive_policy(
         n = b.get("n", 0)
         predicted = b.get("predicted")
         actual = b.get("actual")
-        if n < min_n or predicted is None or actual is None:
+        if b.get("markets", n) < min_n or predicted is None or actual is None:
             continue
         gap = float(predicted) - float(actual)
         if gap >= _OVERCONFIDENCE_GAP:

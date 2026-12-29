@@ -40,7 +40,7 @@ DEFAULT_LEARNINGS_PATH = "data/runtime/learnings.jsonl"
 DEFAULT_CALIBRATION_EDGES: Tuple[float, ...] = (
     0.0, 0.1, 0.25, 0.5, 0.85, 0.9, 0.95, 0.99, 1.0)
 
-# Sample-size thresholds for both confidence scaling and the n>=5 emit gate.
+# Sample-size thresholds for both confidence scaling and the >=5 markets emit gate.
 _MIN_N = 5
 _HIGH_N = 15
 
@@ -72,7 +72,27 @@ def _index_settlements(settlements: List[Dict[str, Any]]) -> Dict[str, Dict[str,
     return out
 
 
-def _outcome_for_record(record: Dict[str, Any], settlement: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _filled_count(record: Dict[str, Any]) -> float:
+    try:
+        return float(record.get("count") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _bought_counts(records: List[Dict[str, Any]]) -> Dict[Tuple[Any, Any], float]:
+    """Contracts bought per (ticker, side) across the records that can settle."""
+    totals: Dict[Tuple[Any, Any], float] = {}
+    for r in records:
+        if r.get("action") == "sell" or r.get("voided") or is_pending(r):
+            continue
+        key = (r.get("ticker"), r.get("side"))
+        totals[key] = totals.get(key, 0.0) + _filled_count(r)
+    return totals
+
+
+def _outcome_for_record(
+    record: Dict[str, Any], settlement: Dict[str, Any], share: float,
+) -> Optional[Dict[str, Any]]:
     """Compute ``{won, pnl}`` for ONE journal record from its settlement.
 
     ``won`` is judged against MY journaled side (the side I bought), not the
@@ -80,7 +100,9 @@ def _outcome_for_record(record: Dict[str, Any], settlement: Dict[str, Any]) -> O
     legacy bot also held the market. pnl uses ``settlement_pnl`` semantics; we
     only trust the settlement's pnl directly when its held side matches mine,
     otherwise the settlement's dollars describe a different position than my
-    journaled one and we fall back to a per-contract reconstruction.
+    journaled one and we fall back to a per-contract reconstruction. ``share``
+    is this buy's part of the contracts bought on the ticker and side, because
+    the settlement covers the whole position.
     """
     result = settlement.get("result")
     side = record.get("side")
@@ -89,7 +111,7 @@ def _outcome_for_record(record: Dict[str, Any], settlement: Dict[str, Any]) -> O
     won = side == result
     return {
         "won": won,
-        "pnl": _pnl_from_my_side(record, settlement, won),
+        "pnl": _pnl_from_my_side(record, settlement, won, share),
         # Authoritative resolution timing — lets forward_only classify this
         # trade as forward-settled (edge) instead of "unknown". Add-only
         # metadata: never touches won/pnl.
@@ -97,17 +119,21 @@ def _outcome_for_record(record: Dict[str, Any], settlement: Dict[str, Any]) -> O
     }
 
 
-def _pnl_from_my_side(record: Dict[str, Any], settlement: Dict[str, Any], won: bool) -> float:
+def _pnl_from_my_side(
+    record: Dict[str, Any], settlement: Dict[str, Any], won: bool, share: float = 1.0,
+) -> float:
     """Realized P&L on MY journaled position.
 
     When the settlement's held side matches my journaled side, the settlement's
-    own ``pnl`` already describes my position — trust it (it includes real fees).
+    own ``pnl`` already describes my position — trust it (it includes real fees)
+    and take this record's ``share`` of it.
     Otherwise reconstruct from my journaled entry price and contract count:
     payout is $1/contract on a win, $0 on a loss; cost is price * count.
     """
     if settlement.get("held_side") == record.get("side"):
         try:
-            return round(float(settlement.get("pnl") or 0.0), 4)
+            # Keep the shares finer than the 4 decimals of the total they add up to.
+            return round(float(settlement.get("pnl") or 0.0) * share, 8)
         except (TypeError, ValueError):
             return 0.0
     # Reconstruct from the journal: my entry price and size.
@@ -129,12 +155,14 @@ def reconcile_outcomes(
 
     Match by ticker. Idempotent: records that already have a non-null
     ``outcome`` are passed through untouched. Records are NOT mutated in place —
-    a shallow copy is returned for any record that changes.
+    a shallow copy is returned for any record that changes. Only buys earn an
+    outcome: a sell closes contracts that the settlement does not cover.
 
     Returns ``(updated_records, newly_reconciled_count)``. ``updated_records`` is
     parallel to the input (same order, same length).
     """
     index = _index_settlements(settlements)
+    bought = _bought_counts(journal_records)
     out: List[Dict[str, Any]] = []
     newly = 0
     for rec in journal_records:
@@ -155,15 +183,16 @@ def reconcile_outcomes(
                     continue
             out.append(rec)  # already reconciled — idempotent skip
             continue
-        if rec.get("voided") or is_pending(rec):
-            # never filled, or not known to have reached the book: no outcome
+        if rec.get("voided") or is_pending(rec) or rec.get("action") == "sell":
+            # never filled, not known to have reached the book, or an exit: no outcome
             out.append(rec)
             continue
         settlement = index.get(rec.get("ticker"))
         if not settlement:
             out.append(rec)  # no matching settlement yet
             continue
-        outcome = _outcome_for_record(rec, settlement)
+        total = bought[(rec.get("ticker"), rec.get("side"))]
+        outcome = _outcome_for_record(rec, settlement, _filled_count(rec) / total if total else 1.0)
         if outcome is None:
             out.append(rec)
             continue
@@ -172,6 +201,12 @@ def reconcile_outcomes(
         out.append(updated)
         newly += 1
     return updated_rows(journal_records, out), newly
+
+
+def distinct_markets(records: List[Dict[str, Any]]) -> int:
+    """Sample size for the honesty gates: several orders on one market settle on
+    one event, so they are one observation."""
+    return len({r.get("ticker") for r in records})
 
 
 # ---------------------------------------------------------------------------
@@ -189,9 +224,9 @@ def calibration_table(
     """Bucket settled records by ``est_prob`` and compare predicted vs. actual.
 
     Only settled records (``outcome`` filled) with a non-None ``est_prob`` are
-    counted. Each returned bucket: ``{bucket, lo, hi, n, predicted, actual}``
-    where ``predicted`` is the mean est_prob in the bucket and ``actual`` is the
-    realized win-rate. Empty buckets are omitted. Pure / deterministic.
+    counted. Each returned bucket: ``{bucket, lo, hi, n, markets, predicted,
+    actual}`` where ``markets`` counts distinct tickers, ``predicted`` is the mean
+    est_prob in the bucket and ``actual`` is the realized win-rate. Empty buckets are omitted. Pure / deterministic.
     """
     settled = [
         r for r in records
@@ -216,6 +251,7 @@ def calibration_table(
             "lo": lo,
             "hi": hi,
             "n": n,
+            "markets": distinct_markets(members),
             "predicted": round(predicted, 4),
             "actual": round(wins / n, 4),
         })
@@ -227,7 +263,7 @@ def calibration_table(
 # ---------------------------------------------------------------------------
 
 def _empty_bucket() -> Dict[str, Any]:
-    return {"n": 0, "wins": 0, "pnl": 0.0, "_edge_sum": 0.0, "_edge_n": 0}
+    return {"n": 0, "wins": 0, "pnl": 0.0, "_edge_sum": 0.0, "_edge_n": 0, "_tickers": set()}
 
 
 def _finalize_bucket(b: Dict[str, Any]) -> Dict[str, Any]:
@@ -247,6 +283,7 @@ def _finalize_bucket(b: Dict[str, Any]) -> Dict[str, Any]:
         realized_edge = round(win_rate - mean_price, 4)
     return {
         "n": n,
+        "markets": len(b["_tickers"]),
         "win_rate": round(win_rate, 4) if win_rate is not None else None,
         "pnl": round(b["pnl"], 4),
         "avg_entry_edge": round(avg_entry_edge, 4) if avg_entry_edge is not None else None,
@@ -259,6 +296,7 @@ def _accumulate(buckets: Dict[str, Dict[str, Any]], key: str, rec: Dict[str, Any
     b.setdefault("_price_sum", 0.0)
     b.setdefault("_price_n", 0)
     b["n"] += 1
+    b["_tickers"].add(rec.get("ticker"))
     b["wins"] += 1 if rec["outcome"].get("won") else 0
     b["pnl"] += float(rec["outcome"].get("pnl", 0.0))
     edge = rec.get("edge")
@@ -276,8 +314,8 @@ def edge_breakdown(records: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
 
     Only settled records (``outcome`` filled) contribute. Returns
     ``{"by_category": {...}, "by_side": {...}, "by_method": {...}}`` where each
-    inner value maps a group label to ``{n, win_rate, pnl, avg_entry_edge,
-    realized_edge}``. ``by_method`` is empty when no record carries a ``method``
+    inner value maps a group label to ``{n, markets, win_rate, pnl,
+    avg_entry_edge, realized_edge}``. ``by_method`` is empty when no record carries a ``method``
     field — its absence is tolerated, never an error. Pure / deterministic.
     """
     settled = [r for r in records if r.get("outcome")]
@@ -305,7 +343,7 @@ def edge_breakdown(records: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 def _confidence(n: int) -> str:
-    """low (n<5 — shouldn't emit), med (5<=n<15), high (n>=15)."""
+    """low (n<5 — shouldn't emit), med (5<=n<15), high (n>=15). n = distinct markets."""
     if n < _MIN_N:
         return "low"
     if n < _HIGH_N:
@@ -324,9 +362,9 @@ def flag_rules(
     function never calls ``datetime.now`` so its output stays deterministic.
 
     Rules:
-      (a) STOP-candidate: a category or side group with n>=5 and realized
-          pnl < 0 → "stop / re-examine; it's losing money".
-      (b) overconfidence-candidate: a calibration bucket with n>=5 where the
+      (a) STOP-candidate: a category or side group with >=5 distinct markets
+          and realized pnl < 0 → "stop / re-examine; it's losing money".
+      (b) overconfidence-candidate: a calibration bucket with >=5 markets where the
           actual win-rate is >=10 percentage points below the predicted prob
           → "I'm overconfident in this band; haircut est_prob".
 
@@ -342,8 +380,9 @@ def flag_rules(
                              ("method", edges.get("by_method", {}))):
         for label, stats in table.items():
             n = stats.get("n", 0)
+            markets = stats.get("markets", n)
             pnl = stats.get("pnl", 0.0)
-            if n >= _MIN_N and pnl < 0:
+            if markets >= _MIN_N and pnl < 0:
                 out.append({
                     "date": date,
                     "kind": "stop",
@@ -353,7 +392,7 @@ def flag_rules(
                         f"— stop or re-examine entries here"
                     ),
                     "evidence": {"metric": f"{dimension}.pnl", "n": n, "value": round(pnl, 4)},
-                    "confidence": _confidence(n),
+                    "confidence": _confidence(markets),
                     "status": "candidate",
                     "supersedes": None,
                 })
@@ -361,9 +400,10 @@ def flag_rules(
     # (b) Overconfident calibration buckets → overconfidence-candidate.
     for b in calibration:
         n = b.get("n", 0)
+        markets = b.get("markets", n)
         predicted = b.get("predicted")
         actual = b.get("actual")
-        if n < _MIN_N or predicted is None or actual is None:
+        if markets < _MIN_N or predicted is None or actual is None:
             continue
         gap = predicted - actual  # positive => actual below predicted
         if gap >= 0.10:
@@ -380,7 +420,7 @@ def flag_rules(
                     "n": n,
                     "value": round(gap, 4),
                 },
-                "confidence": _confidence(n),
+                "confidence": _confidence(markets),
                 "status": "candidate",
                 "supersedes": None,
             })

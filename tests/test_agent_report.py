@@ -297,7 +297,7 @@ def test_a_governor_with_no_reasons_key_still_publishes_its_figures():
 
 def test_a_policy_with_no_blocks_says_so():
     md = _render(policy={"meta": {"settled_n": 3, "generated_date": "2026-07-02"}})
-    assert "_No blocks — no n≥5 group is net-negative._" in md
+    assert "_No blocks — no group with ≥5 markets is net-negative._" in md
     assert "| Blocked | n | P&L |" not in md
 
 

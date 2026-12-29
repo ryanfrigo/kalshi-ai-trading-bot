@@ -139,7 +139,7 @@ async def learnings(dry: StrictBool = True) -> Dict[str, Any]:
 async def edge() -> Dict[str, Any]:
     """THE headline: prove (or disprove) edge vs. the sharp Kalshi book. Brier /
     log-loss, realized edge-vs-book, calibration, forward-only honesty split, and a
-    gated VERDICT that refuses to claim edge on thin (n<10) or non-forward data.
+    gated VERDICT that refuses to claim edge on thin (<10 markets) or non-forward data.
     Read-only — measures, never trades or writes. Mirrors ``cli.py edge --json``."""
     from datetime import date as _date
 
@@ -160,9 +160,9 @@ async def edge() -> Dict[str, Any]:
 async def policy() -> Dict[str, Any]:
     """The data-driven Edge Policy your settled record earns — the pre-trade gate
     that closes the self-improvement loop. Returns category/method BLOCKS (groups
-    with >=5 settled trades and negative realized P&L), side WARNINGS (advisory —
+    with >=5 settled markets and negative realized P&L), side WARNINGS (advisory —
     a losing side never disables the strategy), and est_prob HAIRCUTS
-    (overconfident bands). Honest gating: a group with n<5 earns no rule.
+    (overconfident bands). Honest gating: a group with <5 markets earns no rule.
     Read-only — derives fresh in memory and writes nothing (persisting the active
     gate is ``cli improve``). Mirrors ``cli.py policy --json``."""
     from datetime import date as _date

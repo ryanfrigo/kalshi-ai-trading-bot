@@ -219,7 +219,7 @@ def _policy_section(policy: Optional[Dict[str, Any]]) -> List[str]:
                 f"{_money(b.get('pnl', 0))} |"
             )
     else:
-        lines.append("_No blocks — no n≥5 group is net-negative._")
+        lines.append("_No blocks — no group with ≥5 markets is net-negative._")
     lines.append("")
     haircuts = policy.get("haircuts") or []
     if haircuts:

@@ -17,7 +17,7 @@ order book out-of-sample. This module does, on settled reality:
      vs. unknown (can't confirm). Conservative: never silently counts a trade
      as forward.
   5. ``edge_report`` — assembles all of the above into one honest verdict that
-     REFUSES to claim edge on thin (n<10) or non-forward data.
+     REFUSES to claim edge on thin (<10 markets) or non-forward data.
 
 Design contract (mirrors ``learnings``/``settle``): every function here is
 PURE — no ``datetime.now``, no file IO. Any "today" date is passed IN by the
@@ -35,7 +35,7 @@ import math
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from kalshi_toolbox.agent.learnings import calibration_table
+from kalshi_toolbox.agent.learnings import calibration_table, distinct_markets
 from kalshi_toolbox.agent.settle import series_category
 
 # Below this many forward-settled trades, we refuse to assert edge — the sample
@@ -273,7 +273,7 @@ def _verdict(forward_records: List[Dict[str, Any]]) -> str:
     """One honest line. Claims edge ONLY on >=10 forward trades that beat book.
 
     Computed strictly over the FORWARD subset (the only legitimate evidence):
-      - n < 10                         -> "INSUFFICIENT DATA"
+      - < 10 trades or markets         -> "INSUFFICIENT DATA"
       - n >= 10 and edge_vs_book > 0   -> "BEATING THE BOOK by X.X pts ..."
       - n >= 10 and edge_vs_book <= 0  -> "NO MEASURED EDGE ..."
     """
@@ -289,6 +289,13 @@ def _verdict(forward_records: List[Dict[str, Any]]) -> str:
         return (
             f"INSUFFICIENT DATA (n={n} forward trades but too few carry a "
             f"fill price to measure edge vs. book)"
+        )
+    markets = distinct_markets([r for r in forward_records if r.get("price") is not None])
+    if markets < _MIN_EDGE_N:
+        return (
+            f"INSUFFICIENT DATA (n={n} forward trades on {markets} "
+            f"market{'' if markets == 1 else 's'}; need >={_MIN_EDGE_N} markets "
+            f"to assess edge honestly)"
         )
     edge = stats["edge_vs_book"]
     pts = edge * 100.0

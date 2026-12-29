@@ -492,7 +492,7 @@ def cmd_learnings(args: argparse.Namespace) -> None:
 
         print("  CANDIDATE LEARNINGS")
         if not candidates:
-            print("  (none flagged — no n>=5 group is losing and no band is overconfident)")
+            print("  (none flagged — no group with >=5 markets is losing and no band is overconfident)")
         for c in candidates:
             is_new = c in new_learnings
             tag = "NEW" if is_new else "seen"
@@ -514,7 +514,7 @@ def _render_policy(policy: dict) -> None:
     print("=" * 64)
     if meta.get("fictional"):
         print("  Fictional example. No account data or saved policy used.")
-    print("  Groups with fewer than 5 settled trades get no rule.")
+    print("  Groups with fewer than 5 settled markets get no rule.")
     print()
 
     print("  BLOCKS — categories or methods with losses in this sample")
@@ -524,7 +524,7 @@ def _render_policy(policy: dict) -> None:
             print(f"    {b['dimension']}={b['label'][:22]:<22} "
                   f"n={b['n']:>3}   pnl=${b['pnl']:>9.2f}")
     else:
-        print("    (none — no n>=5 category/method is net-negative)")
+        print("    (none — no category/method with >=5 markets is net-negative)")
     print()
 
     print("  SIDE WARNINGS — advisory only")
@@ -573,7 +573,7 @@ def cmd_policy(args: argparse.Namespace) -> None:
     Derives the policy LIVE from your local settled data (the authoritative
     settlements log + your decision journal) and prints it: which category/method
     groups to BLOCK, which sides to warn on, which est_prob bands to haircut. This
-    is the honest gate — it never asserts a rule a thin (n<5) sample can't support.
+    is the honest gate — it never asserts a rule a thin (<5 markets) sample can't support.
 
     Pass --demo to compare three fictional decisions offline. Pass --json for
     machine output. Only `cli improve` pulls settlements and saves the policy.
@@ -784,7 +784,7 @@ def cmd_edge(args: argparse.Namespace) -> None:
     settled trades: Brier / log-loss calibration, realized edge-vs-book
     attribution (did my fills beat the price the book charged?), the calibration
     curve, and an out-of-sample (forward-only) honesty split. Prints an honest,
-    gated verdict that refuses to claim edge on thin (n<10) or non-forward data.
+    gated verdict that refuses to claim edge on thin (<10 markets) or non-forward data.
 
     Read-only: it MEASURES, it never trades or writes. Pass --json for machine
     output instead of the human table.
@@ -1870,7 +1870,7 @@ def build_parser() -> argparse.ArgumentParser:
             "attribution (did my fills beat the price the book charged?), the "
             "calibration curve, and an out-of-sample (forward-only) honesty "
             "split. Prints an honest, gated verdict that refuses to claim edge "
-            "on thin (n<10) or non-forward data. Read-only. Pass --json for "
+            "on thin (<10 markets) or non-forward data. Read-only. Pass --json for "
             "machine output."
         ),
     )
@@ -1945,11 +1945,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Show the data-driven Edge Policy your settled record earns (blocks/warnings/haircuts). Read-only.",
         description=(
             "Derive and display the Edge Policy your OWN settled record earns: "
-            "which category/method groups to BLOCK (they lose money over n>=5 "
-            "settled trades), which sides to warn on, and which est_prob bands to "
+            "which category/method groups to BLOCK (they lose money over >=5 "
+            "settled markets), which sides to warn on, and which est_prob bands to "
             "haircut (you're overconfident there). This is the pre-trade gate that "
             "closes the self-improvement loop — it never asserts a rule a thin "
-            "(n<5) sample can't support. Reads local files; needs no keys. Pass "
+            "(<5 markets) sample can't support. Reads local files; needs no keys. Pass "
             "--demo to run against the shipped fixture, --json for machine output."
         ),
     )
