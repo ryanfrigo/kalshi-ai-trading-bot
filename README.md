@@ -59,7 +59,7 @@ Seed 6 is the default because it shows both halves. Across seeds 1 to 40 the goo
 | Simulated exchange and replay | Run a `decide` function through generated or captured snapshots, behind the same guards as live orders | `kalshi_toolbox/sim/` |
 | MCP server | 11 tools for Claude or any MCP client; the 2 that trade are dry-run until confirmed | `kalshi_toolbox/mcp_server.py` |
 | Agent skill | A written trading process for Claude Code | `.claude/skills/kalshi-trade/` |
-| Shipped bot | LLM directional, NO-side "safe compounder", market making | `kalshi_toolbox/strategies/`, `kalshi_toolbox/bot.py` |
+| Shipped bot | LLM directional, NO-side "safe compounder". Market making is disabled and places no quotes. | `kalshi_toolbox/strategies/`, `kalshi_toolbox/bot.py` |
 
 The [offline test suite](#development) runs without credentials.
 

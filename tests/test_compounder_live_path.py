@@ -146,11 +146,11 @@ def test_market_without_last_price_is_not_a_candidate():
 
 # ---- orderbook filters: NO ask > 80c, edge > 3c ----------------------------------
 def test_viable_market_becomes_a_no_buy_one_cent_under_the_ask():
-    (opp,) = _scan(_market(), yes_bid="0.10")        # NO ask 0.90, est 0.99
+    (opp,) = _scan(_market(), yes_bid="0.10")        # NO ask 0.90, est 0.93 from the bid
     assert opp["side"] == "no"
     assert opp["lowest_no_ask"] == pytest.approx(0.90)
     assert opp["our_price"] == pytest.approx(0.89)
-    assert opp["edge"] == pytest.approx(0.09)
+    assert opp["edge"] == pytest.approx(0.03)
 
 
 @pytest.mark.parametrize("yes_bid", ["0.20", "0.21", "0.30"])   # NO ask 0.80, 0.79, 0.70
@@ -159,7 +159,8 @@ def test_no_ask_at_or_below_80c_is_rejected(yes_bid):
 
 
 def test_no_ask_just_over_80c_is_accepted_and_our_bid_never_drops_below_80c():
-    (opp,) = _scan(_market(), yes_bid="0.19")   # NO ask 0.81 (edge is wide: est 0.99)
+    c = _compounder(FakeClient(yes_bid="0.19"), min_edge=0.0)   # NO ask 0.81, est 0.82
+    (opp,) = asyncio.run(c._check_orderbook_and_price(c._find_no_candidates([_market()])))
     assert opp["our_price"] >= 0.80 - 1e-9
 
 
@@ -206,9 +207,9 @@ def test_orderbook_failure_skips_the_market_instead_of_crashing():
 
 # ---- sizing -----------------------------------------------------------------------
 @pytest.mark.parametrize("use_kelly", [True, False])
-def test_position_never_exceeds_ten_percent_of_portfolio(use_kelly):
+def test_position_never_exceeds_ten_percent_of_equity(use_kelly):
     c = _compounder(FakeClient(), use_kelly=use_kelly)
-    n = c._calculate_position_size(_opp(price=0.89), portfolio=100_000, cash=100_000)
+    n = c._calculate_position_size(_opp(price=0.89), portfolio=0, cash=100_000)
     assert 1 <= n and n * 89 <= 100_000 * 0.10        # 112 x 89c = $99.68 <= $100
 
 
@@ -219,22 +220,16 @@ def test_contract_count_is_hard_capped_at_200():
 
 def test_floor_of_one_contract_does_not_break_the_ten_percent_cap():
     c = _compounder(FakeClient(), use_kelly=False)
-    n = c._calculate_position_size(_opp(price=0.89), portfolio=500, cash=500)
+    n = c._calculate_position_size(_opp(price=0.89), portfolio=0, cash=500)
     assert n * 89 <= 500 * 0.10
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "OWNER DECISION: bid nets may exceed cash by design (resting buys do not reserve cash). "
-    "Cash $50, one 112-contract order = $99.68 is posted."))
 def test_single_order_is_limited_by_cash_on_hand():
     client = FakeClient(cash=5_000, pv=100_000)
     asyncio.run(_compounder(client)._place_resting_orders([_opp("KXA")], portfolio=100_000, cash=5_000))
     assert sum(o["count"] * o["no_price"] for o in client.placed) <= 5_000
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "OWNER DECISION: bid nets may exceed cash by design (resting buys do not reserve cash). "
-    "Cash $100, five $99.68 bids = $498 posted."))
 def test_resting_bids_in_one_run_do_not_commit_more_than_cash():
     client = FakeClient(cash=10_000, pv=100_000)
     opps = [_opp(f"KX{i}") for i in range(5)]

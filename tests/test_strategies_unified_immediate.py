@@ -31,7 +31,7 @@ from kalshi_toolbox.strategies.portfolio.immediate import (
     create_market_opportunities_from_markets,
 )
 from kalshi_toolbox.strategies.portfolio.models import MarketOpportunity, PortfolioAllocation
-from kalshi_toolbox.strategies.unified_trading_system import UnifiedAdvancedTradingSystem
+from kalshi_toolbox.strategies.unified_trading_system import TradingSystemConfig, UnifiedAdvancedTradingSystem
 from kalshi_toolbox.utils.database import DatabaseManager, Position
 
 
@@ -49,10 +49,10 @@ def v2_market(yes_bid, yes_ask, no_bid, no_ask, status="active"):
 
 
 def legacy_market(yes_cents, no_cents, status="active"):
-    """Legacy market object: integer cents."""
+    """Legacy market object: integer cents, 1c spread so the bid clears the entry stop."""
     return {"market": {"status": status, "yes_price": yes_cents, "no_price": no_cents,
-                       "yes_bid": yes_cents - 1, "yes_ask": yes_cents + 1,
-                       "no_bid": no_cents - 1, "no_ask": no_cents + 1}}
+                       "yes_bid": yes_cents, "yes_ask": yes_cents + 1,
+                       "no_bid": no_cents, "no_ask": no_cents + 1}}
 
 
 def quoted_market(data, ticker):
@@ -282,7 +282,7 @@ def test_immediate_skips_collection_ticker_both_sides_at_one_dollar(db):
 
 def test_immediate_entry_price_is_live_ask(db):
     """NO snapshot 30c, live NO ask 45c, edge still 15pp: record 45c, size off 45c."""
-    kalshi = FakeKalshi(v2_market(0.53, 0.58, 0.40, 0.45))
+    kalshi = FakeKalshi(v2_market(0.55, 0.57, 0.43, 0.45))
     with Captured() as cap:
         run(_evaluate_immediate_trade(make_opp(0.70, 0.40), db, kalshi, 1000))
     p = cap.position
@@ -293,7 +293,7 @@ def test_immediate_entry_price_is_live_ask(db):
 
 def test_immediate_refuses_when_live_ask_eats_the_edge(db):
     """Snapshot NO 30c, AI says NO is worth 50c, live NO ask 45c: 5pp left < 10pp."""
-    kalshi = FakeKalshi(v2_market(0.53, 0.58, 0.40, 0.45))
+    kalshi = FakeKalshi(v2_market(0.55, 0.57, 0.43, 0.45))
     with Captured() as cap:
         run(_evaluate_immediate_trade(make_opp(0.70, 0.50), db, kalshi, 1000))
     cap.execute.assert_not_awaited()
@@ -479,8 +479,8 @@ def test_discovery_reads_legacy_cent_prices():
     with patch("kalshi_toolbox.strategies.portfolio.immediate._get_fast_ai_prediction",
                AsyncMock(return_value=(0.60, 0.9))):
         opps = run(create_market_opportunities_from_markets([_Mkt()], MagicMock(), kalshi))
-    assert opps[0].market_probability == pytest.approx(0.40)
-    assert opps[0].edge == pytest.approx(0.20)
+    assert opps[0].market_probability == pytest.approx(0.405)
+    assert opps[0].edge == pytest.approx(0.195)
 
 
 def test_discovery_skips_extreme_prices_and_failed_ai():
@@ -520,11 +520,11 @@ def test_discovery_reads_v2_dollar_prices():
 
 
 def test_allocation_no_side_uses_v2_no_ask_exact_quantity(db):
-    s = make_system(db, FakeKalshi(v2_market(0.88, 0.90, 0.08, 0.10)))
+    s = make_system(db, FakeKalshi(v2_market(0.78, 0.79, 0.21, 0.22)))
     with Captured() as cap:
-        run(s._execute_portfolio_allocations(alloc(), [make_opp(0.90, 0.70)]))
-    assert (cap.position.side, cap.position.entry_price) == ("NO", pytest.approx(0.10))
-    assert cap.position.quantity == 94  # $9.40 plus $0.60 estimated fees
+        run(s._execute_portfolio_allocations(alloc(), [make_opp(0.80, 0.60)]))
+    assert (cap.position.side, cap.position.entry_price) == ("NO", pytest.approx(0.22))
+    assert cap.position.quantity == 43  # $9.46 plus $0.52 estimated fees
 
 
 def test_allocation_yes_side_v2_exact_quantity(db):
@@ -556,12 +556,12 @@ def test_allocation_yes_side_priced_at_yes_price(db):
 
 
 def test_allocation_no_side_uses_v2_no_ask(db):
-    kalshi = FakeKalshi(v2_market(0.88, 0.90, 0.08, 0.10))
+    kalshi = FakeKalshi(v2_market(0.78, 0.79, 0.21, 0.22))
     s = make_system(db, kalshi)
     with Captured() as cap:
-        run(s._execute_portfolio_allocations(alloc(), [make_opp(0.90, 0.70)]))
+        run(s._execute_portfolio_allocations(alloc(), [make_opp(0.80, 0.60)]))
     assert cap.position.side == "NO"
-    assert cap.position.entry_price == pytest.approx(0.10, abs=0.02)
+    assert cap.position.entry_price == pytest.approx(0.22)
 
 
 def test_allocation_yes_side_v2_does_not_overspend(db):
@@ -647,6 +647,26 @@ def test_allocation_blocked_when_positions_read_is_unreliable(db, kw):
     with Captured() as cap:
         run(s._execute_portfolio_allocations(alloc(), [make_opp(0.70, 0.50)]))  # wants NO
     cap.execute.assert_not_awaited()
+
+
+@pytest.mark.parametrize("status, orders", [("closed", 0), ("open", 0), ("voided", 1)])
+@pytest.mark.parametrize("side", ["YES", "NO"])
+def test_allocation_does_not_reenter_a_market_it_already_traded(db, status, orders, side):
+    """After a stop-out the row is closed and the exchange is flat. The immediate path skips it too."""
+    pos = Position(market_id="MKT-1", side=side, entry_price=0.41, quantity=1, timestamp=datetime.now())
+    run(db.add_position(pos))
+    run(_set_status(db, status))
+    s = make_system(db, FakeKalshi(legacy_market(40, 60)))
+    with Captured() as cap:
+        run(s._execute_portfolio_allocations(alloc(), [make_opp(0.40, 0.60)]))
+    assert cap.execute.await_count == orders
+
+
+async def _set_status(db, status):
+    import aiosqlite
+    async with aiosqlite.connect(db.db_path) as conn:
+        await conn.execute("UPDATE positions SET status = ?", (status,))
+        await conn.commit()
 
 
 def test_allocation_flat_positions_read_is_not_held(db):
@@ -768,7 +788,8 @@ def test_unreadable_balance_does_not_invent_capital(db):
 
 def test_initialize_splits_capital_by_config(db):
     kalshi = FakeKalshi(legacy_market(40, 60), balance_cents=8000, portfolio_cents=2000)
-    s = UnifiedAdvancedTradingSystem(db, kalshi, MagicMock())
+    config = TradingSystemConfig(market_making_allocation=0.3, directional_trading_allocation=0.7)
+    s = UnifiedAdvancedTradingSystem(db, kalshi, MagicMock(), config)
     run(s.async_initialize())
     assert s.total_capital == pytest.approx(100.0)
     assert s.directional_capital == pytest.approx(56.0)
@@ -918,7 +939,8 @@ def test_mm_results_do_not_count_refused_orders():
     assert res["orders_placed"] == 0
 
 
-def test_mm_unified_orders_fit_market_making_allotment(db):
+def test_mm_unified_orders_fit_market_making_allotment(db, monkeypatch):
+    monkeypatch.setattr(settings.trading, "enable_market_making", True)
     s = make_system(db, FakeKalshi(None))
     s.market_making_capital = 120.0
     s.market_maker = _mm()
@@ -929,7 +951,8 @@ def test_mm_unified_orders_fit_market_making_allotment(db):
     assert res["total_exposure"] == 0
 
 
-def test_mm_unified_small_account_places_nothing(db):
+def test_mm_unified_small_account_places_nothing(db, monkeypatch):
+    monkeypatch.setattr(settings.trading, "enable_market_making", True)
     s = make_system(db, FakeKalshi(None))
     s.market_making_capital = 30.0  # int(30/100) == 0 opportunities allowed
     s.market_maker = _mm()
@@ -1065,7 +1088,7 @@ def test_immediate_broken_quote_places_nothing_and_stop_calc_rejects_nan(db):
 
 def test_allocation_nan_ask_skips_that_market_and_run_continues(db):
     markets = {"BAD-1": v2_market(NAN, NAN, NAN, NAN),
-               "MKT-2": v2_market(0.38, 0.40, 0.58, 0.60)}
+               "MKT-2": v2_market(0.39, 0.40, 0.58, 0.60)}
     s = make_system(db, PerTickerKalshi(markets))
     allocation = PortfolioAllocation(
         allocations={"BAD-1": 0.10, "MKT-2": 0.10}, total_capital_used=0.2,

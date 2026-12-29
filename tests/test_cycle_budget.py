@@ -81,7 +81,8 @@ def test_round_each_budget_down_and_leave_residual_cash_unassigned(db):
         "balance": 101, "balance_dollars": "1.0100",
         "portfolio_value": 200, "portfolio_value_dollars": "2.0099",
     })
-    system = UnifiedAdvancedTradingSystem(db, client, MagicMock())
+    config = TradingSystemConfig(directional_trading_allocation=0.7, market_making_allocation=0.3)
+    system = UnifiedAdvancedTradingSystem(db, client, MagicMock(), config)
     run(system.async_initialize())
     assert system.total_capital == 3.01
     assert (system.market_making_capital, system.directional_capital) == (0.30, 0.70)

@@ -39,8 +39,8 @@ from kalshi_toolbox.strategies.unified_trading_system import run_unified_trading
 class TradingBot:
     """Long-running example bot: ingestion, trading cycles, tracking, evaluation.
 
-    Runs the unified example strategy (market making plus LLM directional
-    trades) on a fixed cycle. Paper mode unless ``live_mode`` is True; the risk
+    Runs the unified example strategy (LLM directional trades) on a fixed
+    cycle. Market making is disabled and places no quotes. Paper mode unless ``live_mode`` is True; the risk
     governor in the Kalshi client still gates every live order.
     """
 
@@ -74,7 +74,8 @@ class TradingBot:
             self.logger.info("Trading bot started")
             self.logger.info(f"📊 Trading Mode: {'LIVE' if self.live_mode else 'PAPER'}")
             self.logger.info(f"💰 Daily AI Budget: ${settings.trading.daily_ai_budget}")
-            self.logger.info(f"⚡ Features: Market Making + Portfolio Optimization + Dynamic Exits")
+            self.logger.info("⚡ Features: Portfolio Optimization + Dynamic Exits")
+            self.logger.info("Market making is disabled and places no quotes.")
             
             # 🚨 CRITICAL FIX: Initialize database FIRST and wait for completion
             self.logger.info("🔧 Initializing database...")
@@ -227,12 +228,10 @@ class TradingBot:
         if not settings.trading.enable_daily_cost_limiting:
             return True
 
-        # The xai_client owns the persistent daily tracker.
+        # Each cycle spends through its own client, so reload the saved ledger here.
         if hasattr(self, "xai_client") and self.xai_client is not None:
-            tracker = getattr(self.xai_client, "daily_tracker", None)
-            if tracker is None:
-                return True
-            if tracker.total_cost >= tracker.daily_limit:
+            if not await self.xai_client._check_daily_limits():
+                tracker = self.xai_client.daily_tracker
                 self.logger.warning(
                     "🚫 Daily AI cost limit reached - trading paused",
                     daily_cost=tracker.total_cost,

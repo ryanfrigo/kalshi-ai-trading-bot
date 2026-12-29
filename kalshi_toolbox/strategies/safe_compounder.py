@@ -9,13 +9,19 @@ STRATEGY:
 - Edge = estimated true NO probability minus the lowest NO ask, required to exceed 3¢
 - Lowest NO ask must be > 80¢
 - Place resting order at lowest_no_ask - 1¢ (maker order)
-- Position size: max 10% of portfolio value per position (Kelly optional)
+- Position size: max 10% of total equity (cash plus positions) per position (Kelly
+  optional), and never more than the cash left in the run after estimated fees
 
 KEY INSIGHT: We estimate true probability dynamically:
-- YES last price is our primary signal (lower = more certain NO wins)
+- The signal is the higher of the YES last price and the current YES bid
+  (lower = more certain NO wins). A YES bid above the last trade means the
+  market moved against NO, so it lowers the estimate.
 - Time to expiry amplifies certainty (if YES is at 3¢ with 2 days left, it's ~99%)
 - We compare our EV estimate to the actual NO ask price
-- Edge = EV - NO ask. Only trade when edge > 3¢.
+- Edge = EV - NO ask. Only trade when edge is at least 3¢.
+- Edge comes only from the time bump: at most 4¢ inside 24 hours, 3¢ inside
+  72 hours and 2¢ beyond that. With the default 3¢ minimum there are no
+  signals beyond 72 hours.
 
 Integrated with the repo's KalshiClient and DatabaseManager.
 Available via: python cli.py run --safe-compounder
@@ -34,7 +40,7 @@ import aiosqlite
 
 from kalshi_toolbox.risk.risk_governor import OrderStop
 from kalshi_toolbox.utils.account_pages import account_ticker, fetch_all_pages, inventory_units
-from kalshi_toolbox.utils.funding import funding_from_balance
+from kalshi_toolbox.utils.funding import affordable_count, estimate_entry_cents, funding_from_balance
 from kalshi_toolbox.utils.position_sizing import kelly_fraction
 
 logger = logging.getLogger(__name__)
@@ -623,6 +629,15 @@ class SafeCompounder:
             if lowest_no_ask < self.min_no_ask:
                 continue
 
+            yes_last_val = float(m.get("last_price_dollars", 0) or m.get("last_price", 0) or 0)
+            # Convert cents to dollars if needed
+            if yes_last_val > 1.0:
+                yes_last_val = yes_last_val / 100.0
+
+            # A YES bid above the last trade is newer evidence against NO, not edge.
+            true_no_prob = min(true_no_prob, estimate_true_no_prob(
+                max(yes_last_val, highest_yes_bid), m["_hours_to_expiry"]))
+
             edge = true_no_prob - lowest_no_ask
             if edge < self.min_edge:
                 continue
@@ -636,11 +651,6 @@ class SafeCompounder:
             days = m["_days_to_expiry"] if m["_days_to_expiry"] > 0 else 1
             annualized_roi = (profit_per_contract / our_price) * (365 / days) * 100
 
-            yes_last_val = float(m.get("last_price_dollars", 0) or m.get("last_price", 0) or 0)
-            # Convert cents to dollars if needed
-            if yes_last_val > 1.0:
-                yes_last_val = yes_last_val / 100.0
-            
             opportunities.append({
                 "ticker": ticker,
                 "title": m.get("title", "")[:70],
@@ -710,7 +720,7 @@ class SafeCompounder:
         print(
             f"\n{'='*70}\nMAKER ORDERS — Portfolio: ${portfolio/100:.2f} | "
             f"Cash: ${cash/100:.2f} | {'DRY RUN' if cycle.preview else 'LIVE'}\n"
-            f"Max per position: ${portfolio * self.max_position_pct / 100:.2f} ({self.max_position_pct*100:.0f}%)\n"
+            f"Max per position: ${(portfolio + cash) * self.max_position_pct / 100:.2f} ({self.max_position_pct*100:.0f}%)\n"
             f"{'='*70}\n",
             flush=True,
         )
@@ -728,6 +738,11 @@ class SafeCompounder:
                 continue
 
             price = opp["our_price"]
+            # Hold the cash before sending: a failed call may still have posted the order.
+            # Moving it to portfolio keeps the equity base the same for the whole run.
+            held = estimate_entry_cents(contracts, int(round(price * 100)) / 100)
+            cash -= held
+            portfolio += held
             cost = contracts * price * 100  # Convert dollars to cents for cost calculation
             profit = contracts * opp["profit"] * 100  # Convert dollars to cents for profit calculation
 
@@ -800,8 +815,12 @@ class SafeCompounder:
         return stats
 
     def _calculate_position_size(self, opp: Dict, portfolio: int, cash: int) -> int:
-        """Size each position using Kelly or fixed fraction."""
-        max_position_value = int(portfolio * self.max_position_pct)
+        """Size from total equity using Kelly or a fixed fraction, within the cash left.
+
+        portfolio is the value of open positions in cents. It excludes cash.
+        """
+        equity = portfolio + cash
+        max_position_value = int(equity * self.max_position_pct)
         price = opp["our_price"]  # Already in dollar format
 
         if self.use_kelly:
@@ -809,7 +828,7 @@ class SafeCompounder:
             odds = (1.0 - price) / price  # Dollar format
             kf = kelly_fraction(true_prob, odds)
             half_kelly_f = kf * 0.5
-            kelly_position = int(portfolio * half_kelly_f)
+            kelly_position = int(equity * half_kelly_f)
             position_value = min(kelly_position, max_position_value)
         else:
             position_value = max_position_value
@@ -817,7 +836,7 @@ class SafeCompounder:
         # Convert price to cents for position calculation
         price_cents = int(round(price * 100))
         contracts = position_value // price_cents  # 0 when one contract exceeds the cap
-        contracts = min(contracts, 200)
+        contracts = min(contracts, affordable_count(cash, price_cents), 200)
         return contracts
 
     async def check_fills(self) -> None:

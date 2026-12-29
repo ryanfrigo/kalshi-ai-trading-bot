@@ -13,13 +13,14 @@ from datetime import datetime
 from time import time
 from typing import List, Optional, Tuple
 
-from kalshi_toolbox.utils.database import DatabaseManager, Market
+from kalshi_toolbox.utils.database import DatabaseManager, Market, Position
 from kalshi_toolbox.clients.kalshi_client import KalshiClient
 from kalshi_toolbox.clients.xai_client import XAIClient
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.utils.funding import budget_cents, read_funding, valid_fractions
 from kalshi_toolbox.utils.logging_setup import get_trading_logger
 from kalshi_toolbox.utils.entry_receipts import entry_quote
+from kalshi_toolbox.utils.market_evidence import exit_bids, market_for_ticker
 from kalshi_toolbox.utils.position_sizing import binary_market_payout_odds, kelly_fraction
 
 from kalshi_toolbox.strategies.portfolio.directional_quote import clears_margin, directional_quote
@@ -74,6 +75,26 @@ async def holds_or_rests_opposite_side(
             f"Opposite-side check failed for {market_id} ({e}); skipping"
         )
         return True
+
+
+async def clears_exit_stop(position: Position, market_data: object) -> bool:
+    """True if the held side's bid is at least 1c above the stop that tracking will use.
+
+    Entries fill at the ask and jobs/track.py compares the stop with the bid, so a
+    wide spread sells a new position on the first pass. Tracking recomputes NO
+    levels from the entry price and ignores the stored ones. A missing or
+    unreadable bid counts as "no".
+    """
+    from kalshi_toolbox.jobs.track import calculate_dynamic_exit_levels
+    stop = position.stop_loss_price
+    if position.side == "NO":
+        stop = (await calculate_dynamic_exit_levels(position))["stop_loss_price"]
+    try:
+        yes_bid, no_bid = exit_bids(market_for_ticker(market_data, position.market_id))
+    except ValueError:
+        return False
+    bid = yes_bid if position.side == "YES" else no_bid
+    return bid > 0 and bid - stop >= 0.01 - 1e-9
 
 
 def _coerce_volume(value) -> float:
@@ -369,7 +390,6 @@ async def _evaluate_immediate_trade(
         )
         
         # Create position directly
-        from kalshi_toolbox.utils.database import Position
         from kalshi_toolbox.jobs.execute import process_candidate
         
         position = Position(
@@ -389,6 +409,10 @@ async def _evaluate_immediate_trade(
             target_confidence_change=exit_levels['target_confidence_change']
         )
         
+        if not await clears_exit_stop(position, market_data):
+            logger.info(f"Skipping {opportunity.market_id} {side}: the bid is missing or too close to the stop")
+            return
+
         live_mode = getattr(settings.trading, "live_trading_enabled", False)
         entries = entries if entries is not None else DirectionalActivity()
         hold = entries.reserve(basis, shares, entry_price)
