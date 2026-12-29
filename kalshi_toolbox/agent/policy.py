@@ -29,7 +29,6 @@ import json
 import math
 from typing import Any, Dict, List, Optional
 
-from kalshi_toolbox.agent.journal import is_pending
 from kalshi_toolbox.agent.journal_store import unique_fields
 from kalshi_toolbox.agent.learnings import reconcile_outcomes
 from kalshi_toolbox.agent.policy_history import valid_history
@@ -317,14 +316,14 @@ def merge_settlement_records(
 ) -> List[Dict[str, Any]]:
     """Union an ALREADY-reconciled journal with settlement-derived records.
 
-    A ticker present in the reconciled journal is NOT re-added from settlements,
-    so nothing is double-counted. Callers that have already reconciled (e.g.
+    A ticker whose settlement already gave a journal record its outcome is NOT
+    re-added from settlements, so nothing is double-counted. Callers that have already reconciled (e.g.
     ``cli improve``, which reconciles once for the journal write-back) pass their
     reconciled list here to avoid reconciling twice. PURE.
     """
-    # A pending record (order outcome unknown) holds no settled result, so it must
-    # not hide the authoritative settlement on its ticker.
-    journaled = {r.get("ticker") for r in reconciled if not is_pending(r)}
+    # A record without an outcome (pending, voided) holds no settled result, so it
+    # must not hide the authoritative settlement on its ticker.
+    journaled = {r.get("ticker") for r in reconciled if r.get("outcome")}
     extra: List[Dict[str, Any]] = []
     for s in settlements:
         rec = settlement_to_record(s)

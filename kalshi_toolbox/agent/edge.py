@@ -36,6 +36,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from kalshi_toolbox.agent.learnings import calibration_table
+from kalshi_toolbox.agent.settle import series_category
 
 # Below this many forward-settled trades, we refuse to assert edge — the sample
 # is too small to distinguish skill from variance. Matches the niche's central
@@ -170,7 +171,8 @@ def edge_vs_book(records: List[Dict[str, Any]]) -> Dict[str, Any]:
     cat_groups: Dict[str, List[Dict[str, Any]]] = {}
     side_groups: Dict[str, List[Dict[str, Any]]] = {}
     for r in settled:
-        cat_groups.setdefault(r.get("category") or "unknown", []).append(r)
+        category = r.get("category") or series_category(r.get("ticker")) or "unknown"
+        cat_groups.setdefault(category, []).append(r)
         side_groups.setdefault(r.get("side") or "unknown", []).append(r)
 
     for label, group in cat_groups.items():

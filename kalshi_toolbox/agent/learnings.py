@@ -30,7 +30,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from kalshi_toolbox.agent.journal import is_pending
 from kalshi_toolbox.agent.journal_store import updated_rows
 from kalshi_toolbox.agent.runtime import record_path
-from kalshi_toolbox.agent.settle import settlement_pnl
+from kalshi_toolbox.agent.settle import series_category, settlement_pnl
 
 DEFAULT_LEARNINGS_PATH = "data/runtime/learnings.jsonl"
 
@@ -285,7 +285,8 @@ def edge_breakdown(records: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     by_method: Dict[str, Dict[str, Any]] = {}
 
     for r in settled:
-        _accumulate(by_category, r.get("category") or "unknown", r)
+        # The same fallback the pre-trade gate uses, so a block can match.
+        _accumulate(by_category, r.get("category") or series_category(r.get("ticker")) or "unknown", r)
         _accumulate(by_side, r.get("side") or "unknown", r)
         method = r.get("method")
         if method:

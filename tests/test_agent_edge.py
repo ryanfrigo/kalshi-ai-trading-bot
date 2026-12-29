@@ -244,6 +244,11 @@ def test_forward_only_reads_settled_time_on_record_when_not_on_outcome():
     assert forward_only([rec])["forward"] == [rec]
 
 
+def test_edge_vs_book_groups_an_uncategorised_trade_by_its_series():
+    recs = [_rec("KXCPI-26JUN-1", won=True), _rec("KXCPI-26JUN-2", won=True, category="econ")]
+    assert set(edge_vs_book(recs)["by_category"]) == {"KXCPI", "econ"}
+
+
 # ---------------------------------------------------------------------------
 # edge_report — honest verdict gating
 # ---------------------------------------------------------------------------
