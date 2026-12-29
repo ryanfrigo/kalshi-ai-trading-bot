@@ -75,10 +75,10 @@ class FakeWS:
         self.inbox.put_nowait(_closed(1000, "bye"))
 
 
-@pytest.fixture
-def key_path(tmp_path):
+@pytest.fixture(scope="module")
+def key_path(tmp_path_factory):
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    p = tmp_path / "throwaway_test_key.pem"
+    p = tmp_path_factory.mktemp("key") / "throwaway_test_key.pem"
     p.write_bytes(
         key.private_bytes(
             serialization.Encoding.PEM,
