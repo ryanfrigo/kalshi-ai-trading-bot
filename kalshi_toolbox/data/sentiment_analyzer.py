@@ -14,6 +14,7 @@ from typing import Dict, List, Optional, Tuple
 
 from openai import AsyncOpenAI
 
+from kalshi_toolbox.clients.usage_record import amount
 from kalshi_toolbox.config.settings import settings
 from kalshi_toolbox.data.news_aggregator import NewsAggregator, NewsArticle
 from kalshi_toolbox.utils.logging_setup import TradingLoggerMixin
@@ -64,7 +65,7 @@ class SentimentAnalyzer(TradingLoggerMixin):
             api_key=settings.api.openrouter_api_key,
             base_url=settings.api.openrouter_base_url,
             timeout=30.0,
-            max_retries=2,
+            max_retries=0,  # A timed-out call may still be billed
         )
         self._model = settings.sentiment.sentiment_model
         self._news = news_aggregator or NewsAggregator()
@@ -314,13 +315,13 @@ class SentimentAnalyzer(TradingLoggerMixin):
             )
             elapsed = time.monotonic() - start
 
-            content = response.choices[0].message.content.strip()
-
-            # Track cost
+            # Track cost before reading the reply: an empty reply is billed too.
             input_tokens = response.usage.prompt_tokens if response.usage else 0
             output_tokens = response.usage.completion_tokens if response.usage else 0
-            # Gemini Flash via OpenRouter is very cheap; approximate pricing
-            cost = (input_tokens * 0.0000001) + (output_tokens * 0.0000004)
+            cost = getattr(response.usage, "cost", None)
+            if not amount(cost):
+                # List price of google/gemini-3.1-flash-lite: $0.25/M in, $1.50/M out
+                cost = (input_tokens * 0.00000025) + (output_tokens * 0.0000015)
             self.total_cost += cost
             self.request_count += 1
 
@@ -333,6 +334,7 @@ class SentimentAnalyzer(TradingLoggerMixin):
                 elapsed_seconds=round(elapsed, 2),
             )
 
+            content = response.choices[0].message.content.strip()
             return self._parse_sentiment_response(content)
 
         except Exception as exc:
