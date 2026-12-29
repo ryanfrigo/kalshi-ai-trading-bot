@@ -30,7 +30,7 @@ import math
 from typing import Any, Dict, List, Optional
 
 from kalshi_toolbox.agent.journal_store import unique_fields
-from kalshi_toolbox.agent.learnings import reconcile_outcomes
+from kalshi_toolbox.agent.learnings import settled_view
 from kalshi_toolbox.agent.policy_history import valid_history
 from kalshi_toolbox.agent.runtime import record_path
 from kalshi_toolbox.agent.settle import settlement_to_record
@@ -317,9 +317,8 @@ def merge_settlement_records(
     """Union an ALREADY-reconciled journal with settlement-derived records.
 
     A ticker whose settlement already gave a journal record its outcome is NOT
-    re-added from settlements, so nothing is double-counted. Callers that have already reconciled (e.g.
-    ``cli improve``, which reconciles once for the journal write-back) pass their
-    reconciled list here to avoid reconciling twice. PURE.
+    re-added from settlements, so nothing is double-counted. ``cli improve``
+    passes the outcomes as stored to fingerprint them. PURE.
     """
     # A record without an outcome (pending, voided) holds no settled result, so it
     # must not hide the authoritative settlement on its ticker.
@@ -345,8 +344,7 @@ def build_settled_records(
     side-warnings. Delegates to already-tested pure functions; ``settlements``
     must be in ``settlement_pnl`` (normalized) shape.
     """
-    reconciled, _ = reconcile_outcomes(journal_records, settlements)
-    return merge_settlement_records(reconciled, settlements)
+    return merge_settlement_records(settled_view(journal_records, settlements), settlements)
 
 
 # ---------------------------------------------------------------------------

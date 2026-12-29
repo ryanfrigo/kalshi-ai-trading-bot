@@ -420,7 +420,7 @@ def cmd_learnings(args: argparse.Namespace) -> None:
         from kalshi_toolbox.agent.settle import fetch_settlements, settlement_pnl
         from kalshi_toolbox.agent.journal import load_journal, write_journal, DEFAULT_JOURNAL_PATH
         from kalshi_toolbox.agent.learnings import (
-            reconcile_outcomes, calibration_table, edge_breakdown,
+            reconcile_outcomes, settled_view, calibration_table, edge_breakdown,
             flag_rules, append_learnings, load_learnings, DEFAULT_LEARNINGS_PATH,
         )
 
@@ -435,6 +435,7 @@ def cmd_learnings(args: argparse.Namespace) -> None:
         reconciled, newly = reconcile_outcomes(journal, settlements)
         if not dry and newly:
             write_journal(reconciled, DEFAULT_JOURNAL_PATH)
+        reconciled = settled_view(reconciled, settlements)
 
         calibration = calibration_table(reconciled)
         edges = edge_breakdown(reconciled)
@@ -657,7 +658,7 @@ def cmd_improve(args: argparse.Namespace) -> None:
         from kalshi_toolbox.agent.journal import load_journal, DEFAULT_JOURNAL_PATH
         from kalshi_toolbox.agent.learnings import reconcile_outcomes, edge_breakdown, calibration_table
         from kalshi_toolbox.agent.policy import (
-            merge_settlement_records, derive_policy, diff_policy,
+            build_settled_records, merge_settlement_records, derive_policy, diff_policy,
             fictional_policy, load_policy, policy_is_well_formed, DEFAULT_POLICY_PATH,
         )
         from kalshi_toolbox.agent.policy_history import history, hold_reason, rules, save_improvement
@@ -706,15 +707,18 @@ def cmd_improve(args: argparse.Namespace) -> None:
         # 2. RECONCILE — join settlements back into the journal.
         reconciled, newly = reconcile_outcomes(journal, settlements)
 
-        # 3. DERIVE — re-derive the policy from the whole settled record. Reuse
-        # the reconciled list from step 2 (single reconciliation per run).
-        records = merge_settlement_records(reconciled, settlements)
+        # 3. DERIVE — re-derive the policy from the whole settled record, with
+        # each outcome recomputed from its settlement.
+        records = build_settled_records(reconciled, settlements)
         new_policy = derive_policy(
             edge_breakdown(records), calibration_table(records), date=today)
 
         # 4. DIFF — what did the newest settlements change?
         old_policy = loaded or {"meta": {}, "blocks": [], "warnings": [], "haircuts": []}
-        new_policy["_history"] = history(records, settlements)
+        # The fingerprints and their count cover the outcomes as stored, so a
+        # recomputed one does not read as changed evidence.
+        new_policy["_history"] = history(merge_settlement_records(reconciled, settlements), settlements)
+        new_policy["meta"]["settled_n"] = len(new_policy["_history"]["settled"])
         reason = hold_reason(old_policy, new_policy)
         gate_kept = reason is not None
         if gate_kept:
@@ -802,7 +806,7 @@ def cmd_edge(args: argparse.Namespace) -> None:
         from kalshi_toolbox.clients.kalshi_client import KalshiClient
         from kalshi_toolbox.agent.settle import fetch_settlements, settlement_pnl
         from kalshi_toolbox.agent.journal import load_journal
-        from kalshi_toolbox.agent.learnings import reconcile_outcomes
+        from kalshi_toolbox.agent.learnings import settled_view
         from kalshi_toolbox.agent.edge import edge_report
 
         client = KalshiClient()
@@ -814,8 +818,7 @@ def cmd_edge(args: argparse.Namespace) -> None:
         settlements = [s for s in (settlement_pnl(r) for r in raw) if s]
         journal = load_journal()
         # Read-only: reconcile in memory only; we never persist here.
-        reconciled, _ = reconcile_outcomes(journal, settlements)
-        report = edge_report(reconciled, today)
+        report = edge_report(settled_view(journal, settlements), today)
         _print_edge_report(report, as_json)
 
     asyncio.run(_e())
@@ -907,7 +910,7 @@ def cmd_report(args: argparse.Namespace) -> None:
 
     from kalshi_toolbox.agent.edge import edge_report
     from kalshi_toolbox.agent.journal import load_journal
-    from kalshi_toolbox.agent.learnings import reconcile_outcomes
+    from kalshi_toolbox.agent.learnings import settled_view
     from kalshi_toolbox.agent.policy import load_policy
     from kalshi_toolbox.agent.report import render_report
     from kalshi_toolbox.agent.settle import load_settlements, summarize_settlements
@@ -915,7 +918,7 @@ def cmd_report(args: argparse.Namespace) -> None:
     settlements = load_settlements()
     journal = load_journal()
     # In-memory only — this command never writes journal or settlement state.
-    reconciled, _ = reconcile_outcomes(journal, settlements)
+    reconciled = settled_view(journal, settlements)
 
     equity = None
     try:

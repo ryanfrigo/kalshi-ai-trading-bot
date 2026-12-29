@@ -3,17 +3,22 @@
 The Kalshi fake has one read method, so an order attempt would raise.
 """
 import argparse
+import asyncio
 import json
 from pathlib import Path
 
 import pytest
 
-from kalshi_toolbox import cli
+from kalshi_toolbox import cli, mcp_server
 import kalshi_toolbox.clients.kalshi_client as kc
 from kalshi_toolbox.agent.edge import edge_report
 from kalshi_toolbox.agent.journal import DEFAULT_JOURNAL_PATH, load_journal, write_journal
-from kalshi_toolbox.agent.policy import DEFAULT_POLICY_PATH, load_policy
-from kalshi_toolbox.agent.settle import DEFAULT_SETTLEMENTS_PATH, load_settlements, settlement_pnl
+from kalshi_toolbox.agent.learnings import calibration_table, edge_breakdown
+from kalshi_toolbox.agent.policy import DEFAULT_POLICY_PATH, apply_policy, derive_policy, load_policy
+from kalshi_toolbox.agent.policy_history import history
+from kalshi_toolbox.agent.settle import (
+    DEFAULT_SETTLEMENTS_PATH, load_settlements, record_settlements, settlement_pnl,
+)
 
 
 def _raw(ticker, result="yes", revenue=0):
@@ -103,6 +108,110 @@ def test_example_policy_cannot_replace_real_policy_history(improve):
         improve(client)
     assert error.value.code == 1 and client.closed == 0
     assert load_policy()["meta"]["fictional"] is True
+
+
+# ---------------------------------------------------------------- outcomes stored by an older release
+
+def _older_release(raws, orders=lambda raw: 1):
+    """The files `improve` left before a position's P&L was split over its orders:
+    the full position P&L on every order, and won=False on a void market."""
+    settlements = [settlement_pnl(r) for r in raws]
+    journal = []
+    for raw, s in zip(raws, settlements):
+        n = orders(raw)
+        for k in range(n):
+            journal.append(_buy(s["ticker"], category="", count=s["count"] // n, order_id=f"o-{s['ticker']}-{k}",
+                                outcome={"won": s["result"] == "no", "pnl": s["pnl"],
+                                         "settled_time": s["settled_time"]}))
+    write_journal(journal)
+    record_settlements([dict(s, won=s["result"] == s["held_side"]) for s in settlements])
+    policy = derive_policy(edge_breakdown(journal), calibration_table(journal), date="2026-10-03")
+    _save_gate(dict(policy, _history=history(journal, load_settlements())))
+    return journal
+
+
+# Three orders of 1 lose $2.70 together. Five more markets win $1 each, so the series made $2.30.
+SPLIT = [dict(_raw("KXL-0"), no_count_fp="3", no_total_cost_dollars="2.7"),
+         *(_raw(f"KXL-{i}", result="no", revenue=1000) for i in range(1, 6))]
+
+
+def _three_orders_on_the_first(raw):
+    return 3 if raw["ticker"] == "KXL-0" else 1
+
+
+@pytest.mark.parametrize("client", [FakeKalshi(SPLIT), FakeKalshi(error=DOWN)], ids=["pulled", "local log"])
+def test_improve_does_not_block_a_profitable_series_on_pnl_an_older_release_repeated(improve, client):
+    stored = _older_release(SPLIT, _three_orders_on_the_first)
+    assert _labels(load_policy()) == ["KXL"]  # -$8.10 + $5.00
+    out, _ = improve(client, as_json=True)
+    assert (out["gate_kept"], out["gate_reason"], out["reconciled"]) == (False, None, 0)
+    gate = load_policy()
+    assert gate["blocks"] == []
+    assert apply_policy(gate, {"side": "no", "category": "KXL", "est_prob": 0.99})["verdict"] == "ALLOW"
+    assert load_journal() == stored
+    again, _ = improve(client, as_json=True)  # the new gate has to load and stay in force
+    assert again["gate_kept"] is False and load_policy() == gate
+
+
+def test_improve_drops_a_haircut_earned_by_voids_an_older_release_stored_as_losses(improve):
+    voids = [_raw(f"KXL-{i}", result="void", revenue=900) for i in range(5)]
+    _older_release(voids)
+    assert load_policy()["haircuts"]
+    out, _ = improve(FakeKalshi(voids), as_json=True)
+    assert out["gate_kept"] is False and load_policy()["haircuts"] == []
+
+
+def test_a_sell_an_older_release_scored_does_not_hide_the_loss_or_hold_the_gate(improve):
+    journal = _older_release(LOSSES)
+    rows = load_journal()
+    rows[:] = [dict(r, action="sell") for r in journal]
+    write_journal(rows)
+    Path(DEFAULT_POLICY_PATH).unlink()
+    for _ in range(2):
+        out, _ = improve(FakeKalshi(LOSSES), as_json=True)
+        assert out["gate_kept"] is False
+        assert [(b["label"], b["n"], b["pnl"]) for b in load_policy()["blocks"]] == [("KXL", 5, -45.0)]
+
+
+def test_every_measure_reads_older_outcomes_from_the_settlement(edge, monkeypatch, capsys):
+    voids = [_raw(f"KXV-{i}", result="void", revenue=900) for i in range(5)]
+    raws = SPLIT + voids
+    stored = _older_release(raws, _three_orders_on_the_first)
+    client = FakeKalshi(raws)
+    assert edge(client, as_json=True)["brier"]["n"] == 8
+    cli.cmd_learnings(argparse.Namespace(dry=False, json=True))
+    cli_learnings = json.loads(capsys.readouterr().out)
+    cli.cmd_report(argparse.Namespace(stdout=True))
+    assert "n=8" in capsys.readouterr().out
+
+    async def with_client(fn):
+        return await fn(client)
+
+    monkeypatch.setattr(mcp_server, "_with_client", with_client)
+    mcp_learnings = asyncio.run(mcp_server.learnings(dry=True))
+    for result in (cli_learnings, mcp_learnings):
+        assert result["edges"]["by_category"]["KXL"]["pnl"] == 2.3
+        assert [c["evidence"]["n"] for c in result["candidates"]] == [8]  # the 0.95 band, no losing group
+    assert asyncio.run(mcp_server.edge())["brier"]["n"] == 8
+    policy = asyncio.run(mcp_server.policy())
+    assert policy["blocks"] == [] and [h["n"] for h in policy["haircuts"]] == [8]
+    assert load_journal() == stored
+
+
+def test_an_order_resolved_after_its_market_settled_adds_no_second_loss(improve):
+    raws = [dict(_raw("KXL-0"), no_count_fp="20", no_total_cost_dollars="18"), *LOSSES[1:]]
+    late = _buy("KXL-0", order_id=None, status="pending")
+    write_journal([*JOURNAL, late])
+    improve(FakeKalshi(raws))
+    assert [b["pnl"] for b in load_policy()["blocks"]] == [-54.0]  # the whole position, before `fills` runs
+    rows = load_journal()
+    del rows[-1]["status"]
+    write_journal(rows)
+    out, _ = improve(FakeKalshi(raws), as_json=True)
+    assert (out["gate_kept"], out["reconciled"]) == (False, 1)
+    assert [(b["n"], b["pnl"]) for b in load_policy()["blocks"]] == [(6, -54.0)]
+    stored = [r["outcome"] for r in load_journal()]
+    assert sum(o["pnl"] for o in stored) == -54.0 and not any(o["won"] for o in stored)
 
 
 # ---------------------------------------------------------------- improve: normal run
