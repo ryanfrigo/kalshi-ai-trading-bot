@@ -17,10 +17,11 @@ Keep possible credential exposure, unexpected orders and risk-limit failures pri
   is a backstop, not a license to be careless.
 - If a key ever lands in a commit (even one you amended away), **rotate it
   immediately** in your Kalshi account settings. Public git history is forever.
-- Use [Kalshi's demo environment](https://demo.kalshi.co) for development and
-  experiments before pointing anything at production.
+- For development, use `python cli.py demo` (offline, fictional markets, no key) and the
+  default dry-run commands. The bot talks to Kalshi's production API only, so a key
+  made on demo.kalshi.co does not work.
 - Live orders need an explicit `--live` flag (or `confirm=true` over MCP). Everything
-  defaults to dry-run. Read the execution path and test in demo/paper mode first.
+  defaults to dry-run. Read the execution path and test in paper mode first.
 
 ## Test Suite Safety
 

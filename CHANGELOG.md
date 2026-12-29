@@ -2,6 +2,37 @@
 
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Before you update from 3.4.2, read [Find existing records before upgrading](docs/ENTRY_RECEIPTS.md#find-existing-records-before-upgrading). The journal, policy and settlement files have a new default folder.
+
+### Added
+- `python3 -SB -m kalshi_toolbox.paper --demo`: an offline paper runner on the standard library. It compares two rules, holds out later events, delays settlements, freezes fills before close and scores them later. See [PAPER_STUDY.md](docs/PAPER_STUDY.md).
+- `python -m kalshi_toolbox.paper.capture`: saves public order books or confirmed settlements for the paper runner, with no account.
+- `backtest --demo` and `backtest --compare FILE`: run one or two strategy files on fictional markets or on your snapshots.
+- `trade --require-flat`, `--min-net-edge-cents` and `--method`, with the same options on the Python helper and the MCP tool.
+- `policy --demo` works from an installed package and shows three example decisions.
+- Examples 08 (compare strategies), 09 (forward check) and 10 (settlement delay), and the source of the strategy builder site in `web/`.
+- CI runs the suite on Python 3.12 and 3.13, the web tests and the TypeScript check.
+
+### Changed
+- The decision journal, policy, settlements, learnings, report and daily snapshots are stored beside the risk governor (`data/runtime`, or `KALSHI_RUNTIME_DIR`). If records exist in a second folder, orders stop with `runtime_conflict`. No file is moved for you.
+- `run`, `daily`, `trade`, `close` and `close-all` refuse abbreviated flags such as `--liv`.
+- `place_order` refuses a missing or malformed `client_order_id`, a price that is not a whole cent and a count with more than two decimals. The order and MCP tools refuse confirmations and policy overrides that are not booleans.
+- A guarded buy counts estimated fees against the cash and position limits, and refuses a buy that offsets an existing position.
+- A daily cycle that the governor has halted runs as a preview and sends no orders.
+- `examples/06_custom_bot.py` accepts `--live` only for one market with `--once`.
+- `cryptography` 50 or newer and `python-dotenv` 1.2.2 or newer are required. The old pins had published advisories.
+
+### Fixed
+- A guarded order is recorded before it is sent, and one with an unknown outcome stays on hold until order evidence settles it. The manual halt file is checked again just before each send.
+- Position, order and balance reads stop on an incomplete or malformed page. Fractional holdings are counted.
+- Processes that share a working folder share the OpenRouter client's daily budget, and it refuses new calls while an earlier charge is unconfirmed.
+- News sentiment uses a listed model and working feeds in place of a retired model ID and two dead Reuters feeds. The cost that OpenRouter reports is booked even when the reply is empty. Three retired IDs in the model fallback list are replaced too.
+- `setup` and the commands after it use the same `.env` and database after an install outside a checkout, and `setup` removes duplicate key lines from `.env`.
+- The MCP server logs to stderr, so stdout carries only protocol messages. Its documented client config no longer depends on the working directory.
+- `install.sh` stops at a folder that holds other files.
+
 ## [3.4.2] - 2026-12-12
 
 ### Changed

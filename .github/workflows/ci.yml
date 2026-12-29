@@ -10,15 +10,19 @@ permissions:
 
 jobs:
   test:
-    name: Tests (no credentials — live tests are skipped)
+    name: Tests on Python ${{ matrix.python-version }} (no credentials — live tests are skipped)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
           cache: pip
 
       # Editable install also verifies that packaging (pyproject.toml) works.
@@ -32,6 +36,65 @@ jobs:
       # the real Kalshi API or places orders.
       - name: Run test suite
         run: pytest -v
+
+  web-tests:
+    name: Web tests (Node)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # holdout.test.mjs compares the site with the Python code (standard library only).
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: npm ci
+      - run: npm test
+
+  web-types:
+    name: Web type check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+
+  web-python:
+    name: Web tests (Python)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # Some of these tests bundle the site's TypeScript with esbuild.
+      - run: npm ci
+        working-directory: web
+      - run: pip install -e ".[dev,mcp]"
+      - run: python -m pytest web/tests
 
   secret-scan:
     name: Secret scan (gitleaks)

@@ -7,6 +7,7 @@ and the process cwd is a tmp dir so the pickle budget file never touches the rea
 Strict xfails mark real defects (reason = file:line + dollar/behaviour example).
 """
 import asyncio
+import inspect
 import math
 import pickle
 from datetime import datetime, timedelta
@@ -20,12 +21,13 @@ from kalshi_toolbox.clients import openrouter_client as orc
 from kalshi_toolbox.clients.llm_types import DailyUsageTracker
 from kalshi_toolbox.clients.openrouter_client import (
     DEFAULT_FALLBACK_ORDER, MODEL_PRICING, OpenRouterClient)
+from kalshi_toolbox.config.settings import settings
 
 DUMMY_KEY = "test-dummy-key"  # secret-scan:allow
-SONNET = "anthropic/claude-sonnet-4"       # $0.003 in / $0.015 out per 1k
+SONNET = "anthropic/claude-sonnet-4.5"     # $0.003 in / $0.015 out per 1k
 GPT = "openai/gpt-4.1"                      # $0.002 / $0.008
-GEMINI = "google/gemini-2.5-pro-preview"    # $0.00125 / $0.01
-R1 = "deepseek/deepseek-r1"                 # $0.0008 / $0.002
+GEMINI = "google/gemini-3.1-pro-preview"    # $0.002 / $0.012
+DEEPSEEK = "deepseek/deepseek-v3.2"         # $0.00026 / $0.00038
 GOOD_JSON = '{"action": "BUY", "side": "YES", "limit_price": 55, "confidence": 0.72}'
 
 
@@ -116,8 +118,8 @@ def calls(c):
 @pytest.mark.parametrize("model,i,o,expected", [
     (SONNET, 1000, 500, 0.003 + 0.0075),            # 0.0105
     (GPT, 2000, 1000, 0.004 + 0.008),               # 0.012
-    (GEMINI, 4000, 200, 0.005 + 0.002),             # 0.007
-    (R1, 10_000, 3_000, 0.008 + 0.006),             # 0.014
+    (GEMINI, 4000, 200, 0.008 + 0.0024),            # 0.0104
+    (DEEPSEEK, 10_000, 3_000, 0.0026 + 0.00114),    # 0.00374
     (SONNET, 0, 0, 0.0),
 ])
 def test_calculate_cost_matches_hand_computed(make, model, i, o, expected):
@@ -127,6 +129,16 @@ def test_calculate_cost_matches_hand_computed(make, model, i, o, expected):
 def test_unknown_model_uses_flat_per_token_rate(make):
     # (1000 + 500) * 1e-5 = $0.015, not zero
     assert make()._calculate_cost("mystery/model", 1000, 500) == pytest.approx(0.015)
+
+
+def test_default_models_are_priced_and_not_retired():
+    # Absent from https://openrouter.ai/api/v1/models on 2026-12-29.
+    retired = {"anthropic/claude-sonnet-4", "google/gemini-2.5-pro-preview", "deepseek/deepseek-r1",
+               "google/gemini-3.1-flash-lite-preview"}
+    assert not retired & {*DEFAULT_FALLBACK_ORDER, settings.sentiment.sentiment_model,
+                          settings.trading.primary_model, settings.trading.fallback_model}
+    assert set(DEFAULT_FALLBACK_ORDER) <= set(MODEL_PRICING)
+    assert inspect.signature(OpenRouterClient).parameters["default_model"].default == SONNET
 
 
 def test_every_registered_model_is_priced_input_and_output(make):
@@ -282,7 +294,7 @@ async def test_unwritable_budget_dir_does_not_raise_into_the_caller(make, sleeps
 
 async def test_budget_rechecked_between_fallback_models(make, sleeps):
     c = make({SONNET: [resp("no json", 1000, 500)], GPT: [resp(GOOD_JSON)], GEMINI: [resp(GOOD_JSON)],
-              R1: [resp(GOOD_JSON)]}, limit=0.01)
+              DEEPSEEK: [resp(GOOD_JSON)]}, limit=0.01)
     await c.get_trading_decision({"title": "t"}, {"cash": 1}, model=SONNET)
     assert len(calls(c).calls) == 1
 
@@ -411,15 +423,15 @@ async def test_trading_decision_uses_low_temperature_and_4000_cap(make, sleeps):
 # --------------------------------------------------------------------------- fallback order
 def test_fallback_chain_contents(make):
     c = make()
-    assert c._build_fallback_chain(None) == [SONNET, GPT, GEMINI, R1]
-    assert c._build_fallback_chain(GEMINI) == [GEMINI, SONNET, GPT, R1]
-    assert c._build_fallback_chain("x/unknown") == ["x/unknown", SONNET, GPT, GEMINI, R1]
+    assert c._build_fallback_chain(None) == [SONNET, GPT, GEMINI, DEEPSEEK]
+    assert c._build_fallback_chain(GEMINI) == [GEMINI, SONNET, GPT, DEEPSEEK]
+    assert c._build_fallback_chain("x/unknown") == ["x/unknown", SONNET, GPT, GEMINI, DEEPSEEK]
     assert len(set(c._build_fallback_chain(GPT))) == 4        # no duplicates
 
 
 async def test_models_are_tried_in_chain_order_and_stop_at_first_success(make, sleeps):
     c = make({SONNET: [rejected(400)], GPT: [rejected(400)], GEMINI: [resp("ok")],
-              R1: [resp("never")]})
+              DEEPSEEK: [resp("never")]})
     assert await c.get_completion("hi") == "ok"
     assert calls(c).models == [SONNET, GPT, GEMINI]
 

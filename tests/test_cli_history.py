@@ -3,10 +3,11 @@ import argparse
 import sqlite3
 
 from kalshi_toolbox import cli
+from kalshi_toolbox.utils import paths
 
 
 def _run(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "__file__", str(tmp_path / "kalshi_toolbox" / "cli.py"))
+    monkeypatch.setattr(paths, "project_root", lambda: tmp_path)
     cli.cmd_history(argparse.Namespace(limit=10))
     return capsys.readouterr().out
 

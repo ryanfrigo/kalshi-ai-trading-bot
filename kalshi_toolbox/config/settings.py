@@ -8,7 +8,11 @@ from typing import Dict, List, Optional
 from dataclasses import dataclass, field
 from dotenv import load_dotenv
 
-# Load environment variables
+from kalshi_toolbox.utils.paths import project_root
+
+# Load environment variables: first the .env that `kalshi-bot setup` writes, then any .env
+# found upward from this file. Neither call replaces a variable that is already set.
+load_dotenv(project_root() / ".env")
 load_dotenv()
 
 
@@ -30,12 +34,12 @@ class SentimentConfig:
     """News and sentiment analysis configuration."""
     enabled: bool = True
     rss_feeds: List[str] = field(default_factory=lambda: [
-        "https://feeds.reuters.com/reuters/topNews",
-        "https://feeds.reuters.com/reuters/businessNews",
+        "https://feeds.bbci.co.uk/news/rss.xml",
+        "https://feeds.bbci.co.uk/news/world/rss.xml",
         "https://rss.nytimes.com/services/xml/rss/nyt/Business.xml",
         "https://feeds.bbci.co.uk/news/business/rss.xml",
     ])
-    sentiment_model: str = "google/gemini-3.1-flash-lite-preview"  # Fast/cheap for sentiment ($0.25/M)
+    sentiment_model: str = "google/gemini-3.1-flash-lite"  # Fast/cheap for sentiment ($0.25/M in, $1.50/M out)
     cache_ttl_minutes: int = 30
     max_articles_per_source: int = 10
     relevance_threshold: float = 0.3

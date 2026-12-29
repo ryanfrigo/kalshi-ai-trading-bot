@@ -29,7 +29,7 @@ On a Mac or Linux, paste one line into a terminal:
 curl -fsSL https://raw.githubusercontent.com/ryanfrigo/kalshi-ai-trading-bot/main/install.sh | sh
 ```
 
-It puts the bot in `~/kalshi-ai-trading-bot` with its own Python environment and writes a `bot` launcher; you don't need git, and there is no environment to activate. A machine with no Python 3.12 or 3.13 gets asked before [uv](https://docs.astral.sh/uv/) is installed to fetch one. Run the same line again to update (your keys and data stay). [`install.sh`](install.sh) is 132 lines; read it first if you don't pipe scripts into a shell.
+It puts the bot in `~/kalshi-ai-trading-bot` with its own Python environment and writes a `bot` launcher; you don't need git, and there is no environment to activate. A machine with no Python 3.12 or 3.13 gets asked before [uv](https://docs.astral.sh/uv/) is installed to fetch one. Run the same line again to update (your keys and data stay). [`install.sh`](install.sh) is 136 lines; read it first if you don't pipe scripts into a shell.
 
 I ran it on macOS and on Ubuntu 24.04. Windows isn't covered: use WSL, the [Railway button](#run-it-on-a-server) or a [git checkout](#from-a-git-checkout).
 
@@ -41,7 +41,7 @@ Then see it work, with no account:
 
 `demo` runs two bots on 30 days of fictional markets with $1,000 each. The first uses a synthetic forecast and gains $53.41. The second requests 100,000 YES contracts on every market and loses $485.69. Each order is capped at 10% of equity including estimated fees. The risk governor blocks new buys on 19 days, but existing positions can still lose money. Try a different seed to see how the result changes.
 
-Seed 6 is the default because it shows both halves. Across seeds 1 to 40 the good bot made money in 31 runs and the reckless one lost in 28; try `--seed 2` to watch the reckless bot get lucky.
+Seed 6 is the default because it shows both halves. Across seeds 1 to 40 the good bot made money in 31 runs and the reckless one lost in 30; try `--seed 2` to watch the reckless bot get lucky.
 
 ## What's in the box
 
@@ -145,7 +145,7 @@ async def main():
 asyncio.run(main())
 ```
 
-The [examples](examples/) include nine runnable scripts.
+The [examples](examples/) include ten runnable scripts.
 
 | Script | Shows |
 |---|---|
@@ -158,6 +158,7 @@ The [examples](examples/) include nine runnable scripts.
 | `07_backtest_strategy.py` | A strategy file for `cli.py backtest`: the follow-the-book baseline |
 | `08_compare_strategies.py` | Test two rules on later events and at worse prices, offline |
 | [`09_forward_check.py`](examples/09_forward_check.py) | [Record decisions before close](docs/PAPER_STUDY.md#record-decisions-before-settlement), then score the same fills without rerunning a strategy or model |
+| [`10_settlement_delay.py`](examples/10_settlement_delay.py) | [Test whether delayed payouts block later entries](docs/PAPER_STUDY.md), offline |
 
 ## Use it from the command line
 
@@ -311,7 +312,7 @@ tests/          the suite
 
 ```bash
 pytest -q                          # no credentials needed; live tests are skipped
-black kalshi_toolbox tests
+black <files you changed>          # leave unrelated reformatting out
 ```
 
 Tests marked `live` talk to the real API and stay skipped unless you set `RUN_LIVE_TESTS=1` and pass `-m live`. See [CONTRIBUTING.md](CONTRIBUTING.md).

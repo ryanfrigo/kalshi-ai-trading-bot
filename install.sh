@@ -31,7 +31,11 @@ confirm() {  # confirm "question" -> 0 for yes. With no terminal the answer is n
 command -v curl >/dev/null 2>&1 || die "curl is needed and was not found."
 command -v tar >/dev/null 2>&1 || die "tar is needed and was not found."
 
-[ -d "$DIR/.git" ] && die "$DIR is a git checkout. Update it with git pull, or set KALSHI_BOT_DIR to another folder."
+[ -e "$DIR/.git" ] && die "$DIR is a git checkout. Update it with git pull, or set KALSHI_BOT_DIR to another folder."
+# Unpacking replaces files, so stop at a folder that holds something else.
+if [ ! -d "$DIR/kalshi_toolbox" ] && [ -n "$(ls -A "$DIR" 2>/dev/null | grep -vx '.download.tar.gz')" ]; then
+    die "$DIR is not empty and is not a bot install. Set KALSHI_BOT_DIR to another folder. If an earlier install stopped halfway, delete this one first."
+fi
 mkdir -p "$DIR"
 DIR="$(cd "$DIR" && pwd)"   # absolute, whatever KALSHI_BOT_DIR was
 

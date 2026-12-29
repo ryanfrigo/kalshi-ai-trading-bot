@@ -35,7 +35,7 @@ The suite needs no credentials. Tests marked `live` reach the real Kalshi API an
 
 1. One change per pull request. Keep the diff small.
 2. Add or update a test. For a bug, the test should fail on `main`.
-3. Run `pytest -q` and `black kalshi_toolbox tests` (line length 100) before you push.
+3. Run `pytest -q` before you push, and `black <files you changed>` (line length 100). Most files were never formatted with black, so leave unrelated reformatting out of the diff.
 4. Never commit keys, `.env`, account data or anything under `data/`.
 5. Anything that can place an order must default to a dry run and go through `KalshiClient.place_order`, so the risk governor sees it. `tests/test_paper_live_boundary.py` lists every order call site; a new one fails that test until it is reviewed.
 6. Use conventional commit prefixes: `feat:`, `fix:`, `docs:`, `test:`, `refactor:`.
