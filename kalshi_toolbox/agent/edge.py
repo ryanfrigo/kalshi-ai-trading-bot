@@ -53,6 +53,12 @@ def _settled(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [r for r in records if r.get("outcome")]
 
 
+def _decided(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Settled records whose market had a winning side. Void and scalar results
+    have none, so they cannot score a probability."""
+    return [r for r in _settled(records) if r["outcome"].get("won") is not None]
+
+
 def _outcome_o(rec: Dict[str, Any]) -> float:
     """Binary outcome for MY side: 1.0 if my side won, else 0.0."""
     return 1.0 if rec["outcome"].get("won") else 0.0
@@ -70,7 +76,7 @@ def brier_score(records: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     maximally wrong). Returns ``{value, n}`` or ``None`` when no scorable record
     exists. Pure / deterministic.
     """
-    scorable = [r for r in _settled(records) if r.get("est_prob") is not None]
+    scorable = [r for r in _decided(records) if r.get("est_prob") is not None]
     n = len(scorable)
     if n == 0:
         return None
@@ -94,7 +100,7 @@ def log_loss(records: List[Dict[str, Any]], eps: float = 1e-15) -> Optional[Dict
     Returns ``{value, n}`` or ``None`` when no scorable record exists.
     Pure / deterministic.
     """
-    scorable = [r for r in _settled(records) if r.get("est_prob") is not None]
+    scorable = [r for r in _decided(records) if r.get("est_prob") is not None]
     n = len(scorable)
     if n == 0:
         return None
@@ -123,7 +129,7 @@ def _edge_stats(records: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     Returns ``{n, realized_winrate, mean_implied, edge_vs_book,
     pnl_per_contract}`` or ``None`` if nothing is scorable. Pure.
     """
-    scorable = [r for r in _settled(records) if r.get("price") is not None]
+    scorable = [r for r in _decided(records) if r.get("price") is not None]
     n = len(scorable)
     if n == 0:
         return None
@@ -277,6 +283,7 @@ def _verdict(forward_records: List[Dict[str, Any]]) -> str:
       - n >= 10 and edge_vs_book > 0   -> "BEATING THE BOOK by X.X pts ..."
       - n >= 10 and edge_vs_book <= 0  -> "NO MEASURED EDGE ..."
     """
+    forward_records = _decided(forward_records)
     n = len(forward_records)
     if n < _MIN_EDGE_N:
         return (

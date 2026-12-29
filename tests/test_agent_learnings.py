@@ -16,7 +16,7 @@ from kalshi_toolbox.agent.learnings import (
     load_learnings,
     _confidence,
 )
-from kalshi_toolbox.agent.policy import apply_policy, derive_policy
+from kalshi_toolbox.agent.policy import apply_policy, build_settled_records, derive_policy
 
 
 # ---------------------------------------------------------------------------
@@ -421,3 +421,39 @@ def test_estimates_below_a_half_are_calibrated_and_can_earn_a_haircut():
 def test_every_probability_lands_in_exactly_one_default_bucket():
     recs = [_journal(f"P-{i}", "yes", est_prob=i / 100, outcome={"won": True, "pnl": 1.0}) for i in range(101)]
     assert sum(b["n"] for b in calibration_table(recs)) == 101
+
+
+# ---------------------------------------------------------------------------
+# void and scalar settlements
+# ---------------------------------------------------------------------------
+
+def test_void_refunds_are_not_losses_and_earn_no_haircut():
+    journal = [_journal(f"V-{i}", "yes", est_prob=0.95, price=0.9) for i in range(5)]
+    settlements = [_settlement(f"V-{i}", "void", held_side="yes") for i in range(5)]
+    recs, newly = reconcile_outcomes(journal, settlements)
+    assert newly == 5 and all(r["outcome"]["won"] is None for r in recs)
+    assert calibration_table(recs) == []
+    group = edge_breakdown(recs)["by_side"]["yes"]
+    assert (group["n"], group["win_rate"], group["realized_edge"], group["pnl"]) == (5, None, None, 0.0)
+
+
+def test_a_void_leaves_the_win_rate_of_its_group_alone():
+    recs, _ = reconcile_outcomes(
+        [_journal("A", "yes", price=0.6), _journal("B", "yes", price=0.9)],
+        [_settlement("A", "yes", pnl=4.0), _settlement("B", "void", held_side="yes")])
+    group = edge_breakdown(recs)["by_side"]["yes"]
+    assert (group["win_rate"], group["realized_edge"]) == (1.0, 0.4)
+
+
+def test_a_void_on_the_other_side_of_the_settlement_is_a_refund():
+    recs, _ = reconcile_outcomes([_journal("V", "no", price=0.9)], [_settlement("V", "void", held_side="yes")])
+    assert recs[0]["outcome"]["won"] is None and recs[0]["outcome"]["pnl"] == 0.0
+
+
+def test_a_scalar_on_the_other_side_stays_open_and_the_settlement_still_counts():
+    # The settlement does not say what one contract paid, so the journal row cannot be priced.
+    settlement = dict(_settlement("S", "scalar", held_side="yes", pnl=-4.0), won=None)
+    recs, newly = reconcile_outcomes([_journal("S", "no", price=0.9)], [settlement])
+    assert newly == 0 and recs[0]["outcome"] is None
+    merged = build_settled_records(recs, [settlement])
+    assert edge_breakdown(merged)["by_side"]["yes"]["pnl"] == -4.0

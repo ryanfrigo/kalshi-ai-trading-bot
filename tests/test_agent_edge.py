@@ -361,3 +361,13 @@ def test_ten_forward_trades_without_ten_prices_claim_no_edge():
 def test_ten_trades_on_one_market_claim_no_edge():
     verdict = edge_report([_rec("ONE", price=0.5, won=True) for _ in range(10)], date="2026-06-25")["verdict"]
     assert "INSUFFICIENT DATA" in verdict and "1 market" in verdict
+
+
+def test_undecided_markets_are_not_scored():
+    void = _rec("V", est_prob=0.9, price=0.9, outcome={
+        "won": None, "pnl": 0.0, "settled_time": "2026-06-21T00:00:00+00:00"})
+    assert brier_score([void]) is None and log_loss([void]) is None
+    assert edge_vs_book([void])["overall"] is None
+    report = edge_report([void] + _forward_winners(9), date="2026-06-25")
+    assert report["n_forward"] == 10 and report["brier"]["n"] == 9
+    assert "INSUFFICIENT DATA" in report["verdict"]

@@ -170,10 +170,12 @@ def reconcile_fills(
 
 def summarize_journal(records: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Aggregate realized performance. Unsettled records (outcome is None) count
-    toward `total` but are excluded from win-rate / P&L."""
+    toward `total` but are excluded from win-rate / P&L. A void or scalar market
+    (won is None) counts in P&L and not in the win rate."""
     total = len(records)
     settled = [r for r in records if r.get("outcome")]
     wins = sum(1 for r in settled if r["outcome"].get("won"))
+    decided = sum(1 for r in settled if r["outcome"].get("won") is not None)
     pnl = sum(float(r["outcome"].get("pnl", 0.0)) for r in settled)
 
     by_category: Dict[str, Dict[str, Any]] = {}
@@ -191,6 +193,6 @@ def summarize_journal(records: List[Dict[str, Any]]) -> Dict[str, Any]:
         "settled": len(settled),
         "wins": wins,
         "pnl": pnl,
-        "win_rate": (wins / len(settled)) if settled else None,
+        "win_rate": (wins / decided) if decided else None,
         "by_category": by_category,
     }

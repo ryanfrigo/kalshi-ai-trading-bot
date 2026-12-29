@@ -278,3 +278,32 @@ async def test_a_cursor_that_never_runs_out_raises():
 
     with pytest.raises(RuntimeError, match="more than 50 pages"):
         await fetch_settlements(FakeKalshi())
+
+
+# ---------------------------------------------------------------------------
+# void and scalar markets have no winning side
+# ---------------------------------------------------------------------------
+
+def _undecided(result, revenue=900, ticker="KXA-1"):
+    return {"ticker": ticker, "market_result": result, "yes_count_fp": "10", "no_count_fp": "0",
+            "yes_total_cost_dollars": "9", "no_total_cost_dollars": "0", "revenue": revenue,
+            "fee_cost": "0", "settled_time": "2026-06-20T00:00:00Z"}
+
+
+@pytest.mark.parametrize("result,revenue,pnl", [("void", 900, 0.0), ("scalar", 1300, 4.0)])
+def test_a_settlement_without_a_winner_keeps_its_pnl_and_has_no_win_or_loss(result, revenue, pnl):
+    out = settlement_pnl(_undecided(result, revenue))
+    assert out["won"] is None and out["pnl"] == pnl
+    outcome = settlement_to_record(out)["outcome"]
+    assert outcome["won"] is None and outcome["pnl"] == pnl
+
+
+def test_the_win_rate_covers_yes_and_no_results_only():
+    won = dict(_undecided("yes", 1000), ticker="KXA-2")
+    rows = [settlement_pnl(r) for r in (_undecided("void"), _undecided("scalar", 1300), won)]
+    s = summarize_settlements(rows)
+    assert (s["n"], s["wins"], s["win_rate"], s["pnl"]) == (3, 1, 1.0, 5.0)
+    # Rows saved by earlier releases hold won=False. The result decides.
+    saved = [dict(r, won=False) if r["won"] is None else r for r in rows]
+    assert summarize_settlements(saved) == s
+    assert summarize_settlements(rows[:1])["win_rate"] is None

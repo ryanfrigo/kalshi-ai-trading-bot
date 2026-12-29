@@ -35,7 +35,9 @@ def history(records: list[dict], settlements: list[dict]) -> dict:
         outcome = row.get("outcome")
         if outcome:
             evidence = {k: row.get(k) for k in _FIELDS}
-            evidence.update(won=outcome.get("won"), pnl=outcome.get("pnl"))
+            # Earlier releases recorded void and scalar results as won=False. Keep
+            # their fingerprints, or every saved gate with one would be held.
+            evidence.update(won=bool(outcome.get("won")), pnl=outcome.get("pnl"))
             inputs.append(_fingerprint(evidence))
     return {
         "version": 1,

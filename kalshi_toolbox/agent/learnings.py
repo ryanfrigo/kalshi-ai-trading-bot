@@ -30,7 +30,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from kalshi_toolbox.agent.journal import is_pending
 from kalshi_toolbox.agent.journal_store import updated_rows
 from kalshi_toolbox.agent.runtime import record_path
-from kalshi_toolbox.agent.settle import series_category, settlement_pnl
+from kalshi_toolbox.agent.settle import series_category, settlement_pnl, side_won
 
 DEFAULT_LEARNINGS_PATH = "data/runtime/learnings.jsonl"
 
@@ -108,7 +108,9 @@ def _outcome_for_record(
     side = record.get("side")
     if result is None or side is None:
         return None
-    won = side == result
+    won = side_won(side, result)
+    if won is None and result != "void" and settlement.get("held_side") != side:
+        return None  # the settlement does not carry the payout of one contract
     return {
         "won": won,
         "pnl": _pnl_from_my_side(record, settlement, won, share),
@@ -120,7 +122,7 @@ def _outcome_for_record(
 
 
 def _pnl_from_my_side(
-    record: Dict[str, Any], settlement: Dict[str, Any], won: bool, share: float = 1.0,
+    record: Dict[str, Any], settlement: Dict[str, Any], won: Optional[bool], share: float = 1.0,
 ) -> float:
     """Realized P&L on MY journaled position.
 
@@ -129,6 +131,7 @@ def _pnl_from_my_side(
     and take this record's ``share`` of it.
     Otherwise reconstruct from my journaled entry price and contract count:
     payout is $1/contract on a win, $0 on a loss; cost is price * count.
+    A void market refunds the cost.
     """
     if settlement.get("held_side") == record.get("side"):
         try:
@@ -136,6 +139,8 @@ def _pnl_from_my_side(
             return round(float(settlement.get("pnl") or 0.0) * share, 8)
         except (TypeError, ValueError):
             return 0.0
+    if won is None:
+        return 0.0
     # Reconstruct from the journal: my entry price and size.
     try:
         count = float(record.get("count") or 0)
@@ -223,14 +228,15 @@ def calibration_table(
 ) -> List[Dict[str, Any]]:
     """Bucket settled records by ``est_prob`` and compare predicted vs. actual.
 
-    Only settled records (``outcome`` filled) with a non-None ``est_prob`` are
-    counted. Each returned bucket: ``{bucket, lo, hi, n, markets, predicted,
+    Only settled records (``outcome`` filled) with a winning side and a non-None
+    ``est_prob`` are counted. Each returned bucket: ``{bucket, lo, hi, n, markets, predicted,
     actual}`` where ``markets`` counts distinct tickers, ``predicted`` is the mean
     est_prob in the bucket and ``actual`` is the realized win-rate. Empty buckets are omitted. Pure / deterministic.
     """
     settled = [
         r for r in records
-        if r.get("outcome") and r.get("est_prob") is not None
+        if r.get("outcome") and r["outcome"].get("won") is not None
+        and r.get("est_prob") is not None
     ]
     buckets: List[Dict[str, Any]] = []
     for i in range(len(edges) - 1):
@@ -263,7 +269,7 @@ def calibration_table(
 # ---------------------------------------------------------------------------
 
 def _empty_bucket() -> Dict[str, Any]:
-    return {"n": 0, "wins": 0, "pnl": 0.0, "_edge_sum": 0.0, "_edge_n": 0, "_tickers": set()}
+    return {"n": 0, "decided": 0, "wins": 0, "pnl": 0.0, "_edge_sum": 0.0, "_edge_n": 0, "_tickers": set()}
 
 
 def _finalize_bucket(b: Dict[str, Any]) -> Dict[str, Any]:
@@ -276,9 +282,9 @@ def _finalize_bucket(b: Dict[str, Any]) -> Dict[str, Any]:
     # collapses to (actual_win_rate - mean_price). We expose realized_edge as
     # realized win-rate minus mean implied probability when we can derive it,
     # else None. Here we report realized_edge as win_rate - mean_price.
-    win_rate = (b["wins"] / n) if n else None
+    win_rate = (b["wins"] / b["decided"]) if b["decided"] else None
     realized_edge = None
-    if n and b.get("_price_n"):
+    if b["decided"] and b.get("_price_n"):
         mean_price = b["_price_sum"] / b["_price_n"]
         realized_edge = round(win_rate - mean_price, 4)
     return {
@@ -297,14 +303,16 @@ def _accumulate(buckets: Dict[str, Dict[str, Any]], key: str, rec: Dict[str, Any
     b.setdefault("_price_n", 0)
     b["n"] += 1
     b["_tickers"].add(rec.get("ticker"))
-    b["wins"] += 1 if rec["outcome"].get("won") else 0
+    won = rec["outcome"].get("won")
+    b["decided"] += 1 if won is not None else 0
+    b["wins"] += 1 if won else 0
     b["pnl"] += float(rec["outcome"].get("pnl", 0.0))
     edge = rec.get("edge")
     if edge is not None:
         b["_edge_sum"] += float(edge)
         b["_edge_n"] += 1
     price = rec.get("price")
-    if price is not None:
+    if price is not None and won is not None:
         b["_price_sum"] += float(price)
         b["_price_n"] += 1
 
@@ -312,7 +320,9 @@ def _accumulate(buckets: Dict[str, Dict[str, Any]], key: str, rec: Dict[str, Any
 def edge_breakdown(records: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     """Realized performance grouped by category, side, and (if present) method.
 
-    Only settled records (``outcome`` filled) contribute. Returns
+    Only settled records (``outcome`` filled) contribute. ``win_rate`` and
+    ``realized_edge`` leave out void and scalar markets; ``pnl`` includes them.
+    Returns
     ``{"by_category": {...}, "by_side": {...}, "by_method": {...}}`` where each
     inner value maps a group label to ``{n, markets, win_rate, pnl,
     avg_entry_edge, realized_edge}``. ``by_method`` is empty when no record carries a ``method``

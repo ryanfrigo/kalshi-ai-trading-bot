@@ -21,11 +21,17 @@ def _f(rec: Dict[str, Any], k: str) -> float:
         return 0.0
 
 
+def side_won(side: Optional[str], result: Optional[str]) -> Optional[bool]:
+    """None when the market had no winning side (void, scalar or unreadable result)."""
+    return side == result if result in ("yes", "no") else None
+
+
 def settlement_pnl(rec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Realized outcome for one settlement record, or None if no position held.
 
     revenue is in cents (value=100 == $1.00 settlement); cost/fee in dollars.
-    pnl = revenue - cost - fees. won = held side matched market_result.
+    pnl = revenue - cost - fees. won = held side matched market_result, or None
+    when the result is neither yes nor no.
     """
     yc, nc = _f(rec, "yes_count_fp"), _f(rec, "no_count_fp")
     if yc <= 0 and nc <= 0:
@@ -42,7 +48,7 @@ def settlement_pnl(rec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "event": rec.get("event_ticker"),
         "held_side": held_side,
         "count": count,
-        "won": held_side == result,
+        "won": side_won(held_side, result),
         "result": result,
         "cost": round(cost, 4),
         "revenue": round(revenue, 4),
@@ -102,10 +108,10 @@ def settlement_to_record(settlement: Dict[str, Any]) -> Optional[Dict[str, Any]]
         "order_id": None,
         "source": "settlement",
         "outcome": {
-            # Recompute from (held side == result) rather than trusting the
+            # Recompute from the held side and result rather than trusting the
             # upstream ``won`` — this drives the policy's block signal, so keep it
             # decoupled from any future change to settlement_pnl's semantics.
-            "won": side == result,
+            "won": side_won(side, result),
             "pnl": round(float(settlement.get("pnl") or 0.0), 4),
             "settled_time": settlement.get("settled_time"),
         },
@@ -154,19 +160,25 @@ def record_settlements(rows: List[Dict[str, Any]], path: str = DEFAULT_SETTLEMEN
 
 
 def summarize_settlements(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Win rates cover markets with a winning side; P&L covers every row."""
     n = len(rows)
-    wins = sum(1 for r in rows if r.get("won"))
+    # Rows saved by earlier releases hold won=False for void and scalar markets.
+    won = [side_won(r.get("held_side"), r["result"]) if "result" in r else r.get("won") for r in rows]
+    wins = sum(1 for w in won if w)
+    decided = n - won.count(None)
     pnl = sum(r.get("pnl", 0.0) for r in rows)
     by_side: Dict[str, Dict[str, Any]] = {}
-    for r in rows:
+    for r, w in zip(rows, won):
         d = by_side.setdefault(r.get("held_side", "?"), {"n": 0, "wins": 0, "pnl": 0.0})
         d["n"] += 1
-        d["wins"] += 1 if r.get("won") else 0
+        d["wins"] += 1 if w else 0
+        if w is None:
+            d["undecided"] = d.get("undecided", 0) + 1
         d["pnl"] = round(d["pnl"] + r.get("pnl", 0.0), 4)
     return {
         "n": n,
         "wins": wins,
-        "win_rate": (wins / n if n else None),
+        "win_rate": (wins / decided if decided else None),
         "pnl": round(pnl, 4),
         "by_side": by_side,
     }
